@@ -11,7 +11,7 @@ use super::theme::{
     ASCII_GLYPHS, Breakpoint, DrawCtx, RenderContext, StatsTheme, UNICODE_GLYPHS,
     resolve_theme_style,
 };
-use super::{StatsSort, StatsView, build_stats_view, build_stats_view_with_sort};
+use super::{StatsSort, StatsView, build_stats_view};
 use crate::db::{
     ActivityRhythm, AgentProfileUsageSummary, DailyActivity, DailyTrendPoint, HourlyActivity,
     ModelUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
@@ -61,6 +61,7 @@ fn build_stats_view_emits_seven_tabs_and_five_timeframe_filters() {
         &report,
         Some(&snapshot),
         &RenderContext::default(),
+        None,
     );
     assert_eq!(view.title, "Stats");
     assert_eq!(view.active_filter.as_deref(), Some("30d"));
@@ -138,6 +139,7 @@ fn build_stats_view_emits_seven_tabs_and_five_timeframe_filters() {
         &report,
         Some(&labeled_snapshot),
         &RenderContext::default(),
+        None,
     );
     let labeled_context = tab_plain(&labeled_view, 6);
     assert!(labeled_context.contains("Synthetic Display Model"));
@@ -151,7 +153,13 @@ fn build_stats_view_appends_dynamic_calendar_filter_pill_within_caps() {
         year: 2026,
         month: 3,
     };
-    let view = build_stats_view(calendar_range, &report, None, &RenderContext::default());
+    let view = build_stats_view(
+        calendar_range,
+        &report,
+        None,
+        &RenderContext::default(),
+        None,
+    );
 
     let tabs = view.tabs.as_deref().expect("stats view tabs");
     assert_eq!(tabs.len(), 7);
@@ -189,6 +197,7 @@ fn subagents_tab_handles_main_only_turns_and_unnamed_profiles() {
         &main_only,
         None,
         &RenderContext::default(),
+        None,
     );
     let main_tab = tab_plain(&main_view, 4);
     assert!(main_tab.contains("Main vs Subagents"));
@@ -197,8 +206,13 @@ fn subagents_tab_handles_main_only_turns_and_unnamed_profiles() {
 
     let mut unnamed = sample_report();
     unnamed.subagents.by_profile[0].agent_profile = None;
-    let unnamed_view =
-        build_stats_view(StatsRange::Month, &unnamed, None, &RenderContext::default());
+    let unnamed_view = build_stats_view(
+        StatsRange::Month,
+        &unnamed,
+        None,
+        &RenderContext::default(),
+        None,
+    );
     let unnamed_tab = tab_plain(&unnamed_view, 4);
     assert!(unnamed_tab.contains("Subagent Profiles"));
     assert!(unnamed_tab.contains("(unnamed)"));
@@ -216,7 +230,7 @@ fn build_stats_view_adapts_to_narrow_ascii_viewport() {
         },
         theme: StatsTheme::default(),
     };
-    let view = build_stats_view(StatsRange::Day, &report, None, &narrow);
+    let view = build_stats_view(StatsRange::Day, &report, None, &narrow, None);
     assert_eq!(view.active_filter.as_deref(), Some("24h"));
     let models = tab_plain(&view, 1);
     assert!(!models.contains("TPS"));
@@ -246,7 +260,13 @@ fn ascii_mode_emits_zero_unicode_middle_dots_across_all_tabs() {
         },
         theme: StatsTheme::default(),
     };
-    let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ascii_ctx);
+    let view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        Some(&snapshot),
+        &ascii_ctx,
+        None,
+    );
     let tabs = view.tabs.as_deref().expect("stats view tabs");
     for (idx, tab) in tabs.iter().enumerate() {
         let plain = tab_plain(&view, idx);
@@ -265,7 +285,13 @@ fn ascii_mode_emits_zero_unicode_middle_dots_across_all_tabs() {
 fn overview_swaps_fourth_kpi_to_output_tps_when_unpriced() {
     let mut report = sample_report();
     report.usage.cost_micros = None;
-    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        None,
+        &RenderContext::default(),
+        None,
+    );
     let overview = tab_plain(&view, 0);
     assert!(overview.contains("Output TPS"));
     assert!(overview.contains("45.2 tok/s"));
@@ -282,7 +308,13 @@ fn complete_zero_cost_shows_est_cost_in_overview_kpi() {
     report.usage.by_model[0].priced_turns = 2;
     report.usage.by_model[0].cost_micros = Some(0);
 
-    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        None,
+        &RenderContext::default(),
+        None,
+    );
     let overview = tab_plain(&view, 0);
 
     assert!(overview.contains("Est. Cost"), "{overview}");
@@ -300,7 +332,13 @@ fn partial_nonzero_cost_marks_approximate_value_and_coverage() {
     report.usage.by_model[0].priced_turns = 2;
     report.usage.by_model[0].cost_micros = Some(125_000);
 
-    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        None,
+        &RenderContext::default(),
+        None,
+    );
     let overview = tab_plain(&view, 0);
     let models = tab_plain(&view, 1);
     let table = models
@@ -365,7 +403,13 @@ fn partial_zero_cost_falls_back_to_output_tps_and_hides_zero_cost() {
         },
     ];
 
-    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        None,
+        &RenderContext::default(),
+        None,
+    );
     let overview = tab_plain(&view, 0);
     let models = tab_plain(&view, 1);
     let table = models
@@ -404,7 +448,7 @@ fn wide_overview_aligns_kpi_and_highlights_dividers_and_fills_highlights_rule() 
             glyphs: GlyphsInput::default(),
             theme: StatsTheme::default(),
         };
-        let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
+        let view = build_stats_view(StatsRange::Month, &report, None, &ctx, None);
         let overview = tab_plain(&view, 0);
         let lines: Vec<&str> = overview.lines().collect();
 
@@ -503,8 +547,13 @@ fn top_models_uses_legible_bar_glyphs_and_pluralizes_turns() {
         },
     ];
 
-    let unicode_view =
-        build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let unicode_view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        None,
+        &RenderContext::default(),
+        None,
+    );
     let unicode_overview = tab_plain(&unicode_view, 0);
     assert!(
         unicode_overview.contains("1 turn · 1 err"),
@@ -544,7 +593,7 @@ fn top_models_uses_legible_bar_glyphs_and_pluralizes_turns() {
         },
         theme: StatsTheme::default(),
     };
-    let ascii_view = build_stats_view(StatsRange::Month, &report, None, &ascii_ctx);
+    let ascii_view = build_stats_view(StatsRange::Month, &report, None, &ascii_ctx, None);
     let ascii_overview = tab_plain(&ascii_view, 0);
     let ascii_top_models = ascii_overview
         .split("Top Models")
@@ -577,7 +626,13 @@ fn overview_keeps_populated_heatmap_when_timeframe_is_empty() {
         ],
         ..StatsReport::default()
     };
-    let view = build_stats_view(StatsRange::Day, &report, None, &RenderContext::default());
+    let view = build_stats_view(
+        StatsRange::Day,
+        &report,
+        None,
+        &RenderContext::default(),
+        None,
+    );
     let overview = tab_plain(&view, 0);
     assert!(overview.contains("No usage events recorded"));
     assert!(overview.contains("Activity (last 24 weeks)"));
@@ -592,6 +647,7 @@ fn build_stats_view_handles_empty_report_and_missing_context() {
         &StatsReport::default(),
         None,
         &RenderContext::default(),
+        None,
     );
     assert_eq!(view.active_filter.as_deref(), Some("7d"));
     assert!(tab_plain(&view, 0).contains("No usage events recorded"));
@@ -616,6 +672,7 @@ fn context_meter_status_transitions_across_thresholds() {
             &StatsReport::default(),
             Some(&sample_session_context(used, 100_000)),
             &RenderContext::default(),
+            None,
         );
         let context = tab_plain(&view, 6);
         assert!(
@@ -636,6 +693,7 @@ fn context_window_unknown_stays_healthy_without_false_near_limit_or_threshold() 
         &StatsReport::default(),
         Some(&ctx),
         &RenderContext::default(),
+        None,
     );
     let context = tab_plain(&view, 6);
     assert!(context.contains("[Healthy]"));
@@ -667,6 +725,7 @@ fn context_tab_estimates_pre_turn_totals_and_shares_before_first_turn() {
         &StatsReport::default(),
         Some(&pre_turn),
         &RenderContext::default(),
+        None,
     );
     let unknown_window = tab_plain(&unknown_window_view, 6);
     assert!(unknown_window.contains("10.0K used (window unknown)"));
@@ -683,6 +742,7 @@ fn context_tab_estimates_pre_turn_totals_and_shares_before_first_turn() {
         &StatsReport::default(),
         Some(&pre_turn),
         &RenderContext::default(),
+        None,
     );
     let known_window = tab_plain(&known_window_view, 6);
     assert!(known_window.contains("10.0% (10.0K / 100.0K)"));
@@ -701,6 +761,7 @@ fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
         &StatsReport::default(),
         Some(&no_cache),
         &RenderContext::default(),
+        None,
     );
     let plain_without_cache = tab_plain(&view_without_cache, 6);
     assert!(
@@ -717,6 +778,7 @@ fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
         &StatsReport::default(),
         Some(&with_cache),
         &RenderContext::default(),
+        None,
     );
     let plain_with_cache = tab_plain(&view_with_cache, 6);
     assert!(
@@ -775,7 +837,7 @@ fn context_meter_uses_effective_threshold_pct_when_capped_below_configured_pct()
     snapshot.compaction_threshold_tokens = Some(400_000);
 
     let ctx = RenderContext::default();
-    let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx);
+    let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx, None);
     let context = tab_plain(&view, 6);
     assert!(
         context.contains("auto-compact 40% (400.0K)"),
@@ -1031,7 +1093,7 @@ fn build_stats_view_never_overflows_viewport_width_including_narrow_widths() {
             glyphs: GlyphsInput::default(),
             theme: StatsTheme::default(),
         };
-        let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx);
+        let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx, None);
         let tabs = view.tabs.as_deref().expect("stats view tabs");
         assert_eq!(tabs.len(), 7);
         for tab in tabs {
@@ -1083,7 +1145,7 @@ fn tools_footer_weights_averages_by_non_null_sample_counts() {
         glyphs: GlyphsInput::default(),
         theme: StatsTheme::default(),
     };
-    let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
+    let view = build_stats_view(StatsRange::Month, &report, None, &ctx, None);
     let tools_tab = view
         .tabs
         .as_deref()
@@ -1100,6 +1162,251 @@ fn tools_footer_weights_averages_by_non_null_sample_counts() {
 
     assert!(footer.contains("250ms"), "expected 250ms in `{footer}`");
     assert!(footer.contains("400 B"), "expected 400 B in `{footer}`");
+}
+
+#[test]
+fn build_stats_view_emits_aligned_heatmap_inspect_regions_across_layouts() {
+    let mut populated = sample_report();
+    let target_date = populated.heatmap.last().expect("heatmap day").date.clone();
+    populated.daily_trends = vec![DailyTrendPoint {
+        date: target_date.clone(),
+        turns: 6,
+        error_turns: 0,
+        sessions: 2,
+        input_tokens: 10_000,
+        output_tokens: 5_000,
+        cache_read_tokens: 2_000,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_micros: Some(420_000),
+        cache_hit_pct: Some(16.7),
+        avg_duration_ms: Some(1_200.0),
+    }];
+
+    let mut empty_range = populated.clone();
+    empty_range.usage = UsageSummary::default();
+
+    for (label, report, width) in [
+        ("wide", &populated, 110u16),
+        ("narrow_stacked", &populated, 50),
+        ("empty_range_with_history", &empty_range, 80),
+    ] {
+        let ctx = RenderContext {
+            width,
+            glyphs: GlyphsInput {
+                ascii: true,
+                ..GlyphsInput::default()
+            },
+            ..RenderContext::default()
+        };
+        let view = build_stats_view(StatsRange::Month, report, None, &ctx, None);
+        let overview = &view.tabs.as_deref().expect("stats tabs")[0];
+        assert!(
+            !overview.regions.is_empty(),
+            "{label}: overview should emit heatmap day inspect regions"
+        );
+        let mut saw_trend_day = false;
+        for region in &overview.regions {
+            assert_eq!(region.width, 1, "{label}");
+            assert_eq!(region.height, 1, "{label}");
+            let plain = strip_ansi(&overview.lines[usize::from(region.row)]);
+            let glyph = slice_cols(&plain, region.col, region.width);
+            assert!(
+                ASCII_GLYPHS.heatmap_levels.contains(&glyph.as_str()),
+                "{label}: region at ({}, {}) hit `{glyph}` instead of heatmap glyph in `{plain}`",
+                region.row,
+                region.col
+            );
+            match &region.action {
+                HitRegionAction::Inspect {
+                    title: Some(date),
+                    content,
+                } if *date == target_date => {
+                    saw_trend_day = true;
+                    assert!(content.contains("17.0K tokens"), "{label}: {content}");
+                    assert!(content.contains("$0.4200"), "{label}: {content}");
+                    assert!(content.contains("2 sessions"), "{label}: {content}");
+                    assert!(content.contains("6 turns"), "{label}: {content}");
+                }
+                HitRegionAction::Inspect {
+                    title: Some(_),
+                    content,
+                } => {
+                    assert_ne!(content, "", "{label}");
+                }
+                other => panic!("{label}: unexpected overview region action: {other:?}"),
+            }
+        }
+        assert!(
+            saw_trend_day,
+            "{label}: expected Inspect region for {target_date}"
+        );
+    }
+}
+
+#[test]
+fn build_stats_view_emits_aligned_table_sort_regions_across_tabs_and_breakpoints() {
+    let report = sample_report();
+    let usage_headers = |first: &'static str| {
+        [
+            (first, "30d --sort name"),
+            ("Turns", "30d --sort turns"),
+            ("In", "30d --sort in"),
+            ("Out", "30d --sort out"),
+            ("Cache %", "30d --sort cache"),
+            ("TPS", "30d --sort tps"),
+            ("Est. Cost", "30d --sort cost"),
+        ]
+    };
+    let project_headers = [
+        ("Project", "30d --sort name"),
+        ("Sessions", "30d --sort sessions"),
+        ("Turns", "30d --sort turns"),
+        ("Tokens", "30d --sort tokens"),
+        ("Active", "30d --sort active"),
+        ("Est. Cost", "30d --sort cost"),
+    ];
+    let tool_headers = [
+        ("Tool", "30d --sort name"),
+        ("Calls", "30d --sort calls"),
+        ("Share", "30d --sort calls"),
+        ("Err %", "30d --sort errors"),
+        ("Avg Time", "30d --sort duration"),
+        ("Avg Out", "30d --sort output"),
+    ];
+    let model_wide = usage_headers("Model");
+    let provider_wide = usage_headers("Provider");
+    let model_medium = [
+        model_wide[0],
+        model_wide[1],
+        model_wide[2],
+        model_wide[3],
+        model_wide[4],
+        model_wide[6],
+    ];
+
+    for (width, tab_idx, expected) in [
+        (110u16, 1usize, model_wide.as_slice()),
+        (110, 2, provider_wide.as_slice()),
+        (110, 3, project_headers.as_slice()),
+        (110, 5, tool_headers.as_slice()),
+        (85, 1, model_medium.as_slice()),
+        (60, 1, &model_wide[..4]),
+        (60, 5, &tool_headers[..4]),
+    ] {
+        let ctx = RenderContext {
+            width,
+            glyphs: GlyphsInput {
+                ascii: true,
+                ..GlyphsInput::default()
+            },
+            ..RenderContext::default()
+        };
+        let view = build_stats_view(StatsRange::Month, &report, None, &ctx, None);
+        let tab = &view.tabs.as_deref().expect("stats tabs")[tab_idx];
+        assert_eq!(tab.regions.len(), expected.len(), "w={width} tab={tab_idx}");
+        for (region, (label, args)) in tab.regions.iter().zip(expected) {
+            let plain = strip_ansi(&tab.lines[usize::from(region.row)]);
+            let cell = slice_cols(&plain, region.col, region.width);
+            assert_eq!(
+                cell.trim(),
+                *label,
+                "w={width} tab={tab_idx} region ({}, {}, {}) in `{plain}`",
+                region.row,
+                region.col,
+                region.width
+            );
+            assert_eq!(
+                region.action,
+                HitRegionAction::Reinvoke {
+                    args: (*args).to_owned(),
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn build_stats_view_sorts_breakdowns_and_preserves_sort_in_filter_args() {
+    let mut report = sample_report();
+    let mut unpriced_model = report.usage.by_model[0].clone();
+    unpriced_model.model = "alpha-unpriced".to_owned();
+    unpriced_model.input_tokens = 1_000;
+    unpriced_model.output_tokens = 500;
+    unpriced_model.cache_read_tokens = 0;
+    unpriced_model.cache_write_tokens = 0;
+    unpriced_model.cache_hit_pct = None;
+    unpriced_model.output_tps = None;
+    unpriced_model.cost_micros = None;
+    unpriced_model.priced_turns = 0;
+    report.usage.by_model.push(unpriced_model);
+
+    let mut second_provider = report.by_provider[0].clone();
+    second_provider.provider = "alpha-provider".to_owned();
+    second_provider.input_tokens = 500;
+    report.by_provider.push(second_provider);
+
+    let mut slow_tool = report.tools[0].clone();
+    slow_tool.tool_name = "slow-tool".to_owned();
+    slow_tool.calls = 1;
+    slow_tool.avg_duration_ms = Some(9_000.0);
+    let mut unmeasured_tool = report.tools[0].clone();
+    unmeasured_tool.tool_name = "unmeasured-tool".to_owned();
+    unmeasured_tool.calls = 2;
+    unmeasured_tool.avg_duration_ms = None;
+    report.tools.push(slow_tool);
+    report.tools.push(unmeasured_tool);
+
+    let ctx = RenderContext {
+        width: 110,
+        ..RenderContext::default()
+    };
+
+    let by_cost = build_stats_view(
+        StatsRange::Month,
+        &report,
+        None,
+        &ctx,
+        Some(StatsSort::Cost),
+    );
+    let filter_args: Vec<&str> = by_cost.filters.iter().map(|f| f.args.as_str()).collect();
+    assert_eq!(
+        filter_args,
+        vec![
+            "24h --sort cost",
+            "7d --sort cost",
+            "30d --sort cost",
+            "90d --sort cost",
+            "all --sort cost",
+        ]
+    );
+    for (label, sort, tab_idx, first, second) in [
+        ("cost", StatsSort::Cost, 1, "test-model", "alpha-unpriced"),
+        ("cache", StatsSort::Cache, 1, "test-model", "alpha-unpriced"),
+        ("tps", StatsSort::Tps, 1, "test-model", "alpha-unpriced"),
+        (
+            "prov",
+            StatsSort::Name,
+            2,
+            "alpha-provider",
+            "test-provider",
+        ),
+        ("proj", StatsSort::Sessions, 3, "work/api", "(unattributed)"),
+        (
+            "dur",
+            StatsSort::Duration,
+            5,
+            "slow-tool",
+            "unmeasured-tool",
+        ),
+    ] {
+        let view = build_stats_view(StatsRange::Month, &report, None, &ctx, Some(sort));
+        let plain = tab_plain(&view, tab_idx);
+        assert!(
+            plain.find(first).unwrap() < plain.find(second).unwrap(),
+            "{label}: expected `{first}` before `{second}`:\n{plain}"
+        );
+    }
 }
 
 fn sample_report() -> StatsReport {
@@ -1338,6 +1645,7 @@ fn render_context_tab(snapshot: &SessionContextSnapshot) -> String {
             &StatsReport::default(),
             Some(snapshot),
             &RenderContext::default(),
+            None,
         ),
         6,
     )
@@ -1359,157 +1667,4 @@ fn slice_cols(line: &str, col: u16, width: u16) -> String {
         }
     }
     out
-}
-
-#[test]
-fn build_stats_view_emits_aligned_heatmap_inspect_regions() {
-    let mut report = sample_report();
-    let target_date = report.heatmap.last().expect("heatmap day").date.clone();
-    report.daily_trends = vec![DailyTrendPoint {
-        date: target_date.clone(),
-        turns: 6,
-        error_turns: 0,
-        sessions: 2,
-        input_tokens: 10_000,
-        output_tokens: 5_000,
-        cache_read_tokens: 2_000,
-        cache_write_tokens: 0,
-        reasoning_tokens: 0,
-        cost_micros: Some(420_000),
-        cache_hit_pct: Some(16.7),
-        avg_duration_ms: Some(1_200.0),
-    }];
-    let ctx = RenderContext {
-        width: 110,
-        glyphs: GlyphsInput {
-            ascii: true,
-            ..GlyphsInput::default()
-        },
-        ..RenderContext::default()
-    };
-
-    let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
-    let overview = &view.tabs.as_deref().expect("stats tabs")[0];
-    assert!(
-        !overview.regions.is_empty(),
-        "overview should emit heatmap day inspect regions"
-    );
-    let mut saw_trend_day = false;
-    for region in &overview.regions {
-        assert_eq!(region.width, 1);
-        assert_eq!(region.height, 1);
-        let plain = strip_ansi(&overview.lines[usize::from(region.row)]);
-        let glyph = slice_cols(&plain, region.col, region.width);
-        assert!(
-            ASCII_GLYPHS.heatmap_levels.contains(&glyph.as_str()),
-            "region at ({}, {}) hit `{glyph}` instead of heatmap glyph in `{plain}`",
-            region.row,
-            region.col
-        );
-        match &region.action {
-            HitRegionAction::Inspect {
-                title: Some(date),
-                content,
-            } if *date == target_date => {
-                saw_trend_day = true;
-                assert!(content.contains("17.0K tokens"), "content: {content}");
-                assert!(content.contains("$0.4200"), "content: {content}");
-                assert!(content.contains("2 sessions"), "content: {content}");
-                assert!(content.contains("6 turns"), "content: {content}");
-            }
-            HitRegionAction::Inspect {
-                title: Some(_),
-                content,
-            } => {
-                assert_ne!(content, "");
-            }
-            other => panic!("unexpected overview region action: {other:?}"),
-        }
-    }
-    assert!(saw_trend_day, "expected Inspect region for {target_date}");
-}
-
-#[test]
-fn build_stats_view_emits_aligned_table_sort_regions_and_sorts_rows() {
-    let mut report = sample_report();
-    let mut second_model = report.usage.by_model[0].clone();
-    second_model.model = "alpha-model".to_owned();
-    second_model.input_tokens = 1_000;
-    second_model.output_tokens = 500;
-    second_model.cache_read_tokens = 0;
-    second_model.cache_write_tokens = 0;
-    second_model.cost_micros = Some(5_000_000);
-    report.usage.by_model.push(second_model);
-    let ctx = RenderContext {
-        width: 110,
-        glyphs: GlyphsInput {
-            ascii: true,
-            ..GlyphsInput::default()
-        },
-        ..RenderContext::default()
-    };
-
-    let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
-    let tabs = view.tabs.as_deref().expect("stats tabs");
-    for (tab_idx, expected_headers) in [
-        (
-            1,
-            vec![
-                ("Model", "30d --sort name"),
-                ("Turns", "30d --sort turns"),
-                ("In", "30d --sort in"),
-                ("Out", "30d --sort out"),
-                ("Cache %", "30d --sort cache"),
-                ("TPS", "30d --sort tps"),
-                ("Est. Cost", "30d --sort cost"),
-            ],
-        ),
-        (
-            5,
-            vec![
-                ("Tool", "30d --sort name"),
-                ("Calls", "30d --sort calls"),
-                ("Share", "30d --sort calls"),
-                ("Err %", "30d --sort errors"),
-                ("Avg Time", "30d --sort duration"),
-                ("Avg Out", "30d --sort output"),
-            ],
-        ),
-    ] {
-        let tab = &tabs[tab_idx];
-        assert_eq!(tab.regions.len(), expected_headers.len(), "tab {tab_idx}");
-        for (region, (expected_label, expected_args)) in tab.regions.iter().zip(&expected_headers) {
-            let plain = strip_ansi(&tab.lines[usize::from(region.row)]);
-            let cell = slice_cols(&plain, region.col, region.width);
-            assert_eq!(
-                cell.trim(),
-                *expected_label,
-                "tab {tab_idx} region at ({}, {}, w={}) did not match header in `{plain}`",
-                region.row,
-                region.col,
-                region.width
-            );
-            assert_eq!(
-                region.action,
-                HitRegionAction::Reinvoke {
-                    args: (*expected_args).to_owned(),
-                }
-            );
-        }
-    }
-
-    let sorted_view = build_stats_view_with_sort(
-        StatsRange::Month,
-        &report,
-        None,
-        &ctx,
-        Some(StatsSort::Name),
-    );
-    let models_plain = tab_plain(&sorted_view, 1);
-    let alpha_pos = models_plain.find("alpha-model").expect("alpha-model");
-    let test_pos = models_plain.find("test-model").expect("test-model");
-    assert!(
-        alpha_pos < test_pos,
-        "models sorted by name should place alpha-model before test-model:\n{models_plain}"
-    );
 }

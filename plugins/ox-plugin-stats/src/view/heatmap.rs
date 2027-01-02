@@ -21,32 +21,42 @@ use crate::metrics::active_days_count;
 const HEATMAP_GUTTER_WIDTH: usize = 4;
 const MAX_HEATMAP_WEEKS: usize = HEATMAP_DAYS / 7;
 
-pub(super) fn render_heatmap(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<String> {
-    let lines = heatmap_lines(days, width, ctx);
+pub(super) fn render_heatmap_with_regions(
+    days: &[DailyActivity],
+    daily_trends: &[DailyTrendPoint],
+    width: u16,
+    ctx: DrawCtx,
+    row_offset: u16,
+) -> (Vec<String>, Vec<SurfaceHitRegion>) {
+    let (lines, regions) = heatmap_lines_and_regions(days, daily_trends, width, ctx, row_offset);
     let height = u16::try_from(lines.len()).unwrap_or(0);
     if width == 0 || height == 0 {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    render_widget_to_ansi(width, height, |frame| {
+    let rendered = render_widget_to_ansi(width, height, |frame| {
         frame.render_widget(Paragraph::new(lines), frame.area());
-    })
+    });
+    (rendered, regions)
 }
 
-pub(super) fn render_heatmap_and_table(
+pub(super) fn render_heatmap_and_table_with_regions(
     days: &[DailyActivity],
+    daily_trends: &[DailyTrendPoint],
     table: &TableSpec,
     width: u16,
     left_w: u16,
     ctx: DrawCtx,
-) -> Vec<String> {
+    row_offset: u16,
+) -> (Vec<String>, Vec<SurfaceHitRegion>) {
     let (divider, divider_w) = wide_vertical_divider(ctx);
-    let left_lines = heatmap_lines(days, left_w, ctx);
+    let (left_lines, regions) =
+        heatmap_lines_and_regions(days, daily_trends, left_w, ctx, row_offset);
     let left_h = u16::try_from(left_lines.len()).unwrap_or(0);
     let height = left_h.max(table_height(table));
     if width == 0 || height == 0 {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    render_widget_to_ansi(width, height, |frame| {
+    let rendered = render_widget_to_ansi(width, height, |frame| {
         let cols = Layout::horizontal([
             Constraint::Length(left_w),
             Constraint::Length(divider_w),
@@ -59,57 +69,108 @@ pub(super) fn render_heatmap_and_table(
             .collect();
         frame.render_widget(Paragraph::new(rule_lines), cols[1]);
         render_table_widget(frame, cols[2], table, ctx);
-    })
+    });
+    (rendered, regions)
 }
 
-pub(super) fn heatmap_day_regions(
+struct HeatmapWeek<'a> {
+    month: Option<u32>,
+    slots: [Option<&'a DailyActivity>; 7],
+}
+
+fn heatmap_lines_and_regions(
     days: &[DailyActivity],
-    daily_trend: &[DailyTrendPoint],
+    daily_trends: &[DailyTrendPoint],
     width: u16,
     ctx: DrawCtx,
     row_offset: u16,
-) -> Vec<SurfaceHitRegion> {
-    if days.is_empty() || width == 0 {
-        return Vec::new();
-    }
+) -> (Vec<Line<'static>>, Vec<SurfaceHitRegion>) {
+    let active_days = active_days_count(days);
+    let subtitle = if active_days == 1 {
+        "1 active day".to_owned()
+    } else {
+        format!("{active_days} active days")
+    };
     let width_usize = usize::from(width);
+    let mut lines = vec![section_heading_line(
+        "Activity (last 24 weeks)",
+        Some(&subtitle),
+        ctx,
+    )];
+    if days.is_empty() {
+        lines.push(Line::styled("No activity data.", ctx.theme.muted));
+        return (lines, Vec::new());
+    }
+
     let weeks = build_heatmap_weeks(days);
-    let visible = visible_heatmap_weeks(&weeks, width_usize);
-    let has_month_header = build_month_header(visible, width_usize, ctx).is_some();
-    let grid_start_row = row_offset
-        .saturating_add(1)
-        .saturating_add(u16::from(has_month_header));
-    let trend_by_date: HashMap<&str, &DailyTrendPoint> = daily_trend
+    let max_weeks = (width_usize.saturating_sub(HEATMAP_GUTTER_WIDTH) / 2).min(MAX_HEATMAP_WEEKS);
+    let visible = if max_weeks == 0 {
+        &weeks[weeks.len().saturating_sub(1)..]
+    } else if weeks.len() > max_weeks {
+        &weeks[weeks.len() - max_weeks..]
+    } else {
+        &weeks[..]
+    };
+
+    if let Some(month_line) = build_month_header(visible, width_usize, ctx) {
+        lines.push(month_line);
+    }
+
+    let trend_by_date: HashMap<&str, &DailyTrendPoint> = daily_trends
         .iter()
         .map(|point| (point.date.as_str(), point))
         .collect();
-
     let mut regions = Vec::new();
-    for dow in 0..7usize {
-        let row = grid_start_row.saturating_add(u16::try_from(dow).unwrap_or(0));
+    let day_labels = ["Mon ", "    ", "Wed ", "    ", "Fri ", "    ", "    "];
+    for (dow, label) in day_labels.iter().enumerate() {
+        let row = row_offset.saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX));
+        let mut spans = vec![Span::styled(*label, ctx.theme.muted)];
         for (week_idx, week) in visible.iter().enumerate() {
-            let col = HEATMAP_GUTTER_WIDTH + week_idx * 2;
-            if col >= width_usize {
-                break;
+            if week_idx > 0 {
+                spans.push(Span::raw(" "));
             }
-            let Some(day) = week.slots[dow] else {
-                continue;
-            };
-            let content =
-                format_day_inspect(day, trend_by_date.get(day.date.as_str()).copied(), ctx);
-            regions.push(SurfaceHitRegion {
-                row,
-                col: u16::try_from(col).unwrap_or(u16::MAX),
-                width: 1,
-                height: 1,
-                action: HitRegionAction::Inspect {
-                    title: Some(day.date.clone()),
-                    content,
-                },
-            });
+            if let Some(day) = week.slots[dow] {
+                let level = usize::from(day.level.min(4));
+                spans.push(Span::styled(
+                    ctx.glyphs.heatmap_levels[level],
+                    heatmap_level_style(level, ctx.theme),
+                ));
+                let col = HEATMAP_GUTTER_WIDTH + week_idx * 2;
+                if col < width_usize {
+                    let content =
+                        format_day_inspect(day, trend_by_date.get(day.date.as_str()).copied(), ctx);
+                    regions.push(SurfaceHitRegion {
+                        row,
+                        col: u16::try_from(col).unwrap_or(u16::MAX),
+                        width: 1,
+                        height: 1,
+                        action: HitRegionAction::Inspect {
+                            title: Some(day.date.clone()),
+                            content,
+                        },
+                    });
+                }
+            } else {
+                spans.push(Span::raw(" "));
+            }
         }
+        lines.push(Line::from(spans));
     }
-    regions
+
+    let mut legend = vec![Span::styled("Less ", ctx.theme.muted)];
+    for (level, glyph) in ctx.glyphs.heatmap_levels.iter().enumerate() {
+        if level > 0 {
+            legend.push(Span::raw(" "));
+        }
+        legend.push(Span::styled(*glyph, heatmap_level_style(level, ctx.theme)));
+    }
+    legend.push(Span::styled(" More", ctx.theme.muted));
+    let used: usize = legend.iter().map(Span::width).sum();
+    if used + " (tokens)".width() <= width_usize {
+        legend.push(Span::styled(" (tokens)", ctx.theme.muted));
+    }
+    lines.push(Line::from(legend));
+    (lines, regions)
 }
 
 fn format_day_inspect(
@@ -138,86 +199,6 @@ fn format_day_inspect(
     } else {
         "No activity".to_owned()
     }
-}
-
-fn visible_heatmap_weeks<'a>(
-    weeks: &'a [HeatmapWeek<'a>],
-    width_usize: usize,
-) -> &'a [HeatmapWeek<'a>] {
-    let max_weeks = (width_usize.saturating_sub(HEATMAP_GUTTER_WIDTH) / 2).min(MAX_HEATMAP_WEEKS);
-    if max_weeks == 0 {
-        &weeks[weeks.len().saturating_sub(1)..]
-    } else if weeks.len() > max_weeks {
-        &weeks[weeks.len() - max_weeks..]
-    } else {
-        weeks
-    }
-}
-
-struct HeatmapWeek<'a> {
-    month: Option<u32>,
-    slots: [Option<&'a DailyActivity>; 7],
-}
-
-fn heatmap_lines(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<Line<'static>> {
-    let active_days = active_days_count(days);
-    let subtitle = if active_days == 1 {
-        "1 active day".to_owned()
-    } else {
-        format!("{active_days} active days")
-    };
-    let width_usize = usize::from(width);
-    let mut lines = vec![section_heading_line(
-        "Activity (last 24 weeks)",
-        Some(&subtitle),
-        ctx,
-    )];
-    if days.is_empty() {
-        lines.push(Line::styled("No activity data.", ctx.theme.muted));
-        return lines;
-    }
-
-    let weeks = build_heatmap_weeks(days);
-    let visible = visible_heatmap_weeks(&weeks, width_usize);
-
-    if let Some(month_line) = build_month_header(visible, width_usize, ctx) {
-        lines.push(month_line);
-    }
-
-    let day_labels = ["Mon ", "    ", "Wed ", "    ", "Fri ", "    ", "    "];
-    for (dow, label) in day_labels.iter().enumerate() {
-        let mut spans = vec![Span::styled(*label, ctx.theme.muted)];
-        for (week_idx, week) in visible.iter().enumerate() {
-            if week_idx > 0 {
-                spans.push(Span::raw(" "));
-            }
-            if let Some(day) = week.slots[dow] {
-                let level = usize::from(day.level.min(4));
-                spans.push(Span::styled(
-                    ctx.glyphs.heatmap_levels[level],
-                    heatmap_level_style(level, ctx.theme),
-                ));
-            } else {
-                spans.push(Span::raw(" "));
-            }
-        }
-        lines.push(Line::from(spans));
-    }
-
-    let mut legend = vec![Span::styled("Less ", ctx.theme.muted)];
-    for (level, glyph) in ctx.glyphs.heatmap_levels.iter().enumerate() {
-        if level > 0 {
-            legend.push(Span::raw(" "));
-        }
-        legend.push(Span::styled(*glyph, heatmap_level_style(level, ctx.theme)));
-    }
-    legend.push(Span::styled(" More", ctx.theme.muted));
-    let used: usize = legend.iter().map(Span::width).sum();
-    if used + " (tokens)".width() <= width_usize {
-        legend.push(Span::styled(" (tokens)", ctx.theme.muted));
-    }
-    lines.push(Line::from(legend));
-    lines
 }
 
 #[derive(PartialEq, Eq)]
@@ -403,7 +384,7 @@ mod tests {
                 "{label}"
             );
 
-            let lines = heatmap_lines(&days, width, ctx);
+            let (lines, _) = heatmap_lines_and_regions(&days, &[], width, ctx, 0);
             let mon_idx = lines
                 .iter()
                 .position(|line| {

@@ -21,7 +21,7 @@ use super::{
     is_width_only_change, render_with_reconnect_using, resolve_socket_path_from,
     spawn_stdio_transport, unix_transport,
 };
-use crate::render::hit_map::{HitTarget, StatuslineSlashCommand};
+use crate::render::hit_map::{HitTarget, SurfaceSlashCommand};
 use crate::render::statusline::{RenderedStatusline, StatusLineConfig, StatuslineHitRegion};
 use crate::test_support::{line_text, test_app};
 
@@ -561,7 +561,7 @@ async fn rpc_render_filters_regions_skips_unknown_actions_and_clears_on_empty_li
     };
     let expected_context = [StatuslineHitRegion {
         local_area: Rect::new(7, 0, 3, 1),
-        target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Context),
+        target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Context),
     }];
 
     assert_eq!(mixed.lines().len(), 1);

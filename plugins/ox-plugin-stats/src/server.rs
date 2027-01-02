@@ -29,7 +29,7 @@ use crate::export::{
 use crate::html::render_html_report;
 use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path};
 use crate::report::{format_full_markdown, format_usage_markdown};
-use crate::view::{RenderContext, StatsSort, build_stats_view_with_sort};
+use crate::view::{RenderContext, StatsSort, build_stats_view};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
@@ -163,7 +163,7 @@ fn plugin_manifest() -> PluginManifest {
         ],
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
-            text: "Run /stats [range] [--plain] or /stats report [range] [--format html|json|md] [--open] for usage analytics."
+            text: "Run /stats [range] [--sort <key>] [--plain] or /stats report [range] [--format html|json|md] [--open] for analytics."
                 .to_owned(),
             priority: 0,
         }],
@@ -179,7 +179,7 @@ fn stats_command() -> PluginCommand {
         arguments: vec![PluginCommandArg {
             name: "range".to_owned(),
             description: Some(
-                "Time window: 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD (default: 30d, supports --plain), or report [range] [--format html|json|md] [--open]"
+                "Time window: 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD (default: 30d, supports --sort <key> and --plain), or report [range] [--format html|json|md] [--open]"
                     .to_owned(),
             ),
             required: false,
@@ -221,7 +221,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
                 None
             } else {
                 let render_ctx = RenderContext::from_value(invoke.context.render.as_ref());
-                let stats_view = build_stats_view_with_sort(
+                let stats_view = build_stats_view(
                     range,
                     &report,
                     invoke.context.session_context.as_ref(),
@@ -317,14 +317,15 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
             if token.eq_ignore_ascii_case("--plain") {
                 return Err("--plain is not supported with /stats report".to_owned());
             }
-            if token.eq_ignore_ascii_case("--sort")
-                || token
-                    .split_once('=')
-                    .is_some_and(|(flag, _)| flag.eq_ignore_ascii_case("--sort"))
-            {
+            if matches_flag(token, "--sort") {
                 return Err("--sort is not supported with /stats report".to_owned());
             }
-            if let Some(value) = extract_format_value(token, &mut tokens)? {
+            if let Some(value) = extract_flag_value(
+                token,
+                &mut tokens,
+                "--format",
+                "--format requires a value: html, json, or md",
+            )? {
                 if format.is_some() {
                     return Err("--format may only be specified once".to_owned());
                 }
@@ -360,7 +361,12 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
             plain = true;
             continue;
         }
-        if let Some(value) = extract_sort_value(token, &mut tokens)? {
+        if let Some(value) = extract_flag_value(
+            token,
+            &mut tokens,
+            "--sort",
+            "--sort requires a column key (for example: cost, turns, name)",
+        )? {
             if sort.is_some() {
                 return Err("--sort may only be specified once".to_owned());
             }
@@ -370,11 +376,7 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
         if token.eq_ignore_ascii_case("--open") {
             return Err("--open is only supported with /stats report".to_owned());
         }
-        if token.eq_ignore_ascii_case("--format")
-            || token
-                .split_once('=')
-                .is_some_and(|(flag, _)| flag.eq_ignore_ascii_case("--format"))
-        {
+        if matches_flag(token, "--format") {
             return Err("--format is only supported with /stats report".to_owned());
         }
         if token.eq_ignore_ascii_case("report") {
@@ -398,36 +400,25 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
     })
 }
 
-fn extract_sort_value<'a>(
-    token: &'a str,
-    tokens: &mut impl Iterator<Item = &'a str>,
-) -> std::result::Result<Option<&'a str>, String> {
-    if token.eq_ignore_ascii_case("--sort") {
-        let value = tokens.next().ok_or_else(|| {
-            "--sort requires a column key (for example: cost, turns, name)".to_owned()
-        })?;
-        return Ok(Some(value));
-    }
-    if let Some((flag, value)) = token.split_once('=')
-        && flag.eq_ignore_ascii_case("--sort")
-    {
-        return Ok(Some(value));
-    }
-    Ok(None)
+fn matches_flag(token: &str, flag_name: &str) -> bool {
+    token.eq_ignore_ascii_case(flag_name)
+        || token
+            .split_once('=')
+            .is_some_and(|(flag, _)| flag.eq_ignore_ascii_case(flag_name))
 }
 
-fn extract_format_value<'a>(
+fn extract_flag_value<'a>(
     token: &'a str,
     tokens: &mut impl Iterator<Item = &'a str>,
+    flag_name: &str,
+    missing_err: &str,
 ) -> std::result::Result<Option<&'a str>, String> {
-    if token.eq_ignore_ascii_case("--format") {
-        let value = tokens
-            .next()
-            .ok_or_else(|| "--format requires a value: html, json, or md".to_owned())?;
+    if token.eq_ignore_ascii_case(flag_name) {
+        let value = tokens.next().ok_or_else(|| missing_err.to_owned())?;
         return Ok(Some(value));
     }
     if let Some((flag, value)) = token.split_once('=')
-        && flag.eq_ignore_ascii_case("--format")
+        && flag.eq_ignore_ascii_case(flag_name)
     {
         return Ok(Some(value));
     }

@@ -14,7 +14,7 @@ use super::{render_buffer, render_snapshot, render_snapshot_matrix, render_to_st
 use crate::app::{App, AppAction, PluginLoadKind};
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
-use crate::render::hit_map::StatuslineSlashCommand;
+use crate::render::hit_map::SurfaceSlashCommand;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::test_support::{TEST_WALL_CLOCK_MS, find_text, mock_plugin, write_test_skill};
 
@@ -150,7 +150,7 @@ fn welcome_screen_click_recent_session_emits_switch_session_and_guards_stale_hit
 fn welcome_screen_interactive_targets_dispatch_in_wide_and_compact_layouts() {
     // External statusline parser stays restricted to external statusline plugin commands.
     for internal in ["/doctor", "/help", "/help skill", "/plugin"] {
-        assert_eq!(StatuslineSlashCommand::parse(internal), None, "{internal}");
+        assert_eq!(SurfaceSlashCommand::parse(internal), None, "{internal}");
     }
 
     let mut app = welcome_app();

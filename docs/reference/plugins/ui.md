@@ -154,7 +154,7 @@ Tabs (and the single-tab shorthand) may include an optional `regions` array of c
 
 | Action `type`   | Fields                      | Host behavior                                                                                                               |
 | --------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `reinvoke`      | `args`                      | Re-invokes the owning plugin command with sanitized `args` (same security posture as `ViewFilter.args`)                     |
+| `reinvoke`      | `args`                      | Re-invokes the owning plugin command with sanitized `args` (same security posture as filter `args`)                         |
 | `inspect`       | `content`, optional `title` | Displays a sanitized local inspection notice in the fullscreen footer without an RPC round-trip                             |
 | `slash_command` | `command`                   | Closes the view and dispatches an allowlisted slash command (`/context`, `/diff`, `/effort`, `/model`, `/resume`, `/stats`) |
 
@@ -168,16 +168,16 @@ The TUI ignores resize responses after the view closes or a newer resize refresh
 
 Before caching a `view` payload, the TUI strips embedded `\r` and `\n` characters from body lines, sanitizes single-line chrome labels (collapsing control characters and whitespace, appending `"..."` when truncated), and enforces these hard caps:
 
-| Limit         | Cap      | Scope                                                                                                    |
-| ------------- | -------- | -------------------------------------------------------------------------------------------------------- |
-| Tabs          | `8`      | Maximum tabs retained per view                                                                           |
-| Filters       | `8`      | Maximum top-level filter presets retained per view                                                       |
-| Lines per tab | `2000`   | Maximum ANSI lines retained per tab                                                                      |
-| Line size     | `4096`   | Maximum UTF-8 bytes retained per raw ANSI line (sliced at a char boundary)                               |
-| Total size    | `524288` | Maximum cumulative UTF-8 bytes (`512 KiB`) across all lines in a view                                    |
-| Label length  | `120`    | Maximum Unicode scalar values for titles, subtitles, footers, tabs, and filters                          |
-| Hit regions   | `256`    | Maximum clickable body hit regions retained per tab (zero-size and out-of-bounds rectangles are dropped) |
-| Inspect text  | `240`    | Maximum Unicode scalar values for sanitized `inspect` action content                                     |
+| Limit         | Cap      | Scope                                                                                                                 |
+| ------------- | -------- | --------------------------------------------------------------------------------------------------------------------- |
+| Tabs          | `8`      | Maximum tabs retained per view                                                                                        |
+| Filters       | `8`      | Maximum top-level filter presets retained per view                                                                    |
+| Lines per tab | `2000`   | Maximum ANSI lines retained per tab                                                                                   |
+| Line size     | `4096`   | Maximum UTF-8 bytes retained per raw ANSI line (sliced at a char boundary)                                            |
+| Total size    | `524288` | Maximum cumulative UTF-8 bytes (`512 KiB`) across all lines in a view                                                 |
+| Label length  | `120`    | Maximum Unicode scalar values for titles, subtitles, footers, tabs, filters, `reinvoke` `args`, and `inspect` `title` |
+| Hit regions   | `256`    | Maximum clickable body hit regions retained per tab (zero-size and out-of-bounds rectangles are dropped)              |
+| Inspect text  | `240`    | Maximum Unicode scalar values for sanitized `inspect` action content                                                  |
 
 ## Semantic Tool Display Blocks
 

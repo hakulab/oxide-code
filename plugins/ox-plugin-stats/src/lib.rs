@@ -29,6 +29,6 @@ pub use self::html::render_html_report;
 pub use self::report::{format_full_markdown, format_usage_markdown};
 pub use self::server::serve;
 pub use self::view::{
-    RenderContext, SessionContextSnapshot, StatsTheme, StatsView, ViewFilter, ViewTab,
+    RenderContext, SessionContextSnapshot, StatsSort, StatsTheme, StatsView, ViewFilter, ViewTab,
     build_stats_view,
 };

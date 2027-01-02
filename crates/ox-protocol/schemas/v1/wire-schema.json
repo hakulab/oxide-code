@@ -5353,7 +5353,7 @@
         "type": ["array", "null"]
       },
       "regions": {
-        "description": "Optional clickable regions for the single-tab shorthand in 0-based body-local cell coordinates.",
+        "description": "Optional clickable regions for the single-tab shorthand in 0-based body-local cell\ncoordinates.",
         "items": {
           "$ref": "#/$defs/SurfaceHitRegion"
         },

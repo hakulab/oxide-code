@@ -434,7 +434,8 @@ pub struct PluginViewPayload {
     /// Raw ANSI-rendered lines (minimal single-tab shorthand).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lines: Option<Vec<String>>,
-    /// Optional clickable regions for the single-tab shorthand in 0-based body-local cell coordinates.
+    /// Optional clickable regions for the single-tab shorthand in 0-based body-local cell
+    /// coordinates.
     #[serde(
         default,
         deserialize_with = "crate::serde_util::deserialize_tolerant_vec",

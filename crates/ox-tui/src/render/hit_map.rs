@@ -50,7 +50,7 @@ pub(crate) enum EntryViewerFooterAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StatuslineSlashCommand {
+pub(crate) enum SurfaceSlashCommand {
     Context,
     Diff,
     Effort,
@@ -59,7 +59,7 @@ pub(crate) enum StatuslineSlashCommand {
     Stats,
 }
 
-impl StatuslineSlashCommand {
+impl SurfaceSlashCommand {
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "/context" => Some(Self::Context),
@@ -153,7 +153,7 @@ pub(crate) enum HitTarget {
     SessionModeBadge,
     SessionBreadcrumbRoot,
     FocusPendingPermission(SessionTarget),
-    StatuslineCommand(StatuslineSlashCommand),
+    StatuslineCommand(SurfaceSlashCommand),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

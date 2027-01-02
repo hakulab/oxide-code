@@ -409,17 +409,19 @@ fn render_body(
 
     let summary = render_scrolled_lines(lines, &state.scroll, frame, inner);
     let scroll_offset = state.scroll.offset();
-    let visible_end = scroll_offset.saturating_add(inner.height);
+    let rendered_end = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let visible_end = scroll_offset.saturating_add(inner.height).min(rendered_end);
     for (idx, region) in tab.regions.iter().enumerate() {
-        let vis_top = region.row.max(scroll_offset);
-        let vis_bot = region.row.saturating_add(region.height).min(visible_end);
+        let local = region.local_area;
+        let vis_top = local.y.max(scroll_offset);
+        let vis_bot = local.y.saturating_add(local.height).min(visible_end);
         if vis_top < vis_bot {
             hits.push_local(
                 inner,
                 Rect::new(
-                    region.col,
+                    local.x,
                     vis_top - scroll_offset,
-                    region.width,
+                    local.width,
                     vis_bot - vis_top,
                 ),
                 HitTarget::PluginViewBodyRegion(idx),

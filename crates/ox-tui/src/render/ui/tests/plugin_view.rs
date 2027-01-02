@@ -350,70 +350,6 @@ async fn custom_command_prefix_propagates_to_hints_palette_model_notice_inspecto
     );
 }
 
-fn sample_interactive_body_view() -> CachedPluginView {
-    let lines: Vec<String> = (0..12).map(|i| format!("Row {i:02} body text")).collect();
-    CachedPluginView::from_value(json!({
-        "title": "Interactive",
-        "lines": lines,
-        "regions": [
-            {
-                "row": 0,
-                "col": 0,
-                "width": 6,
-                "height": 1,
-                "action": { "type": "reinvoke", "args": "30d --sort cost" },
-            },
-            {
-                "row": 1,
-                "col": 0,
-                "width": 6,
-                "height": 3,
-                "action": {
-                    "type": "inspect",
-                    "title": "2026-04-15",
-                    "content": "12.4k tokens · $0.42",
-                },
-            },
-            {
-                "row": 5,
-                "col": 0,
-                "width": 6,
-                "height": 3,
-                "action": {
-                    "type": "inspect",
-                    "content": "Bottom clipped notice",
-                },
-            },
-            {
-                "row": 9,
-                "col": 0,
-                "width": 6,
-                "height": 1,
-                "action": { "type": "slash_command", "command": "/effort" },
-            },
-        ],
-    }))
-    .expect("valid view with body regions")
-}
-
-fn click_cell(app: &mut App, column: u16, row: u16) -> Option<AppAction> {
-    assert_eq!(
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column,
-            row,
-            modifiers: KeyModifiers::NONE,
-        }),
-        None
-    );
-    app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Left),
-        column,
-        row,
-        modifiers: KeyModifiers::NONE,
-    })
-}
-
 #[test]
 fn render_plugin_view_body_hit_regions_clip_with_scroll_and_preserve_drag_selection() {
     let mut app = App::new(TEST_MODEL);
@@ -610,4 +546,68 @@ fn sample_multi_tab_view() -> CachedPluginView {
         ],
     }))
     .expect("valid sample multi-tab view")
+}
+
+fn sample_interactive_body_view() -> CachedPluginView {
+    let lines: Vec<String> = (0..12).map(|i| format!("Row {i:02} body text")).collect();
+    CachedPluginView::from_value(json!({
+        "title": "Interactive",
+        "lines": lines,
+        "regions": [
+            {
+                "row": 0,
+                "col": 0,
+                "width": 6,
+                "height": 1,
+                "action": { "type": "reinvoke", "args": "30d --sort cost" },
+            },
+            {
+                "row": 1,
+                "col": 0,
+                "width": 6,
+                "height": 3,
+                "action": {
+                    "type": "inspect",
+                    "title": "2026-04-15",
+                    "content": "12.4k tokens · $0.42",
+                },
+            },
+            {
+                "row": 5,
+                "col": 0,
+                "width": 6,
+                "height": 3,
+                "action": {
+                    "type": "inspect",
+                    "content": "Bottom clipped notice",
+                },
+            },
+            {
+                "row": 9,
+                "col": 0,
+                "width": 6,
+                "height": 1,
+                "action": { "type": "slash_command", "command": "/effort" },
+            },
+        ],
+    }))
+    .expect("valid view with body regions")
+}
+
+fn click_cell(app: &mut App, column: u16, row: u16) -> Option<AppAction> {
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
 }

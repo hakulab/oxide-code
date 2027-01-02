@@ -53,60 +53,52 @@ pub(super) fn render_table_lines(spec: &TableSpec, width: u16, ctx: DrawCtx) -> 
     })
 }
 
-pub(super) fn table_header_regions(
+pub(super) fn render_table_lines_with_regions(
     spec: &TableSpec,
     width: u16,
     ctx: DrawCtx,
     row_offset: u16,
     sort_keys: &[Option<&str>],
     range_arg: &str,
-) -> Vec<SurfaceHitRegion> {
-    if !spec.show_header || spec.columns.is_empty() || width == 0 {
-        return Vec::new();
+) -> (Vec<String>, Vec<SurfaceHitRegion>) {
+    let height = table_height(spec);
+    if width == 0 || height == 0 {
+        return (Vec::new(), Vec::new());
     }
-    let visible = visible_columns(spec, ctx);
-    let col_widths = compute_table_widths(&visible, spec, width);
-    let header_row = row_offset.saturating_add(u16::from(spec.title.is_some()));
     let mut regions = Vec::new();
-    let mut x = 0u16;
-    for (pos, (&col_idx, &col_w)) in visible.iter().zip(&col_widths).enumerate() {
-        if pos > 0 {
-            x = x.saturating_add(TABLE_COL_GAP);
+    let lines = render_widget_to_ansi(width, height, |frame| {
+        let layout = render_table_widget_with_layout(frame, frame.area(), spec, ctx);
+        if spec.show_header {
+            let header_row = row_offset.saturating_add(u16::from(spec.title.is_some()));
+            let mut x = 0u16;
+            for (pos, (&col_idx, &col_w)) in
+                layout.visible.iter().zip(&layout.col_widths).enumerate()
+            {
+                if pos > 0 {
+                    x = x.saturating_add(TABLE_COL_GAP);
+                }
+                if x >= width {
+                    break;
+                }
+                let clamped_w = col_w.min(width.saturating_sub(x));
+                if clamped_w > 0
+                    && let Some(Some(sort_key)) = sort_keys.get(col_idx)
+                {
+                    regions.push(SurfaceHitRegion {
+                        row: header_row,
+                        col: x,
+                        width: clamped_w,
+                        height: 1,
+                        action: HitRegionAction::Reinvoke {
+                            args: format!("{range_arg} --sort {sort_key}"),
+                        },
+                    });
+                }
+                x = x.saturating_add(col_w);
+            }
         }
-        if x >= width {
-            break;
-        }
-        let clamped_w = col_w.min(width.saturating_sub(x));
-        if clamped_w > 0
-            && let Some(Some(sort_key)) = sort_keys.get(col_idx)
-        {
-            regions.push(SurfaceHitRegion {
-                row: header_row,
-                col: x,
-                width: clamped_w,
-                height: 1,
-                action: HitRegionAction::Reinvoke {
-                    args: format!("{range_arg} --sort {sort_key}"),
-                },
-            });
-        }
-        x = x.saturating_add(col_w);
-    }
-    regions
-}
-
-fn visible_columns(spec: &TableSpec, ctx: DrawCtx) -> Vec<usize> {
-    let max_priority = match ctx.breakpoint {
-        Breakpoint::Wide => u8::MAX,
-        Breakpoint::Medium => 2,
-        Breakpoint::Narrow => 1,
-    };
-    spec.columns
-        .iter()
-        .enumerate()
-        .filter(|(_, col)| col.2 <= max_priority)
-        .map(|(idx, _)| idx)
-        .collect()
+    });
+    (lines, regions)
 }
 
 pub(super) fn render_table_widget(
@@ -115,6 +107,20 @@ pub(super) fn render_table_widget(
     spec: &TableSpec,
     ctx: DrawCtx,
 ) {
+    _ = render_table_widget_with_layout(frame, area, spec, ctx);
+}
+
+struct TableColumnLayout {
+    visible: Vec<usize>,
+    col_widths: Vec<u16>,
+}
+
+fn render_table_widget_with_layout(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    spec: &TableSpec,
+    ctx: DrawCtx,
+) -> TableColumnLayout {
     let mut y = area.y;
     if let Some(title) = spec.title {
         frame.render_widget(
@@ -124,7 +130,10 @@ pub(super) fn render_table_widget(
         y = y.saturating_add(1);
     }
     if spec.columns.is_empty() || y >= area.bottom() {
-        return;
+        return TableColumnLayout {
+            visible: Vec::new(),
+            col_widths: Vec::new(),
+        };
     }
 
     let visible = visible_columns(spec, ctx);
@@ -175,6 +184,24 @@ pub(super) fn render_table_widget(
         &rule,
         ctx,
     );
+    TableColumnLayout {
+        visible,
+        col_widths,
+    }
+}
+
+fn visible_columns(spec: &TableSpec, ctx: DrawCtx) -> Vec<usize> {
+    let max_priority = match ctx.breakpoint {
+        Breakpoint::Wide => u8::MAX,
+        Breakpoint::Medium => 2,
+        Breakpoint::Narrow => 1,
+    };
+    spec.columns
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| col.2 <= max_priority)
+        .map(|(idx, _)| idx)
+        .collect()
 }
 
 fn build_table_rows<'a>(visible: &[usize], spec: &'a TableSpec, ctx: DrawCtx) -> Vec<Row<'a>> {
