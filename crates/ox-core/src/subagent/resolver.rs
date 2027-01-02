@@ -4,11 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
+use serde_json::Value;
 
 use super::SpawnError;
 use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing, ResolvedModelMetadata};
 use crate::client::{AuthPluginRegistry, ReasoningEffort, Wire, build_wire_with_auth};
-use crate::config::{AgentProfile, ModelConfig, ProviderConfig, resolve_model_role};
+use crate::config::{
+    AgentProfile, ModelConfig, ProviderConfig, merge_extra_body, merge_server_tools,
+    resolve_model_role,
+};
 
 const MAX_MATCHING_CONFIGURED_KEYS: usize = 5;
 const MAX_ERROR_AVAILABLE_KEYS: usize = 8;
@@ -67,6 +71,10 @@ pub struct ResolvedModelTarget {
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level clamped to the model catalog.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Merged provider-native server-side tools (`provider -> model`).
+    pub server_tools: Vec<Value>,
+    /// Merged provider-native `extra_body` parameters (`provider -> model`).
+    pub extra_body: BTreeMap<String, Value>,
     /// Optional catalog model metadata used to refresh attachment resolution.
     pub catalog_model: Option<CatalogModel>,
     /// How this target was selected.
@@ -443,6 +451,8 @@ impl ConfigModelResolver {
             context_window: metadata.context_window,
             max_output_tokens: metadata.max_output_tokens,
             reasoning_effort: metadata.reasoning_effort,
+            server_tools: merge_server_tools(&provider_cfg.server_tools, &model_cfg.server_tools),
+            extra_body: merge_extra_body(&provider_cfg.extra_body, &model_cfg.extra_body),
             catalog_model: metadata.catalog_model,
             resolution: ModelResolution::ConfiguredKey {
                 key: model_key.to_owned(),
@@ -500,6 +510,11 @@ impl ConfigModelResolver {
             .take(MAX_MATCHING_CONFIGURED_KEYS)
             .map(|(key, cfg)| (key.clone(), cfg.provider.clone()))
             .collect();
+        let (server_tools, extra_body) = session_provider_alias
+            .as_deref()
+            .and_then(|alias| self.providers.get(alias))
+            .map(|cfg| (cfg.server_tools.clone(), cfg.extra_body.clone()))
+            .unwrap_or_default();
         ResolvedModelTarget {
             wire,
             model: wire_model.to_owned(),
@@ -509,6 +524,8 @@ impl ConfigModelResolver {
             context_window: metadata.context_window,
             max_output_tokens: metadata.max_output_tokens,
             reasoning_effort: metadata.reasoning_effort,
+            server_tools,
+            extra_body,
             catalog_model: metadata.catalog_model,
             resolution: ModelResolution::RawFallback {
                 requested: wire_model.to_owned(),
@@ -764,6 +781,8 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ModelResolution::Inherited,
         };
@@ -781,6 +800,8 @@ mod tests {
                 max_output_tokens: Some(4_096),
                 reasoning_effort: None,
                 pricing: Some(pricing),
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
             },
         )]);
         let resolver = ConfigModelResolver::new(
@@ -845,6 +866,8 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ModelResolution::Inherited,
         };
@@ -863,6 +886,8 @@ mod tests {
                     max_output_tokens: Some(4_096),
                     reasoning_effort: Some(ReasoningEffort::High),
                     pricing: Some(pricing_a),
+                    server_tools: Vec::new(),
+                    extra_body: BTreeMap::new(),
                 },
             ),
             (
@@ -875,6 +900,8 @@ mod tests {
                     max_output_tokens: Some(2_048),
                     reasoning_effort: Some(ReasoningEffort::High),
                     pricing: Some(pricing_b),
+                    server_tools: Vec::new(),
+                    extra_body: BTreeMap::new(),
                 },
             ),
         ]);
@@ -925,6 +952,8 @@ mod tests {
             context_window: Some(200_000),
             max_output_tokens: Some(32_768),
             reasoning_effort: Some(ReasoningEffort::Low),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ModelResolution::Inherited,
         };
@@ -938,6 +967,8 @@ mod tests {
                 max_output_tokens: None,
                 reasoning_effort: None,
                 pricing: None,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
             },
         )]);
         let resolver = ConfigModelResolver::new(
@@ -979,6 +1010,8 @@ mod tests {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ModelResolution::Inherited,
         };
@@ -992,6 +1025,8 @@ mod tests {
                 max_output_tokens: None,
                 reasoning_effort: None,
                 pricing: None,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
             },
         )]);
         let resolver = ConfigModelResolver::new(

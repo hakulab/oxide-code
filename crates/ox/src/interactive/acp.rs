@@ -505,6 +505,8 @@ impl AcpSessionBuilder<'_> {
             context_window,
             max_output_tokens,
             reasoning_effort: metadata.reasoning_effort,
+            server_tools: self.ws.runtime.model.server_tools.clone(),
+            extra_body: self.ws.runtime.model.extra_body.clone(),
             catalog_model,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         }

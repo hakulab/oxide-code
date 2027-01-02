@@ -1234,6 +1234,7 @@ async fn clear_preserves_history_and_the_prompt_queued_during_plugin_loading() {
     app.queue_pending_submit(
         vec![ox_core::message::ContentBlock::Text {
             text: "follow up".into(),
+            citations: Vec::new(),
         }],
         Vec::new(),
         None,
@@ -1251,6 +1252,7 @@ async fn clear_preserves_history_and_the_prompt_queued_during_plugin_loading() {
         app.finish_plugin_load().expect("queued prompt").content,
         vec![ox_core::message::ContentBlock::Text {
             text: "follow up".into(),
+            citations: Vec::new(),
         }]
     );
     let notice = app.notices().primary().expect("clear warning");

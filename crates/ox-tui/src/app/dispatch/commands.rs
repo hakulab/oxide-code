@@ -90,9 +90,9 @@ impl App {
             } => self.guard_writable_idle(
                 "Cannot submit prompt while the agent is busy.",
                 AppAction::Submit {
-                    content: vec![ContentBlock::Text { text }],
+                    content: vec![ContentBlock::text(text)],
                     context_tags,
-                    display_content: display_text.map(|text| vec![ContentBlock::Text { text }]),
+                    display_content: display_text.map(|text| vec![ContentBlock::text(text)]),
                 },
             ),
 

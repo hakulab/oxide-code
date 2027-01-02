@@ -11,7 +11,10 @@ use indoc::writedoc;
 use jiff::Timestamp;
 use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
-use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::message::{
+    ContentBlock, Message, Role, format_citations_footer, format_server_tool_result,
+    format_server_tool_summary,
+};
 use ox_core::session::{
     ForkPoint, PrunePolicy, SessionArchiveFilter, SessionError, SessionLeaseDir, SessionRecord,
     SessionStore, build_session_tree, derive_session_title, effective_archived_flags,
@@ -381,8 +384,11 @@ fn render_message(message: &Message) -> String {
     let mut out = format!("[{role}]");
     for block in message.display_content() {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text, citations } => {
                 _ = write!(out, "\n{text}");
+                if let Some(footer) = format_citations_footer(citations) {
+                    _ = write!(out, "\n\n{footer}");
+                }
             }
 
             ContentBlock::Reasoning { text, .. } => {
@@ -415,6 +421,27 @@ fn render_message(message: &Message) -> String {
             } => {
                 let label = filename.as_deref().unwrap_or("unnamed");
                 _ = write!(out, "\n[attachment: {label} ({media_type})]");
+            }
+
+            ContentBlock::ServerToolUse { name, input, .. } => {
+                match format_server_tool_summary(input) {
+                    Some(summary) => _ = write!(out, "\n[server_tool: {name}] {summary}"),
+                    None => _ = write!(out, "\n[server_tool: {name}]"),
+                }
+            }
+
+            ContentBlock::ServerToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                ..
+            } => {
+                let status = if *is_error { "error" } else { "ok" };
+                let rendered = format_server_tool_result(content, *is_error);
+                _ = write!(
+                    out,
+                    "\n[server_tool_result: {tool_use_id} ({status})]\n{rendered}"
+                );
             }
         }
     }
@@ -885,6 +912,7 @@ mod tests {
                     Role::Assistant,
                     vec![ContentBlock::Text {
                         text: "Ownership tracks values.".into(),
+                        citations: Vec::new(),
                     }],
                 ),
             ],
@@ -985,6 +1013,7 @@ mod tests {
                 vec![
                     ContentBlock::Text {
                         text: "inspect image".into(),
+                        citations: Vec::new(),
                     },
                     attachment.clone(),
                 ],
@@ -1376,6 +1405,7 @@ mod tests {
                     vec![
                         ContentBlock::Text {
                             text: "inspect files".into(),
+                            citations: Vec::new(),
                         },
                         ContentBlock::Attachment {
                             media_type: "image/png".into(),

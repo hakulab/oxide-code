@@ -135,7 +135,7 @@ impl SteeringMessage {
     pub fn is_empty(&self) -> bool {
         self.content
             .iter()
-            .all(|block| matches!(block, ContentBlock::Text { text } if text.trim().is_empty()))
+            .all(|block| matches!(block, ContentBlock::Text { text, .. } if text.trim().is_empty()))
     }
 
     /// Converts this steering payload into a wire-neutral user [`Message`].
@@ -381,6 +381,7 @@ impl LoopState {
                     self.latest_user_prompt = Some(prompt);
                 }
             }
+            super::turn::strip_unfinished_server_tool_uses(&mut self.messages);
             if self.ctx.runtime.persist_steering_messages
                 && let Some((store, session_id)) = self.ctx.runtime.bound_session()
             {

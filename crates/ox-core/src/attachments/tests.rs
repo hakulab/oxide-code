@@ -418,7 +418,8 @@ async fn resolve_block_enforces_attachment_policy_matrix() {
                     assert_eq!(
                         out,
                         vec![ContentBlock::Text {
-                            text: (*text).into()
+                            text: (*text).into(),
+                            citations: Vec::new()
                         }],
                         "case `{label}` ({mime})"
                     );
@@ -476,6 +477,7 @@ async fn converter_override_selects_configured_plugin() {
         vec![
             ContentBlock::Text {
                 text: "summarize".into(),
+                citations: Vec::new(),
             },
             base64_attachment("application/pdf", "aGVsbG8="),
         ],
@@ -487,9 +489,11 @@ async fn converter_override_selects_configured_plugin() {
         vec![
             ContentBlock::Text {
                 text: "summarize".into(),
+                citations: Vec::new(),
             },
             ContentBlock::Text {
                 text: "custom".into(),
+                citations: Vec::new(),
             },
         ]
     );
@@ -546,6 +550,7 @@ async fn wildcard_override_prefers_type_wildcard_over_catchall() {
         resolver.resolve_block(&video).await.unwrap(),
         vec![ContentBlock::Text {
             text: "video".into(),
+            citations: Vec::new(),
         }]
     );
 
@@ -554,6 +559,7 @@ async fn wildcard_override_prefers_type_wildcard_over_catchall() {
         resolver.resolve_block(&audio).await.unwrap(),
         vec![ContentBlock::Text {
             text: "catchall".into(),
+            citations: Vec::new(),
         }]
     );
 }
@@ -744,9 +750,7 @@ async fn json_xml_and_converter_text_attachments_decode_inline() {
             .resolve_block(&json_block)
             .await
             .expect("resolve json"),
-        vec![ContentBlock::Text {
-            text: r#"{"ok":true}"#.into(),
-        }]
+        vec![ContentBlock::text(r#"{"ok":true}"#)]
     );
 
     let xml_block = base64_attachment(
@@ -760,6 +764,7 @@ async fn json_xml_and_converter_text_attachments_decode_inline() {
             .expect("resolve xml"),
         vec![ContentBlock::Text {
             text: "<root/>".into(),
+            citations: Vec::new(),
         }]
     );
 
@@ -771,6 +776,7 @@ async fn json_xml_and_converter_text_attachments_decode_inline() {
             .expect("resolve converted pdf"),
         vec![ContentBlock::Text {
             text: "# Converted\n".into(),
+            citations: Vec::new(),
         }]
     );
 }

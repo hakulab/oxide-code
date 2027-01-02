@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use indoc::{formatdoc, indoc};
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
+use serde_json::Value;
 
 #[cfg(test)]
 use self::progress::{DEFAULT_PROGRESS_THROTTLE, MAX_PROGRESS_DETAIL_CHARS};
@@ -100,6 +101,8 @@ pub struct AgentSpawner {
     default_context_window: Option<u64>,
     default_max_output_tokens: Option<u32>,
     default_reasoning_effort: Option<ReasoningEffort>,
+    default_server_tools: Vec<Value>,
+    default_extra_body: BTreeMap<String, Value>,
     default_system: Option<String>,
     default_max_turns: Option<usize>,
     default_max_stop_blocks: usize,
@@ -136,6 +139,8 @@ impl AgentSpawner {
             default_context_window: None,
             default_max_output_tokens: None,
             default_reasoning_effort: None,
+            default_server_tools: Vec::new(),
+            default_extra_body: BTreeMap::new(),
             default_system: None,
             default_max_turns: None,
             default_max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
@@ -177,6 +182,10 @@ impl AgentSpawner {
         spawner.default_context_window = config.context_window;
         spawner.default_max_output_tokens = config.max_output_tokens;
         spawner.default_reasoning_effort = config.reasoning_effort;
+        spawner
+            .default_server_tools
+            .clone_from(&config.server_tools);
+        spawner.default_extra_body.clone_from(&config.extra_body);
         spawner.default_compaction = config.compaction.clone();
         spawner.plugins = agent.plugins().cloned();
         spawner.attachment_resolver = agent.attachment_resolver().cloned();
@@ -852,6 +861,8 @@ impl AgentSpawner {
             context_window: self.default_context_window,
             max_output_tokens: self.default_max_output_tokens,
             reasoning_effort: resolved_effort.or(self.default_reasoning_effort),
+            server_tools: self.default_server_tools.clone(),
+            extra_body: self.default_extra_body.clone(),
             catalog_model: None,
             resolution: ModelResolution::without_resolver(resolved_model),
         })
@@ -935,6 +946,8 @@ impl AgentSpawner {
         config.context_window = target.context_window;
         config.max_output_tokens = target.max_output_tokens;
         config.reasoning_effort = target.reasoning_effort;
+        config.server_tools.clone_from(&target.server_tools);
+        config.extra_body.clone_from(&target.extra_body);
         let cwd = spec.cwd.to_string_lossy();
         let vars = [("cwd", cwd.as_ref()), ("model", target.model.as_str())];
         config.system = spec
@@ -1116,6 +1129,9 @@ async fn drive_spawn_stream(
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolCallStart { .. }
             | AgentEvent::ToolProgress { .. }
+            | AgentEvent::ServerToolUse { .. }
+            | AgentEvent::ServerToolResult { .. }
+            | AgentEvent::Citation(_)
             | AgentEvent::SteeringInjected { .. }
             | AgentEvent::SteeringRejected { .. }
             | AgentEvent::Compacting { .. }
@@ -1320,7 +1336,7 @@ fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+            ContentBlock::Text { text, .. } if !text.is_empty() => Some(text.as_str()),
             _ => None,
         })
         .collect();

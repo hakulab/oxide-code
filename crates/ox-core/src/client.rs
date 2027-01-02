@@ -6,7 +6,7 @@ pub mod google;
 pub mod openai;
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Cursor;
 use std::ops::AddAssign;
 use std::path::{Path, PathBuf};
@@ -19,12 +19,12 @@ use futures_util::{Stream, StreamExt as _, stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sse_stream::SseByteStream;
 use thiserror::Error;
 
 use self::auth::{CredentialCache, ResolvedRequestAuth};
-use crate::config::{ConfigError, ProviderConfig, ProviderWire};
+use crate::config::{ConfigError, ProviderConfig, ProviderWire, deep_merge_json_value};
 use crate::message::{AttachmentSource, Message, ToolSpec};
 use crate::retry::BackoffPolicy;
 
@@ -92,6 +92,9 @@ pub enum ClientError {
     /// Request contained an invalid model identifier for the provider endpoint.
     #[error("invalid model identifier `{0}`")]
     InvalidModel(String),
+    /// `extra_body` attempted to override a protected core wire key.
+    #[error("extra_body cannot override protected wire key `{0}`")]
+    InvalidExtraBodyKey(String),
 }
 
 impl From<reqwest::Error> for ClientError {
@@ -173,6 +176,8 @@ pub enum StopReason {
     MaxTokens,
     /// Stopped to emit one or more tool calls.
     ToolUse,
+    /// Server paused a long-running server-tool turn and expects continuation.
+    PauseTurn,
     /// Matched a stop sequence.
     StopSequence,
     /// Provider-specific or unrecognized finish reason.
@@ -187,6 +192,7 @@ impl StopReason {
             Self::EndTurn => "end_turn",
             Self::MaxTokens => "max_tokens",
             Self::ToolUse => "tool_use",
+            Self::PauseTurn => "pause_turn",
             Self::StopSequence => "stop_sequence",
             Self::Other(other) => other.as_str(),
         }
@@ -256,6 +262,34 @@ pub enum ResponseEvent {
         /// Optional opaque signature required to replay the tool call on subsequent turns.
         thought_signature: Option<String>,
     },
+    /// Citation or grounding metadata attached to the current assistant text block.
+    Citation(Value),
+    /// A provider-native server-side tool invocation emitted by the model.
+    ServerToolUse {
+        /// Unique identifier for correlating the matching [`ResponseEvent::ServerToolResult`].
+        id: String,
+        /// Name of the provider-native server tool.
+        name: String,
+        /// Parsed JSON input arguments.
+        input: Value,
+        /// Provider wire that emitted this block.
+        wire: Option<ProviderWire>,
+        /// Additional provider-specific wire fields preserved verbatim for multi-turn replay.
+        extra: Map<String, Value>,
+    },
+    /// The provider-supplied result of a [`ResponseEvent::ServerToolUse`].
+    ServerToolResult {
+        /// Identifier of the originating [`ResponseEvent::ServerToolUse`].
+        tool_use_id: String,
+        /// Provider-native JSON result payload.
+        content: Value,
+        /// Whether the server tool invocation reported an error.
+        is_error: bool,
+        /// Provider wire that emitted this block.
+        wire: Option<ProviderWire>,
+        /// Additional provider-specific wire fields preserved verbatim for multi-turn replay.
+        extra: Map<String, Value>,
+    },
     /// Token usage update.
     Usage(Usage),
     /// End-of-stream marker with stop reason.
@@ -273,12 +307,66 @@ pub struct Request {
     pub messages: Vec<Message>,
     /// Available tools.
     pub tools: Vec<ToolSpec>,
+    /// Provider-native server-side tool JSON objects appended verbatim to the wire `tools` array.
+    pub server_tools: Vec<Value>,
+    /// Additional top-level JSON fields merged into the outbound wire request body.
+    pub extra_body: BTreeMap<String, Value>,
     /// Optional maximum output tokens.
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level.
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional stable per-session prompt cache routing key.
     pub prompt_cache_key: Option<String>,
+}
+
+/// Core wire payload keys that `extra_body` is not allowed to override.
+pub const PROTECTED_WIRE_KEYS: &[&str] = &[
+    "model",
+    "messages",
+    "input",
+    "contents",
+    "stream",
+    "system",
+    "systemInstruction",
+    "instructions",
+    "tools",
+];
+
+/// Outbound JSON body wrapper that avoids DOM allocation when `extra_body` is empty.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum OutboundBody<T> {
+    Direct(T),
+    Merged(Value),
+}
+
+/// Serializes `wire_req` directly when `extra_body` is empty, or merges `extra_body` into a JSON
+/// object after rejecting any protected core wire keys.
+pub(crate) fn serialize_with_extra_body<T: Serialize>(
+    wire_req: T,
+    extra_body: &BTreeMap<String, Value>,
+) -> Result<OutboundBody<T>, ClientError> {
+    if extra_body.is_empty() {
+        return Ok(OutboundBody::Direct(wire_req));
+    }
+    for key in extra_body.keys() {
+        if PROTECTED_WIRE_KEYS.contains(&key.as_str()) {
+            return Err(ClientError::InvalidExtraBodyKey(key.clone()));
+        }
+    }
+    let mut value =
+        serde_json::to_value(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))?;
+    if let Some(obj) = value.as_object_mut() {
+        for (key, extra_val) in extra_body {
+            match obj.get_mut(key) {
+                Some(existing) => deep_merge_json_value(existing, extra_val),
+                None => {
+                    obj.insert(key.clone(), extra_val.clone());
+                }
+            }
+        }
+    }
+    Ok(OutboundBody::Merged(value))
 }
 
 /// Boxed stream of [`ResponseEvent`] items.

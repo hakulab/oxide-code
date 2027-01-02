@@ -1518,6 +1518,7 @@ fn resume_preview_renders_attachment_chips_across_presets() {
     let single_msg = Message::user_blocks(vec![
         ContentBlock::Text {
             text: "Look at ".into(),
+            citations: Vec::new(),
         },
         img.clone(),
     ]);
@@ -1577,6 +1578,7 @@ fn entry_viewer_and_rewind_render_attachment_chips_with_expected_styles() {
     let single_msg = Message::user_blocks(vec![
         ContentBlock::Text {
             text: "Look at ".into(),
+            citations: Vec::new(),
         },
         img.clone(),
     ]);

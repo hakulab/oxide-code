@@ -737,6 +737,8 @@ fn sample_request() -> Request {
         system: None,
         messages: vec![Message::user("ping")],
         tools: Vec::new(),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         max_output_tokens: None,
         reasoning_effort: None,
         prompt_cache_key: None,
@@ -1430,6 +1432,8 @@ async fn auth_plugin_google_wire_and_config_model_resolver_apply_base_url_and_hi
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ModelResolution::Inherited,
     };
@@ -1452,6 +1456,8 @@ async fn auth_plugin_google_wire_and_config_model_resolver_apply_base_url_and_hi
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     )]);
     let resolver = ConfigModelResolver::new(

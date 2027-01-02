@@ -1,5 +1,6 @@
 //! Standalone, cache-safe `host/complete` execution for [`Agent`] and plugin host callbacks.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -157,6 +158,8 @@ fn resolve_complete_target(
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: params.reasoning_effort,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 catalog_model: None,
                 resolution: ModelResolution::without_resolver(params.model.as_deref()),
             }),
@@ -179,6 +182,8 @@ fn resolve_complete_target(
         system: params.system.clone(),
         messages: vec![Message::user(params.prompt.clone())],
         tools: Vec::new(),
+        server_tools: Vec::new(),
+        extra_body: target.extra_body,
         max_output_tokens: if has_target {
             params.max_tokens.or(target.max_output_tokens)
         } else {
@@ -560,6 +565,8 @@ mod tests {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                server_tools: Vec::new(),
+                extra_body: std::collections::BTreeMap::new(),
                 catalog_model: None,
                 resolution: self.resolution.clone(),
             })
@@ -898,6 +905,8 @@ mod tests {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                server_tools: Vec::new(),
+                extra_body: std::collections::BTreeMap::new(),
                 catalog_model: None,
                 resolution: ModelResolution::Inherited,
             },

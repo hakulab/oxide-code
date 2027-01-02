@@ -943,9 +943,7 @@ async fn convert_attachment_maps_allowed_blocks() {
     assert_eq!(
         blocks,
         vec![
-            ContentBlock::Text {
-                text: "page 1".into(),
-            },
+            ContentBlock::text("page 1"),
             ContentBlock::Attachment {
                 media_type: "image/png".into(),
                 filename: Some("page-1.png".into()),

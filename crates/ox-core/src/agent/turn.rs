@@ -1,16 +1,18 @@
 //! Single-turn wire streaming and response accumulation for [`Agent`](super::Agent).
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use futures_util::StreamExt as _;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::AgentEvent;
 use crate::cancelled_or_pending;
 use crate::client::{Request, ResponseEvent, StopReason, Usage, Wire};
-use crate::message::ContentBlock;
+use crate::config::ProviderWire;
+use crate::message::{ContentBlock, Message, Role};
 
 pub(super) enum TurnResult {
     Completed(TurnOutput),
@@ -103,6 +105,7 @@ struct TurnAccumulator {
     ttft_ms: Option<u64>,
     assistant_blocks: Vec<ContentBlock>,
     text_buf: String,
+    text_citations: Vec<Value>,
     reasoning_buf: String,
     reasoning_sig: Option<String>,
     tool_calls: Vec<(String, String, Value)>,
@@ -117,6 +120,7 @@ impl TurnAccumulator {
             ttft_ms: None,
             assistant_blocks: Vec::new(),
             text_buf: String::new(),
+            text_citations: Vec::new(),
             reasoning_buf: String::new(),
             reasoning_sig: None,
             tool_calls: Vec::new(),
@@ -181,6 +185,27 @@ impl TurnAccumulator {
                 true
             }
 
+            ResponseEvent::Citation(citation) => {
+                self.push_citation(citation.clone());
+                tx.send(AgentEvent::Citation(citation)).is_ok()
+            }
+
+            ResponseEvent::ServerToolUse {
+                id,
+                name,
+                input,
+                wire,
+                extra,
+            } => self.apply_server_tool_use(id, name, input, wire, extra, tx),
+
+            ResponseEvent::ServerToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                wire,
+                extra,
+            } => self.apply_server_tool_result(tool_use_id, content, is_error, wire, extra, tx),
+
             ResponseEvent::Usage(usage) => {
                 self.usage = Some(usage);
                 true
@@ -193,14 +218,74 @@ impl TurnAccumulator {
         }
     }
 
+    fn apply_server_tool_use(
+        &mut self,
+        id: String,
+        name: String,
+        input: Value,
+        wire: Option<ProviderWire>,
+        extra: Map<String, Value>,
+        tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> bool {
+        self.record_first_token();
+        self.flush_reasoning();
+        self.flush_text();
+        self.assistant_blocks.push(ContentBlock::ServerToolUse {
+            id: id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+            wire,
+            extra,
+        });
+        tx.send(AgentEvent::ServerToolUse { id, name, input })
+            .is_ok()
+    }
+
+    fn apply_server_tool_result(
+        &mut self,
+        tool_use_id: String,
+        content: Value,
+        is_error: bool,
+        wire: Option<ProviderWire>,
+        extra: Map<String, Value>,
+        tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> bool {
+        self.flush_reasoning();
+        self.flush_text();
+        self.assistant_blocks.push(ContentBlock::ServerToolResult {
+            tool_use_id: tool_use_id.clone(),
+            content: content.clone(),
+            is_error,
+            wire,
+            extra,
+        });
+        tx.send(AgentEvent::ServerToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        })
+        .is_ok()
+    }
+
+    fn push_citation(&mut self, citation: Value) {
+        if self.text_buf.is_empty()
+            && let Some(ContentBlock::Text { citations, .. }) = self.assistant_blocks.last_mut()
+        {
+            citations.push(citation);
+        } else {
+            self.text_citations.push(citation);
+        }
+    }
+
     fn finish(mut self, interrupted: bool, duration_ms: u64) -> TurnOutput {
         self.flush_reasoning();
         self.flush_text();
 
-        if interrupted {
+        if interrupted || self.stop_reason == StopReason::MaxTokens {
             self.assistant_blocks
                 .retain(|block| !matches!(block, ContentBlock::ToolCall { .. }));
             self.tool_calls.clear();
+            strip_unfinished_server_tool_uses_in_blocks(&mut self.assistant_blocks);
         }
 
         TurnOutput {
@@ -229,10 +314,58 @@ impl TurnAccumulator {
     }
 
     fn flush_text(&mut self) {
-        if !self.text_buf.is_empty() {
+        if !self.text_buf.is_empty() || !self.text_citations.is_empty() {
             self.assistant_blocks.push(ContentBlock::Text {
                 text: std::mem::take(&mut self.text_buf),
+                citations: std::mem::take(&mut self.text_citations),
             });
+        }
+    }
+}
+
+/// Removes any [`ContentBlock::ServerToolUse`] blocks from `blocks` that do not have a matching
+/// [`ContentBlock::ServerToolResult`] in the same slice.
+fn strip_unfinished_server_tool_uses_in_blocks(blocks: &mut Vec<ContentBlock>) {
+    let resolved: HashSet<String> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ServerToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
+            _ => None,
+        })
+        .collect();
+    blocks.retain(|block| match block {
+        ContentBlock::ServerToolUse { id, .. } => resolved.contains(id),
+        _ => true,
+    });
+}
+
+/// Strips unfinished [`ContentBlock::ServerToolUse`] blocks from trailing assistant messages
+/// in `messages`, dropping any assistant message that becomes empty.
+pub(super) fn strip_unfinished_server_tool_uses(messages: &mut Vec<Message>) {
+    let trailing_start = messages
+        .iter()
+        .rposition(|msg| msg.role != Role::Assistant)
+        .map_or(0, |idx| idx + 1);
+    if trailing_start >= messages.len() {
+        return;
+    }
+
+    let resolved: HashSet<String> = messages[trailing_start..]
+        .iter()
+        .flat_map(|msg| msg.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ServerToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
+            _ => None,
+        })
+        .collect();
+
+    for idx in (trailing_start..messages.len()).rev() {
+        messages[idx].content.retain(|block| match block {
+            ContentBlock::ServerToolUse { id, .. } => resolved.contains(id),
+            _ => true,
+        });
+        if messages[idx].content.is_empty() {
+            _ = messages.remove(idx);
         }
     }
 }

@@ -110,7 +110,7 @@ pub(crate) fn build_session_commands(
 #[must_use]
 pub(crate) fn leading_prompt_text(message: &Message) -> Option<&str> {
     match message.content.first() {
-        Some(ContentBlock::Text { text }) => Some(text.as_str()),
+        Some(ContentBlock::Text { text, .. }) => Some(text.as_str()),
         _ => None,
     }
 }
@@ -123,12 +123,16 @@ pub(crate) fn replace_leading_text(message: &mut Message, replacement: String) {
             content: message.content.clone(),
         }));
     }
-    if let Some(ContentBlock::Text { text }) = message.content.first_mut() {
+    if let Some(ContentBlock::Text { text, .. }) = message.content.first_mut() {
         *text = replacement;
     } else {
-        message
-            .content
-            .insert(0, ContentBlock::Text { text: replacement });
+        message.content.insert(
+            0,
+            ContentBlock::Text {
+                text: replacement,
+                citations: Vec::new(),
+            },
+        );
     }
 }
 
@@ -343,9 +347,7 @@ mod tests {
         let mut message = Message::new(
             Role::User,
             vec![
-                ContentBlock::Text {
-                    text: "/review check this".to_owned(),
-                },
+                ContentBlock::text("/review check this"),
                 ContentBlock::Attachment {
                     media_type: "image/png".to_owned(),
                     filename: Some("screen.png".to_owned()),
@@ -370,9 +372,7 @@ mod tests {
         assert_eq!(
             message.content,
             vec![
-                ContentBlock::Text {
-                    text: "Expanded skill prompt".to_owned(),
-                },
+                ContentBlock::text("Expanded skill prompt"),
                 ContentBlock::Attachment {
                     media_type: "image/png".to_owned(),
                     filename: Some("screen.png".to_owned()),

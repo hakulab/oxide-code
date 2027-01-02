@@ -1,6 +1,6 @@
 //! Native Google Gemini streaming wire implementation.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,15 +9,15 @@ use async_trait::async_trait;
 use futures_util::Stream;
 use ox_protocol::plugin::ProviderWireHints;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, serialize_with_extra_body,
     sse_event_stream_from_bytes,
 };
-use crate::config::ProviderConfig;
+use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Google Gemini API.
@@ -88,7 +88,8 @@ impl Wire for GoogleWire {
             &self.credentials,
             |auth| {
                 let url = self.endpoint(&req.model, auth.base_url.as_deref())?;
-                let body = GeminiRequest::from_request(&req, auth.wire_hints)?;
+                let wire_req = GeminiRequest::from_request(&req, auth.wire_hints)?;
+                let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
                 Ok((url, body))
             },
             GoogleSseParser::default(),
@@ -115,6 +116,8 @@ struct GoogleSseParser {
     latest_usage: Option<Usage>,
     saw_tool_call: bool,
     saw_terminal: bool,
+    emitted_grounding_queries: bool,
+    emitted_grounding_urls: HashSet<String>,
 }
 
 impl SseParser for GoogleSseParser {
@@ -173,6 +176,10 @@ impl SseParser for GoogleSseParser {
                 for part in content.parts.unwrap_or_default() {
                     self.emit_part(part, pending);
                 }
+            }
+
+            if let Some(grounding) = candidate.grounding_metadata {
+                self.emit_grounding_metadata(&grounding, pending);
             }
 
             if let Some(reason) = candidate.finish_reason {
@@ -262,6 +269,73 @@ impl GoogleSseParser {
             pending.push_back(Ok(ResponseEvent::TextDelta(text)));
         }
     }
+
+    fn emit_grounding_metadata(
+        &mut self,
+        grounding: &Value,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let mut normalized_chunks = Vec::new();
+        if let Some(chunks) = grounding.get("groundingChunks").and_then(Value::as_array) {
+            for chunk in chunks {
+                let Some(web) = chunk.get("web") else {
+                    continue;
+                };
+                let Some(uri) = web
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let title = web
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let mut citation = Map::new();
+                citation.insert(
+                    "type".to_owned(),
+                    Value::String("google_grounding".to_owned()),
+                );
+                citation.insert("url".to_owned(), Value::String(uri.to_owned()));
+                if let Some(title) = title {
+                    citation.insert("title".to_owned(), Value::String(title.to_owned()));
+                }
+                let citation_value = Value::Object(citation);
+                normalized_chunks.push(citation_value.clone());
+                if self.emitted_grounding_urls.insert(uri.to_owned()) {
+                    pending.push_back(Ok(ResponseEvent::Citation(citation_value)));
+                }
+            }
+        }
+
+        if !self.emitted_grounding_queries
+            && let Some(queries) = grounding
+                .get("webSearchQueries")
+                .and_then(Value::as_array)
+                .filter(|q| !q.is_empty())
+        {
+            self.emitted_grounding_queries = true;
+            let id = next_synthetic_call_id();
+            pending.push_back(Ok(ResponseEvent::ServerToolUse {
+                id: id.clone(),
+                name: "google_search".to_owned(),
+                input: json!({ "queries": queries }),
+                wire: Some(ProviderWire::Google),
+                extra: Map::new(),
+            }));
+
+            pending.push_back(Ok(ResponseEvent::ServerToolResult {
+                tool_use_id: id,
+                content: json!({ "grounding_chunks": normalized_chunks }),
+                is_error: false,
+                wire: Some(ProviderWire::Google),
+                extra: Map::new(),
+            }));
+        }
+    }
 }
 
 fn next_synthetic_call_id() -> String {
@@ -283,7 +357,7 @@ struct GeminiRequest<'a> {
     system_instruction: Option<GeminiContent<'a>>,
     contents: Vec<GeminiContent<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<GeminiTool<'a>>,
+    tools: Vec<GeminiToolEntry<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     generation_config: Option<GeminiGenerationConfig>,
 }
@@ -304,17 +378,17 @@ impl<'a> GeminiRequest<'a> {
             }
         }
 
-        let tools = if req.tools.is_empty() {
-            Vec::new()
-        } else {
-            vec![GeminiTool {
+        let mut tools = Vec::new();
+        if !req.tools.is_empty() {
+            tools.push(GeminiToolEntry::Functions(GeminiTool {
                 function_declarations: req
                     .tools
                     .iter()
                     .map(GeminiFunctionDeclaration::from_spec)
                     .collect(),
-            }]
-        };
+            }));
+        }
+        tools.extend(req.server_tools.iter().map(GeminiToolEntry::Server));
 
         let thinking_config = req.reasoning_effort.map(|effort| {
             let level = match effort {
@@ -426,7 +500,7 @@ impl<'a> GeminiPart<'a> {
         call_names: &mut HashMap<&'a str, &'a str>,
     ) -> Result<Option<Self>, ClientError> {
         match block {
-            ContentBlock::Text { text } => Ok(Some(Self::text(text.as_str()))),
+            ContentBlock::Text { text, .. } => Ok(Some(Self::text(text.as_str()))),
 
             ContentBlock::Attachment {
                 media_type, source, ..
@@ -458,7 +532,9 @@ impl<'a> GeminiPart<'a> {
                 ..Self::default()
             })),
 
-            ContentBlock::RedactedReasoning { .. } => Ok(None),
+            ContentBlock::RedactedReasoning { .. }
+            | ContentBlock::ServerToolUse { .. }
+            | ContentBlock::ServerToolResult { .. } => Ok(None),
 
             ContentBlock::ToolCall {
                 id,
@@ -528,6 +604,13 @@ struct GeminiFunctionResponseOut<'a> {
 enum GeminiToolResponsePayload<'a> {
     Output { output: &'a str },
     Error { error: &'a str },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum GeminiToolEntry<'a> {
+    Functions(GeminiTool<'a>),
+    Server(&'a Value),
 }
 
 #[derive(Debug, Serialize)]
@@ -601,6 +684,7 @@ struct GeminiPromptFeedback {
 struct GeminiCandidate {
     content: Option<GeminiResponseContent>,
     finish_reason: Option<String>,
+    grounding_metadata: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -639,7 +723,8 @@ struct GeminiUsageMetadata {
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
     let wire_req = GeminiRequest::from_request(req, ProviderWireHints::default())?;
-    serde_json::to_string(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))
+    let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
+    serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 
 #[cfg(test)]

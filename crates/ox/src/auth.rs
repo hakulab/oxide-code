@@ -682,6 +682,8 @@ mod tests {
             auth_command: None,
             extra_headers: BTreeMap::new(),
             wire_hints: ox_core::config::ProviderWireHints::default(),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,
@@ -699,6 +701,8 @@ mod tests {
             context_window: None,
             pricing: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         }
     }
 
@@ -963,6 +967,8 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ModelResolution::Inherited,
         };

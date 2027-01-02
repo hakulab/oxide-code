@@ -3,6 +3,7 @@ mod core;
 mod hooks;
 mod parallel;
 mod prompt_cache;
+mod server_tools;
 mod steering;
 
 use std::sync::{Arc, Mutex};

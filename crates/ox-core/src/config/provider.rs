@@ -10,6 +10,7 @@ use jiff::Timestamp;
 use ox_protocol::plugin::ProviderWireHints;
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_json::error::Category;
 use tokio::process::Command;
 
@@ -91,6 +92,12 @@ pub struct ProviderConfig {
     /// Optional wire-shaping hints applied to outbound model requests for this provider.
     #[serde(default, skip_serializing_if = "is_default_wire_hints")]
     pub wire_hints: ProviderWireHints,
+    /// Provider-native server-side tool objects appended verbatim to the wire `tools` array.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_tools: Vec<Value>,
+    /// Additional top-level JSON fields merged into the outbound wire request body.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_body: BTreeMap<String, Value>,
     /// PEM CA certificate files. When non-empty, TLS verifies directly against these roots via
     /// rustls / webpki.
     #[serde(default)]
@@ -444,6 +451,13 @@ impl fmt::Debug for ProviderConfig {
             }
         });
 
+        let redacted_extra_body: BTreeMap<&str, &str> = self
+            .extra_body
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        let redacted_server_tools = format!("[{} item(s)]", self.server_tools.len());
+
         f.debug_struct("ProviderConfig")
             .field("wire", &self.wire)
             .field("base_url", &self.base_url)
@@ -454,6 +468,8 @@ impl fmt::Debug for ProviderConfig {
             .field("auth_command", &redacted_auth_command)
             .field("extra_headers", &redacted_headers)
             .field("wire_hints", &self.wire_hints)
+            .field("server_tools", &redacted_server_tools)
+            .field("extra_body", &redacted_extra_body)
             .field("extra_ca_certs", &self.extra_ca_certs)
             .field("no_proxy", &self.no_proxy)
             .field("timeout_ms", &self.timeout_ms)
@@ -480,6 +496,60 @@ pub struct ModelConfig {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional per-model token pricing rates in USD per million tokens.
     pub pricing: Option<ModelPricing>,
+    /// Provider-native server-side tool objects merged after the provider's `server_tools`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_tools: Vec<Value>,
+    /// Additional top-level JSON fields merged over the provider's `extra_body`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_body: BTreeMap<String, Value>,
+}
+
+/// Deterministically merges provider-level and model-level `server_tools` (`provider -> model`),
+/// preserving order and skipping exact duplicates.
+#[must_use]
+pub fn merge_server_tools(provider: &[Value], model: &[Value]) -> Vec<Value> {
+    let mut merged = Vec::with_capacity(provider.len() + model.len());
+    for tool in provider.iter().chain(model.iter()) {
+        if !merged.contains(tool) {
+            merged.push(tool.clone());
+        }
+    }
+    merged
+}
+
+/// Deterministically merges provider-level and model-level `extra_body` maps (`provider -> model`),
+/// recursively merging nested JSON objects while replacing scalars and arrays.
+#[must_use]
+pub fn merge_extra_body(
+    provider: &BTreeMap<String, Value>,
+    model: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut merged = provider.clone();
+    for (key, value) in model {
+        match merged.get_mut(key) {
+            Some(existing) => deep_merge_json_value(existing, value),
+            None => {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    merged
+}
+
+pub(crate) fn deep_merge_json_value(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(base_obj), Value::Object(overlay_obj)) => {
+            for (key, value) in overlay_obj {
+                match base_obj.get_mut(key) {
+                    Some(existing) => deep_merge_json_value(existing, value),
+                    None => {
+                        base_obj.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value.clone(),
+    }
 }
 
 #[cfg(test)]

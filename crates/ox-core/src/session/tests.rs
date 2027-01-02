@@ -340,6 +340,7 @@ fn is_user_turn_excludes_tool_result_only_and_assistant_messages() {
             },
             ContentBlock::Text {
                 text: "follow up".into(),
+                citations: Vec::new(),
             },
         ],
     )));
@@ -684,6 +685,7 @@ fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
         vec![
             ContentBlock::Text {
                 text: "Describe this".into(),
+                citations: Vec::new(),
             },
             ContentBlock::Attachment {
                 media_type: "image/png".into(),
@@ -797,6 +799,7 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
         vec![
             ContentBlock::Text {
                 text: "turn 0".into(),
+                citations: Vec::new(),
             },
             ContentBlock::Attachment {
                 media_type: "image/png".into(),
@@ -1273,7 +1276,7 @@ fn assert_forked_summary_rendering(
         store.load_active_messages(forked_id).unwrap()[0],
         summary_msg
     );
-    let [ContentBlock::Text { text: rendered }] = summary_msg.content.as_slice() else {
+    let [ContentBlock::Text { text: rendered, .. }] = summary_msg.content.as_slice() else {
         panic!("expected single text block in rendered forked summary");
     };
     assert!(!rendered.contains("parent-compact"));
@@ -1307,7 +1310,7 @@ fn append_turn_messages_validates_structured_compaction_metadata_prefix() {
         )
         .expect("record compaction");
     let summary_msg = record.to_summary_message();
-    let [ContentBlock::Text { text: rendered }] = summary_msg.content.as_slice() else {
+    let [ContentBlock::Text { text: rendered, .. }] = summary_msg.content.as_slice() else {
         panic!("expected text block");
     };
 
@@ -2576,9 +2579,11 @@ fn derive_session_title_from_message_extracts_and_truncates_text_blocks() {
             vec![
                 ContentBlock::Text {
                     text: "first part".into(),
+                    citations: Vec::new(),
                 },
                 ContentBlock::Text {
                     text: "second   part".into(),
+                    citations: Vec::new(),
                 },
             ],
         )),
@@ -2599,6 +2604,7 @@ fn derive_session_title_from_message_extracts_and_truncates_text_blocks() {
                 attachment,
                 ContentBlock::Text {
                     text: "Explain this screenshot".into(),
+                    citations: Vec::new(),
                 },
             ],
         )),
@@ -2731,12 +2737,14 @@ fn message_display_persists_deduplicates_blobs_hydrates_forks_and_titles() {
     let raw_blocks = vec![
         ContentBlock::Text {
             text: "please $review ".into(),
+            citations: Vec::new(),
         },
         attachment.clone(),
     ];
     let expanded_blocks = vec![
         ContentBlock::Text {
             text: "<skill name=\"review\">\nCheck bugs.\n</skill>\n\nplease $review ".into(),
+            citations: Vec::new(),
         },
         attachment,
     ];
@@ -2760,7 +2768,7 @@ fn message_display_persists_deduplicates_blobs_hydrates_forks_and_titles() {
     assert!(matches!(
         stored.message.display_content(),
         [
-            ContentBlock::Text { text },
+            ContentBlock::Text { text, .. },
             ContentBlock::Attachment {
                 source: AttachmentSource::BlobRef { .. },
                 ..
@@ -2808,6 +2816,7 @@ fn append_turn_messages_persists_display_and_detects_display_mismatch() {
 
     let first_raw = vec![ContentBlock::Text {
         text: "first $review".into(),
+        citations: Vec::new(),
     }];
     let first = Message::user("<skill name=\"review\">Body</skill>\n\nfirst $review")
         .with_context_tags(vec!["review".into()])
@@ -2825,12 +2834,14 @@ fn append_turn_messages_persists_display_and_detects_display_mismatch() {
     let follow_raw = vec![
         ContentBlock::Text {
             text: "next $review ".into(),
+            citations: Vec::new(),
         },
         follow_attachment.clone(),
     ];
     let follow = Message::user_blocks(vec![
         ContentBlock::Text {
             text: "<skill name=\"review\">Body</skill>\n\nnext $review ".into(),
+            citations: Vec::new(),
         },
         follow_attachment,
     ])
@@ -2858,6 +2869,7 @@ fn append_turn_messages_persists_display_and_detects_display_mismatch() {
         .with_display(crate::message::MessageDisplay::UserPrompt {
             content: vec![ContentBlock::Text {
                 text: "different raw".into(),
+                citations: Vec::new(),
             }],
         });
     assert!(matches!(
@@ -3073,7 +3085,7 @@ fn seed_legacy_v1_db(db_path: &Path) {
 }
 
 fn assert_single_compaction_summary_wrapper(message: &Message, expected_body: &str) {
-    let ContentBlock::Text { text } = &message.content[0] else {
+    let ContentBlock::Text { text, .. } = &message.content[0] else {
         panic!("expected text compaction summary, got {message:?}");
     };
     assert!(text.contains(expected_body), "missing summary body: {text}");
@@ -3854,4 +3866,57 @@ fn deleting_or_pruning_archived_parent_keeps_retained_children_archived() {
             .expect("list active after prune"),
         Vec::new()
     );
+}
+
+#[test]
+fn persists_and_loads_server_tool_blocks_wire_extra_and_citations() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("srv-roundtrip", "Server tools", TEST_MODEL, "/work")
+        .expect("create session");
+
+    let mut use_extra = serde_json::Map::new();
+    use_extra.insert("caller".into(), serde_json::json!({ "type": "direct" }));
+    let mut res_extra = serde_json::Map::new();
+    res_extra.insert("type".into(), serde_json::json!("web_search_tool_result"));
+
+    let assistant_msg = Message::new(
+        Role::Assistant,
+        vec![
+            ContentBlock::ServerToolUse {
+                id: "srv_1".into(),
+                name: "web_search".into(),
+                input: serde_json::json!({ "query": "rust" }),
+                wire: Some(crate::config::ProviderWire::Anthropic),
+                extra: use_extra,
+            },
+            ContentBlock::ServerToolResult {
+                tool_use_id: "srv_1".into(),
+                content: serde_json::json!([{ "url": "https://example.test", "title": "Rust" }]),
+                is_error: false,
+                wire: Some(crate::config::ProviderWire::Anthropic),
+                extra: res_extra,
+            },
+            ContentBlock::Text {
+                text: "Grounded reply.".into(),
+                citations: vec![serde_json::json!({
+                    "type": "web_search_result_location",
+                    "url": "https://example.test",
+                    "title": "Rust",
+                    "encrypted_index": "enc-1",
+                })],
+            },
+        ],
+    );
+
+    store
+        .append_message("srv-roundtrip", &Message::user("search rust"))
+        .expect("append user");
+    store
+        .append_message("srv-roundtrip", &assistant_msg)
+        .expect("append assistant");
+
+    let loaded = store.load_messages("srv-roundtrip").expect("load messages");
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[1].message, assistant_msg);
 }

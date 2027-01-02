@@ -169,11 +169,9 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
         messages.push(Message::new(
             Role::Assistant,
             vec![
-                ContentBlock::Text {
-                    text: format!(
-                        "Reading `crates/ox-core/src/mod_{idx}.rs` and editing the handler."
-                    ),
-                },
+                ContentBlock::text(format!(
+                    "Reading `crates/ox-core/src/mod_{idx}.rs` and editing the handler."
+                )),
                 ContentBlock::ToolCall {
                     id: format!("call_read_{idx}"),
                     name: "read".to_owned(),

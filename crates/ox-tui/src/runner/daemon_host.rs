@@ -1214,7 +1214,7 @@ fn encode_content_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
     let acp_blocks: Vec<AcpPromptBlock> = blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } if !text.is_empty() => {
+            ContentBlock::Text { text, .. } if !text.is_empty() => {
                 Some(AcpPromptBlock::Text { text: text.clone() })
             }
             ContentBlock::Attachment {

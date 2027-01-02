@@ -41,9 +41,7 @@ fn estimate_text_and_message_tokens_handle_cjk_scripts_mixed_text_and_blocks() {
     let multi_block = Message::new(
         Role::Assistant,
         vec![
-            ContentBlock::Text {
-                text: "你好".into(),
-            },
+            ContentBlock::text("你好"),
             ContentBlock::Reasoning {
                 text: "plan".into(),
                 signature: None,
@@ -839,9 +837,7 @@ async fn compact_messages_strips_base64_attachment_bytes_before_sending_rpc() {
         Message::new(
             Role::User,
             vec![
-                ContentBlock::Text {
-                    text: "Inspect these attachments".into(),
-                },
+                ContentBlock::text("Inspect these attachments"),
                 ContentBlock::Attachment {
                     media_type: "image/png".into(),
                     filename: Some("diagram.png".into()),

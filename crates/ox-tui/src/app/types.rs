@@ -263,7 +263,7 @@ pub(crate) fn for_each_spaced_block<B: Borrow<ContentBlock>>(
     let mut prev = Prev::None;
     for block in blocks {
         match block.borrow() {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text, .. } => {
                 if text.is_empty() {
                     continue;
                 }

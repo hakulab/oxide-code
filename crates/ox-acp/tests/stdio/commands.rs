@@ -556,7 +556,7 @@ async fn queued_compact_plugin_prompt_and_path_passthrough() -> Result<()> {
     assert_eq!(plugin_msg.content.len(), 2);
     assert!(matches!(
         &plugin_msg.content[0],
-        ContentBlock::Text { text } if text == "Drafted prompt for release notes"
+        ContentBlock::Text { text, .. } if text == "Drafted prompt for release notes"
     ));
     assert!(matches!(
         &plugin_msg.content[1],
@@ -571,6 +571,7 @@ async fn queued_compact_plugin_prompt_and_path_passthrough() -> Result<()> {
             .content,
         vec![ContentBlock::Text {
             text: "/Users/example/path".to_owned(),
+            citations: Vec::new(),
         }]
     );
 

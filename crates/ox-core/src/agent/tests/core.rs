@@ -96,6 +96,7 @@ async fn single_turn_text_and_thinking() {
                     },
                     ContentBlock::Text {
                         text: "Hello world".into(),
+                        citations: Vec::new(),
                     },
                 ]
             );
@@ -283,6 +284,7 @@ async fn agent_resolves_attachments_via_plugin_before_wire_stream() {
         recorded[0].messages[0].content,
         vec![ContentBlock::Text {
             text: "extracted pdf text".into(),
+            citations: Vec::new(),
         }]
     );
 }
@@ -355,6 +357,7 @@ async fn uncataloged_model_decodes_text_attachments_and_passes_binary_through() 
         vec![
             ContentBlock::Text {
                 text: "see:".into(),
+                citations: Vec::new(),
             },
             plain,
             json_att,
@@ -373,15 +376,16 @@ async fn uncataloged_model_decodes_text_attachments_and_passes_binary_through() 
         vec![
             ContentBlock::Text {
                 text: "see:".into(),
+                citations: Vec::new(),
             },
             ContentBlock::Text {
                 text: "pasted log line 1\npasted log line 2".into(),
+                citations: Vec::new(),
             },
-            ContentBlock::Text {
-                text: r#"{"k":1}"#.into(),
-            },
+            ContentBlock::text(r#"{"k":1}"#),
             ContentBlock::Text {
                 text: "<ok/>".into(),
+                citations: Vec::new(),
             },
             image,
         ]
@@ -749,6 +753,8 @@ async fn apply_model_target_and_set_reasoning_effort_update_subsequent_turns() {
         context_window: Some(256_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: Some(ReasoningEffort::High),
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };
@@ -899,6 +905,8 @@ fn resolved_model_target(
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model,
         resolution: crate::subagent::ModelResolution::Inherited,
     }
@@ -940,6 +948,8 @@ async fn apply_model_target_enforces_error_attachment_policy_without_catalog_mod
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };
@@ -1002,6 +1012,8 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };
@@ -1033,6 +1045,7 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
         recorded[0].messages[0].content,
         vec![ContentBlock::Text {
             text: "from-p2".to_owned(),
+            citations: Vec::new(),
         }]
     );
 
@@ -1076,6 +1089,7 @@ async fn set_plugins_updates_active_attachment_resolver() {
         recorded[0].messages[0].content,
         vec![ContentBlock::Text {
             text: "from-p2".to_owned(),
+            citations: Vec::new(),
         }]
     );
 
@@ -2458,6 +2472,8 @@ fn assert_replay_invariant_and_wire_encoding(messages: &[Message], expected_ids:
         system: None,
         messages: messages.to_vec(),
         tools: Vec::new(),
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         max_output_tokens: None,
         reasoning_effort: None,
         prompt_cache_key: None,
@@ -2558,6 +2574,7 @@ async fn consecutive_signed_reasoning_blocks_are_preserved_without_merging() {
             },
             ContentBlock::Text {
                 text: "answer".into(),
+                citations: Vec::new(),
             },
         ]
     );

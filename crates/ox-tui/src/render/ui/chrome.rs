@@ -1003,7 +1003,7 @@ fn build_pending_steering_row(
     let mut body_spans: Vec<Span<'static>> = Vec::new();
     for block in msg.display_content() {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text, .. } => {
                 if let Some(collapsed) = crate::sanitize_single_line_text(text) {
                     if !body_spans.is_empty() {
                         body_spans.push(Span::styled(" ", muted));

@@ -11,7 +11,8 @@ use ox_core::client::{AuthPluginRegistry, ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
     ModelConfig, ProviderConfig, ProviderWire, SandboxConfig, default_bundled_package_dirs,
-    discover_profiles_in_dir, lookup_profile, resolve_model_role,
+    discover_profiles_in_dir, lookup_profile, merge_extra_body, merge_server_tools,
+    resolve_model_role,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::permissions::SessionMode;
@@ -34,6 +35,8 @@ pub(crate) struct ModelRuntime {
     pub(crate) context_window: Option<u64>,
     pub(crate) max_output_tokens: Option<u32>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
+    pub(crate) server_tools: Vec<serde_json::Value>,
+    pub(crate) extra_body: BTreeMap<String, serde_json::Value>,
     pub(crate) catalog_model: Option<CatalogModel>,
 }
 
@@ -182,6 +185,8 @@ impl ResolvedRuntime {
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: self.model.reasoning_effort,
+            server_tools: self.model.server_tools.clone(),
+            extra_body: self.model.extra_body.clone(),
             system: system.or_else(|| profile.and_then(|p| p.system_prompt.clone())),
             system_breakdown: None,
             pinned_context: profile.map(|p| p.skills.clone()).unwrap_or_default(),
@@ -232,6 +237,8 @@ impl ResolvedRuntime {
             context_window: cfg.context_window,
             max_output_tokens: cfg.max_output_tokens,
             reasoning_effort: cfg.reasoning_effort,
+            server_tools: cfg.server_tools.clone(),
+            extra_body: cfg.extra_body.clone(),
             catalog_model,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         };
@@ -273,6 +280,8 @@ impl ResolvedRuntime {
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: default_reasoning_effort,
+            server_tools: self.model.server_tools.clone(),
+            extra_body: self.model.extra_body.clone(),
             catalog_model: self.model.catalog_model.clone(),
             resolution: ox_core::subagent::ModelResolution::Inherited,
         };
@@ -427,6 +436,8 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
                 auth_command: None,
                 extra_headers: BTreeMap::new(),
                 wire_hints: ox_core::config::ProviderWireHints::default(),
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
                 timeout_ms: None,
@@ -439,6 +450,8 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             context_window: metadata.context_window,
             max_output_tokens: metadata.max_output_tokens,
             reasoning_effort: metadata.reasoning_effort,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: metadata.catalog_model,
         },
         active_profile,
@@ -555,6 +568,8 @@ fn resolve_runtime_from_config(
     });
     let metadata = catalog.resolve_metadata_for_config(model_cfg, requested_effort);
     let wire_model = model_cfg.model.clone();
+    let server_tools = merge_server_tools(&provider_cfg.server_tools, &model_cfg.server_tools);
+    let extra_body = merge_extra_body(&provider_cfg.extra_body, &model_cfg.extra_body);
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -566,6 +581,8 @@ fn resolve_runtime_from_config(
             context_window: metadata.context_window,
             max_output_tokens: metadata.max_output_tokens,
             reasoning_effort: metadata.reasoning_effort,
+            server_tools,
+            extra_body,
             catalog_model: metadata.catalog_model,
         },
         active_profile,
@@ -1961,6 +1978,8 @@ mod tests {
             auth_command: None,
             extra_headers: BTreeMap::new(),
             wire_hints: ox_core::config::ProviderWireHints::default(),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,

@@ -1920,7 +1920,7 @@ fn message_text(msg: &ox_core::message::Message) -> String {
     msg.content
         .iter()
         .filter_map(|block| match block {
-            ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
+            ox_core::message::ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<String>()
@@ -3305,7 +3305,7 @@ async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_tur
     assert_eq!(persisted.len(), 4);
     assert!(matches!(
         persisted[0].content.first(),
-        Some(ContentBlock::Text { text }) if text.contains("worker finished")
+        Some(ContentBlock::Text { text, .. }) if text.contains("worker finished")
     ));
     assert!(matches!(
         persisted[0].display_metadata(),

@@ -693,7 +693,10 @@ fn translate_usage_update(session_id: &str, update: &Value) -> TranslatedSession
 
 pub(super) fn acp_block_to_content_block(block: AcpPromptBlock) -> Option<ContentBlock> {
     match block {
-        AcpPromptBlock::Text { text } => (!text.is_empty()).then_some(ContentBlock::Text { text }),
+        AcpPromptBlock::Text { text } => (!text.is_empty()).then_some(ContentBlock::Text {
+            text,
+            citations: Vec::new(),
+        }),
         AcpPromptBlock::Base64Attachment {
             media_type,
             filename,
@@ -726,6 +729,7 @@ fn translate_user_message_chunk(session_id: &str, update: &Value) -> TranslatedS
                 .filter(|text| !text.is_empty())
                 .map(|text| ContentBlock::Text {
                     text: text.to_owned(),
+                    citations: Vec::new(),
                 })
         });
     let Some(block) = block else {

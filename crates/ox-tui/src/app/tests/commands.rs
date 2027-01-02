@@ -267,7 +267,10 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
     assert_eq!(
         popup_app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            content: vec![ContentBlock::Text { text: "x".into() }],
+            content: vec![ContentBlock::Text {
+                text: "x".into(),
+                citations: Vec::new()
+            }],
             context_tags: Vec::new(),
             display_content: None,
         })
@@ -317,6 +320,7 @@ fn file_trigger_enter_accepts_partial_token_and_submits_exact_match() {
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text {
                 text: "inspect @src/main.rs".into(),
+                citations: Vec::new(),
             }],
             context_tags: Vec::new(),
             display_content: None,
@@ -647,10 +651,12 @@ fn unconsumed_pending_steering_restores_into_composer_on_turn_end() {
             vec![
                 ContentBlock::Text {
                     text: "first queued ".into(),
+                    citations: Vec::new(),
                 },
                 attachment.clone(),
                 ContentBlock::Text {
                     text: "\n[Message from user]: keep literal prefix\ndraft in composer".into(),
+                    citations: Vec::new(),
                 },
             ],
             "{label}"
@@ -675,6 +681,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
                 vec![
                     ContentBlock::Text {
                         text: "0123456789ab".into(),
+                        citations: Vec::new(),
                     },
                     ContentBlock::Attachment {
                         media_type: "image/png".into(),
@@ -694,6 +701,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
                     },
                     ContentBlock::Text {
                         text: "0123456789abcdef".into(),
+                        citations: Vec::new(),
                     },
                     ContentBlock::ToolCall {
                         id: "c1".into(),
@@ -951,6 +959,8 @@ fn effort_cycling_uses_extends_base_model_supported_efforts() {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     )]);
     let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
@@ -963,6 +973,8 @@ fn effort_cycling_uses_extends_base_model_supported_efforts() {
         context_window: Some(200_000),
         max_output_tokens: Some(32_768),
         reasoning_effort: Some(ReasoningEffort::Low),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -1836,6 +1848,8 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
         auth_command: None,
         extra_headers: BTreeMap::new(),
         wire_hints: ox_core::config::ProviderWireHints::default(),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         extra_ca_certs: Vec::new(),
         no_proxy: false,
         timeout_ms: None,
@@ -1857,6 +1871,8 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     );
     models.insert(
@@ -1869,6 +1885,8 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     );
 
@@ -1882,6 +1900,8 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -1903,10 +1923,12 @@ fn user_steering_recall_hides_peer_mail_and_preserves_display_content() {
     let messages = app.submit_user_blocks_with_display(
         vec![ContentBlock::Text {
             text: "expanded prompt".into(),
+            citations: Vec::new(),
         }],
         vec!["skill:review".into()],
         Some(vec![ContentBlock::Text {
             text: "please $review this".into(),
+            citations: Vec::new(),
         }]),
     );
     assert_eq!(messages.len(), 1);
@@ -1936,6 +1958,7 @@ fn user_steering_recall_hides_peer_mail_and_preserves_display_content() {
         pending[0].display_content(),
         &[ContentBlock::Text {
             text: "also $review that".into(),
+            citations: Vec::new(),
         }]
     );
 
@@ -2161,6 +2184,8 @@ fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider()
         max_output_tokens: None,
         reasoning_effort: None,
         pricing: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
     };
     let models = BTreeMap::from([
         ("Test Model".to_owned(), model("openai", TEST_MODEL)),
@@ -2186,6 +2211,8 @@ fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider()
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -2402,6 +2429,8 @@ fn profile_command_opens_picker_handles_none_and_rejects_while_busy() {
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -2505,6 +2534,8 @@ fn profile_command_warns_in_daemon_mode_and_when_no_profiles_configured() {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         },

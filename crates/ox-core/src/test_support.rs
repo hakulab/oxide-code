@@ -954,6 +954,8 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
         auth_command: None,
         extra_headers: BTreeMap::new(),
         wire_hints: ProviderWireHints::default(),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         extra_ca_certs: Vec::new(),
         no_proxy: false,
         timeout_ms: None,

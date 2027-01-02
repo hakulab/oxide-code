@@ -208,6 +208,7 @@ async fn session_new_caches_agent_setup_forwards_cwd_and_preserves_history() -> 
         recorded[1].messages[0].content,
         vec![ContentBlock::Text {
             text: "turn 1".to_owned(),
+            citations: Vec::new(),
         }]
     );
     assert_eq!(recorded[1].messages[1].role, Role::Assistant);
@@ -215,6 +216,7 @@ async fn session_new_caches_agent_setup_forwards_cwd_and_preserves_history() -> 
         recorded[1].messages[1].content,
         vec![ContentBlock::Text {
             text: "first reply".to_owned(),
+            citations: Vec::new(),
         }]
     );
     assert_eq!(recorded[1].messages[2].role, Role::User);
@@ -222,6 +224,7 @@ async fn session_new_caches_agent_setup_forwards_cwd_and_preserves_history() -> 
         recorded[1].messages[2].content,
         vec![ContentBlock::Text {
             text: "turn 2".to_owned(),
+            citations: Vec::new(),
         }]
     );
 
@@ -459,6 +462,7 @@ async fn multimodal_prompt_blocks_convert_and_reject_invalid_inputs() -> Result<
         vec![
             ContentBlock::Text {
                 text: "inspect".to_owned(),
+                citations: Vec::new(),
             },
             ContentBlock::Attachment {
                 media_type: "image/png".to_owned(),
@@ -476,6 +480,7 @@ async fn multimodal_prompt_blocks_convert_and_reject_invalid_inputs() -> Result<
             },
             ContentBlock::Text {
                 text: "ctx".to_owned(),
+                citations: Vec::new(),
             },
             ContentBlock::Attachment {
                 media_type: "application/pdf".to_owned(),

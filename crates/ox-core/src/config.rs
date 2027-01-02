@@ -30,8 +30,11 @@ pub use self::profile::{
     AgentProfile, ModelRoleError, ProfileError, discover_profiles_in_dir, lookup_profile,
     parse_profile_content, parse_profile_file, resolve_model_role,
 };
-pub(crate) use self::provider::unix_secs_to_system_time;
-pub use self::provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
+pub use self::provider::{
+    ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential, merge_extra_body,
+    merge_server_tools,
+};
+pub(crate) use self::provider::{deep_merge_json_value, unix_secs_to_system_time};
 pub use self::sandbox::{LinuxSandboxBackend, SandboxConfig};
 
 /// User-facing message emitted when runtime model switching is unavailable in the active session.

@@ -834,6 +834,7 @@ async fn promote_user_interrupt_cancels_in_flight_stream_and_runs_follow_up_turn
 fn steering_message_preserves_display_metadata_into_message() {
     let raw = vec![ContentBlock::Text {
         text: "run $review".into(),
+        citations: Vec::new(),
     }];
     let steering = SteeringMessage::text("<skill name=\"review\">body</skill>\n\nrun $review")
         .with_context_tags(vec!["review".into()])
@@ -876,13 +877,16 @@ fn steering_message_blocks_preserves_interleaved_order_and_empty_checks() {
     let interleaved = SteeringMessage::blocks(vec![
         ContentBlock::Text {
             text: String::new(),
+            citations: Vec::new(),
         },
         ContentBlock::Text {
             text: "Compare ".into(),
+            citations: Vec::new(),
         },
         attachment.clone(),
         ContentBlock::Text {
             text: " with the trace.".into(),
+            citations: Vec::new(),
         },
     ]);
 
@@ -891,10 +895,12 @@ fn steering_message_blocks_preserves_interleaved_order_and_empty_checks() {
         vec![
             ContentBlock::Text {
                 text: "Compare ".into(),
+                citations: Vec::new(),
             },
             attachment.clone(),
             ContentBlock::Text {
                 text: " with the trace.".into(),
+                citations: Vec::new(),
             },
         ],
     );
@@ -909,16 +915,24 @@ fn steering_message_blocks_preserves_interleaved_order_and_empty_checks() {
         SteeringMessage::blocks(vec![
             ContentBlock::Text {
                 text: "  \n\t ".into(),
+                citations: Vec::new(),
             },
             ContentBlock::Text {
                 text: String::new(),
+                citations: Vec::new(),
             },
         ])
         .is_empty()
     );
     assert!(
-        !SteeringMessage::blocks(vec![ContentBlock::Text { text: "   ".into() }, attachment])
-            .is_empty()
+        !SteeringMessage::blocks(vec![
+            ContentBlock::Text {
+                text: "   ".into(),
+                citations: Vec::new()
+            },
+            attachment
+        ])
+        .is_empty()
     );
 }
 
@@ -946,10 +960,12 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
     let steering_msg = SteeringMessage::blocks(vec![
         ContentBlock::Text {
             text: "Compare ".into(),
+            citations: Vec::new(),
         },
         attachment.clone(),
         ContentBlock::Text {
             text: " with the logs.".into(),
+            citations: Vec::new(),
         },
     ]);
     assert!(!steering_msg.is_empty());
@@ -969,10 +985,12 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
         vec![
             ContentBlock::Text {
                 text: "Compare ".into(),
+                citations: Vec::new(),
             },
             attachment,
             ContentBlock::Text {
                 text: " with the logs.".into(),
+                citations: Vec::new(),
             },
         ],
     );
@@ -1000,13 +1018,13 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
     assert!(matches!(
         persisted[2].message.content.as_slice(),
         [
-            ContentBlock::Text { text: before },
+            ContentBlock::Text { text: before, .. },
             ContentBlock::Attachment {
                 media_type,
                 filename,
                 source: AttachmentSource::BlobRef { size_bytes, .. },
             },
-            ContentBlock::Text { text: after },
+            ContentBlock::Text { text: after, .. },
         ] if before == "Compare "
             && media_type == "image/png"
             && filename.as_deref() == Some("shot.png")
@@ -1497,15 +1515,18 @@ async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_conte
         vec![
             ContentBlock::Text {
                 text: "Also check formatting.".into(),
+                citations: Vec::new(),
             },
             ContentBlock::Text {
                 text: "steer-hook-context".into(),
+                citations: Vec::new(),
             },
         ],
     )
     .with_display(crate::message::MessageDisplay::UserPrompt {
         content: vec![ContentBlock::Text {
             text: "Also check formatting.".into(),
+            citations: Vec::new(),
         }],
     });
     assert!(events.iter().any(|event| matches!(

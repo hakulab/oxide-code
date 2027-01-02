@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use futures_util::StreamExt as _;
 use indoc::indoc;
 use serde_json::json;
@@ -67,6 +69,8 @@ async fn streams_reasoning_text_tool_call_and_usage() {
         ],
         max_output_tokens: Some(256),
         reasoning_effort: Some(ReasoningEffort::High),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -137,6 +141,8 @@ async fn extra_headers_authorization_takes_precedence_over_api_key() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -164,6 +170,8 @@ async fn http_error_status_returns_client_error() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -251,6 +259,7 @@ async fn response_incomplete_and_max_output_tokens_map_stop_reasons() {
             vec![chunk.as_bytes().to_vec()],
             OpenAiSseParser {
                 saw_tool_call,
+                saw_streamed_annotations: false,
                 saw_terminal: false,
             },
         )
@@ -350,6 +359,8 @@ fn replay_request() -> Request {
         }],
         max_output_tokens: Some(512),
         reasoning_effort: Some(ReasoningEffort::Max),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     }
 }
@@ -461,6 +472,8 @@ fn maps_reasoning_effort_levels() {
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: Some(effort),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             prompt_cache_key: None,
         };
         let encoded = serde_json::to_value(
@@ -487,9 +500,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         messages: vec![Message::new(
             Role::User,
             vec![
-                ContentBlock::Text {
-                    text: "Inspect these".into(),
-                },
+                ContentBlock::text("Inspect these"),
                 ContentBlock::Attachment {
                     media_type: "Image/PNG".into(),
                     filename: None,
@@ -516,6 +527,8 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -597,9 +610,7 @@ fn flushes_attachment_parts_around_non_message_blocks() {
                 ContentBlock::RedactedReasoning {
                     data: "enc-mid".into(),
                 },
-                ContentBlock::Text {
-                    text: "After reasoning".into(),
-                },
+                ContentBlock::text("After reasoning"),
                 ContentBlock::ToolCall {
                     id: "call_mid".into(),
                     name: "read_file".into(),
@@ -611,6 +622,8 @@ fn flushes_attachment_parts_around_non_message_blocks() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
     let encoded = serde_json::to_value(
@@ -781,4 +794,161 @@ async fn typeless_metadata_frames_are_ignored_and_do_not_satisfy_terminal_eof() 
         Err(ClientError::StreamParse(ref msg))
             if msg.contains("stream ended unexpectedly before completion")
     ));
+}
+
+#[tokio::test]
+async fn streams_web_search_call_and_url_citation_annotations() {
+    let sse_body = indoc! {r#"
+        event: response.output_item.done
+        data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"oxide code"}}}
+
+        event: response.output_text.delta
+        data: {"type":"response.output_text.delta","delta":"See docs."}
+
+        event: response.output_text.annotation.added
+        data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","url":"https://example.test/docs","title":"Docs","start_index":0,"end_index":9}}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{}}
+
+    "#};
+
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![sse_body.as_bytes().to_vec()],
+        OpenAiSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(events.len(), 5);
+    assert!(matches!(
+        &events[0],
+        ResponseEvent::ServerToolUse { id, name, wire, .. }
+            if id == "ws_1" && name == "web_search_call" && *wire == Some(ProviderWire::OpenAi)
+    ));
+    assert!(matches!(
+        &events[1],
+        ResponseEvent::ServerToolResult { tool_use_id, is_error, wire, .. }
+            if tool_use_id == "ws_1" && !is_error && *wire == Some(ProviderWire::OpenAi)
+    ));
+    assert_eq!(events[2], ResponseEvent::TextDelta("See docs.".into()));
+    assert_eq!(
+        events[3],
+        ResponseEvent::Citation(json!({
+            "type": "url_citation",
+            "url": "https://example.test/docs",
+            "title": "Docs",
+            "start_index": 0,
+            "end_index": 9,
+        }))
+    );
+    assert_eq!(events[4], ResponseEvent::Done(StopReason::EndTurn));
+}
+
+#[tokio::test]
+async fn streams_failed_web_search_call_as_error_server_tool_result() {
+    let sse_body = indoc! {r#"
+        event: response.output_item.done
+        data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"ws_fail","status":"failed","action":{"type":"search","query":"broken"}}}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{}}
+
+    "#};
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![sse_body.as_bytes().to_vec()],
+        OpenAiSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+    assert!(matches!(
+        &events[1],
+        ResponseEvent::ServerToolResult {
+            tool_use_id,
+            is_error: true,
+            wire: Some(ProviderWire::OpenAi),
+            ..
+        } if tool_use_id == "ws_fail"
+    ));
+}
+
+#[test]
+fn serializes_server_tools_extra_body_and_omits_stateless_server_tool_history() {
+    let history = vec![
+        Message::user("search"),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::ServerToolUse {
+                    id: "srv_a".into(),
+                    name: "web_search".into(),
+                    input: json!({ "query": "x" }),
+                    wire: Some(ProviderWire::Anthropic),
+                    extra: Map::new(),
+                },
+                ContentBlock::ServerToolResult {
+                    tool_use_id: "srv_a".into(),
+                    content: json!([]),
+                    is_error: false,
+                    wire: Some(ProviderWire::Anthropic),
+                    extra: Map::new(),
+                },
+                ContentBlock::ServerToolUse {
+                    id: "ws_1".into(),
+                    name: "web_search_call".into(),
+                    input: json!({ "query": "y" }),
+                    wire: Some(ProviderWire::OpenAi),
+                    extra: Map::new(),
+                },
+                ContentBlock::ServerToolResult {
+                    tool_use_id: "ws_1".into(),
+                    content: json!({ "status": "completed" }),
+                    is_error: false,
+                    wire: Some(ProviderWire::OpenAi),
+                    extra: Map::new(),
+                },
+                ContentBlock::text("Done."),
+            ],
+        ),
+    ];
+
+    // Under store: false stateless requests, server-tool items are omitted even when
+    // server_tools is enabled so server-generated IDs never trigger HTTP 400.
+    let enabled_req = Request {
+        model: crate::test_support::TEST_MODEL.into(),
+        system: None,
+        messages: history,
+        tools: Vec::new(),
+        server_tools: vec![json!({ "type": "web_search_preview" })],
+        extra_body: BTreeMap::from([("temperature".into(), json!(0.2))]),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+    let enabled_json: Value =
+        serde_json::from_str(&serialize_request_json(&enabled_req).unwrap()).unwrap();
+    assert_eq!(enabled_json["store"], json!(false));
+    assert_eq!(enabled_json["temperature"], json!(0.2));
+    assert_eq!(
+        enabled_json["tools"][0],
+        json!({ "type": "web_search_preview" })
+    );
+    let items = enabled_json["input"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1]["role"], json!("assistant"));
+
+    for key in ["model", "input", "instructions", "stream", "tools"] {
+        let bad_req = Request {
+            extra_body: BTreeMap::from([(key.into(), json!("bad"))]),
+            ..enabled_req.clone()
+        };
+        assert!(matches!(
+            serialize_request_json(&bad_req),
+            Err(ClientError::InvalidExtraBodyKey(ref got)) if got == key
+        ));
+    }
 }

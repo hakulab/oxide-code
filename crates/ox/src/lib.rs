@@ -736,6 +736,8 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
         system,
         messages: vec![Message::user(common.prompt)],
         tools: Vec::new(),
+        server_tools: runtime.model.server_tools,
+        extra_body: runtime.model.extra_body,
         max_output_tokens: runtime.model.max_output_tokens,
         reasoning_effort: runtime.model.reasoning_effort,
         prompt_cache_key: None,

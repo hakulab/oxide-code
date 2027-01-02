@@ -11,7 +11,9 @@ use super::{AgentEvent, AgentRuntime, RunContext, SteeringOrigin};
 use crate::attachments::decoded_base64_len;
 use crate::cancelled_or_pending;
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage, SESSION_END_REASON_CLOSE};
-use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
+use crate::message::{
+    AttachmentSource, ContentBlock, Message, MessageDisplay, Role, format_server_tool_result,
+};
 use crate::plugin::{WireAttachmentSource, WireContentBlock, WireMessage, WireRole};
 
 const STOP_HOOK_RECENT_MESSAGES_LIMIT: usize = 6;
@@ -168,7 +170,7 @@ pub(super) async fn run_user_prompt_submit_hook(
                         content: user_msg.content.clone(),
                     }));
                 }
-                user_msg.content.push(ContentBlock::Text { text: msg });
+                user_msg.content.push(ContentBlock::text(msg));
             }
             for tag in context_tags {
                 if !tag.is_empty() {
@@ -265,7 +267,7 @@ pub(super) fn message_text(msg: &Message) -> Option<String> {
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+            ContentBlock::Text { text, .. } if !text.is_empty() => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -310,7 +312,7 @@ pub(super) fn build_stop_hook_recent_messages(messages: &[Message]) -> Vec<WireM
 
 fn project_stop_hook_block(block: &ContentBlock, remaining_budget: &mut usize) -> WireContentBlock {
     match block {
-        ContentBlock::Text { text } => WireContentBlock::Text {
+        ContentBlock::Text { text, .. } => WireContentBlock::Text {
             text: take_budgeted_text(text, *remaining_budget, remaining_budget),
         },
 
@@ -372,6 +374,36 @@ fn project_stop_hook_block(block: &ContentBlock, remaining_budget: &mut usize) -
             WireContentBlock::ToolResult {
                 call_id: call_id.clone(),
                 content: take_budgeted_text(content, cap, remaining_budget),
+                is_error: *is_error,
+            }
+        }
+
+        ContentBlock::ServerToolUse {
+            id, name, input, ..
+        } => {
+            let cap = (*remaining_budget).min(STOP_HOOK_TOOL_OUTPUT_MAX_BYTES);
+            let serialized = input.to_string();
+            let budgeted = take_budgeted_text(&serialized, cap, remaining_budget);
+            let arguments = serde_json::from_str(&budgeted).unwrap_or(Value::String(budgeted));
+            WireContentBlock::ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                arguments,
+                thought_signature: None,
+            }
+        }
+
+        ContentBlock::ServerToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            ..
+        } => {
+            let cap = (*remaining_budget).min(STOP_HOOK_TOOL_OUTPUT_MAX_BYTES);
+            let formatted = format_server_tool_result(content, *is_error);
+            WireContentBlock::ToolResult {
+                call_id: tool_use_id.clone(),
+                content: take_budgeted_text(&formatted, cap, remaining_budget),
                 is_error: *is_error,
             }
         }

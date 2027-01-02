@@ -1,6 +1,6 @@
 //! Native Anthropic Messages streaming wire implementation.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -10,10 +10,10 @@ use serde_json::{Map, Value};
 use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, serialize_with_extra_body,
     sse_event_stream_from_bytes,
 };
-use crate::config::ProviderConfig;
+use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Anthropic Messages API.
@@ -80,7 +80,8 @@ impl Wire for AnthropicWire {
             &self.credentials,
             |auth| {
                 let url = self.endpoint(auth.base_url.as_deref());
-                let body = AnthropicRequest::from_request(&req)?;
+                let wire_req = AnthropicRequest::from_request(&req)?;
+                let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
                 Ok((url, body))
             },
             AnthropicSseParser::default(),
@@ -104,6 +105,7 @@ struct ActiveToolUse {
     name: String,
     initial_input: Option<Value>,
     input_buf: String,
+    server_extra: Option<Map<String, Value>>,
 }
 
 #[derive(Default)]
@@ -152,9 +154,17 @@ impl SseParser for AnthropicSseParser {
     }
 
     fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
-        if let Some(ActiveToolUse { name, .. }) = self.active_tool_use.take() {
+        if let Some(ActiveToolUse {
+            name, server_extra, ..
+        }) = self.active_tool_use.take()
+        {
+            let kind = if server_extra.is_some() {
+                "server_tool_use"
+            } else {
+                "tool_use"
+            };
             pending.push_back(Err(ClientError::StreamParse(format!(
-                "stream ended with unclosed tool_use block `{name}`"
+                "stream ended with unclosed {kind} block `{name}`"
             ))));
         } else if !self.saw_terminal {
             pending.push_back(Err(ClientError::StreamParse(
@@ -175,26 +185,47 @@ impl AnthropicSseParser {
 
     fn handle_content_block_start(
         &mut self,
-        content_block: AnthropicStartBlock,
+        content_block: Value,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         self.flush_active_thinking_signature(pending);
         self.active_tool_use = None;
-        match content_block {
-            AnthropicStartBlock::Text { text } => {
-                if let Some(text) = text
-                    && !text.is_empty()
+
+        let Value::Object(mut obj) = content_block else {
+            return;
+        };
+        let Some(kind) = obj.get("type").and_then(Value::as_str).map(str::to_owned) else {
+            return;
+        };
+
+        match kind.as_str() {
+            "text" => {
+                if let Some(text) = obj
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
                 {
-                    pending.push_back(Ok(ResponseEvent::TextDelta(text)));
+                    pending.push_back(Ok(ResponseEvent::TextDelta(text.to_owned())));
+                }
+                if let Some(citations) = obj.get("citations").and_then(Value::as_array) {
+                    for citation in citations {
+                        pending.push_back(Ok(ResponseEvent::Citation(citation.clone())));
+                    }
                 }
             }
 
-            AnthropicStartBlock::Thinking {
-                thinking,
-                signature,
-            } => {
-                let text = thinking.unwrap_or_default();
-                if let Some(sig) = signature.filter(|s| !s.is_empty()) {
+            "thinking" => {
+                let text = obj
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let signature = obj
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let Some(sig) = signature {
                     pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                         text,
                         signature: Some(sig),
@@ -207,22 +238,40 @@ impl AnthropicSseParser {
                 }
             }
 
-            AnthropicStartBlock::RedactedThinking { data } => {
-                if !data.is_empty() {
-                    pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
+            "redacted_thinking" => {
+                if let Some(data) = obj
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    pending.push_back(Ok(ResponseEvent::RedactedReasoning(data.to_owned())));
                 }
             }
 
-            AnthropicStartBlock::ToolUse { id, name, input } => {
+            "tool_use" => {
+                let Some(id) = obj.get("id").and_then(Value::as_str).map(str::to_owned) else {
+                    return;
+                };
+                let Some(name) = obj.get("name").and_then(Value::as_str).map(str::to_owned) else {
+                    return;
+                };
+                let input = obj.remove("input");
                 self.active_tool_use = Some(ActiveToolUse {
                     id,
                     name,
                     initial_input: input,
                     input_buf: String::new(),
+                    server_extra: None,
                 });
             }
 
-            AnthropicStartBlock::Other => {}
+            "server_tool_use" => self.start_server_tool_use(obj),
+
+            other if other.ends_with("_tool_result") => {
+                Self::emit_server_tool_result(obj, pending);
+            }
+
+            _ => {}
         }
     }
 
@@ -257,6 +306,10 @@ impl AnthropicSseParser {
                 }
             }
 
+            AnthropicDelta::CitationsDelta { citation } => {
+                pending.push_back(Ok(ResponseEvent::Citation(citation)));
+            }
+
             AnthropicDelta::Other => {}
         }
     }
@@ -271,20 +324,35 @@ impl AnthropicSseParser {
             name,
             initial_input,
             input_buf,
+            server_extra,
         }) = self.active_tool_use.take()
         {
+            let kind = if server_extra.is_some() {
+                "server_tool_use"
+            } else {
+                "tool_use"
+            };
             let trimmed = input_buf.trim();
-            let arguments = if trimmed.is_empty() {
+            let parsed = if trimmed.is_empty() {
                 Ok(initial_input.unwrap_or_else(|| Value::Object(Map::new())))
             } else {
                 serde_json::from_str::<Value>(trimmed).map_err(|err| {
                     ClientError::StreamParse(format!(
-                        "failed to parse tool_use input JSON for `{name}`: {err}"
+                        "failed to parse {kind} input JSON for `{name}`: {err}"
                     ))
                 })
             };
-            match arguments {
-                Ok(arguments) => {
+            match (parsed, server_extra) {
+                (Ok(input), Some(extra)) => {
+                    pending.push_back(Ok(ResponseEvent::ServerToolUse {
+                        id,
+                        name,
+                        input,
+                        wire: Some(ProviderWire::Anthropic),
+                        extra,
+                    }));
+                }
+                (Ok(arguments), None) => {
                     pending.push_back(Ok(ResponseEvent::ToolCall {
                         id,
                         name,
@@ -292,7 +360,7 @@ impl AnthropicSseParser {
                         thought_signature: None,
                     }));
                 }
-                Err(err) => pending.push_back(Err(err)),
+                (Err(err), _) => pending.push_back(Err(err)),
             }
         }
     }
@@ -307,6 +375,7 @@ impl AnthropicSseParser {
             self.stop_reason = Some(match reason.as_str() {
                 "end_turn" => StopReason::EndTurn,
                 "tool_use" => StopReason::ToolUse,
+                "pause_turn" => StopReason::PauseTurn,
                 "max_tokens" => StopReason::MaxTokens,
                 "stop_sequence" => StopReason::StopSequence,
                 other => StopReason::Other(other.to_owned()),
@@ -355,6 +424,56 @@ impl AnthropicSseParser {
             }));
         }
     }
+
+    fn start_server_tool_use(&mut self, mut obj: Map<String, Value>) {
+        let Some(id) = obj.remove("id").and_then(|v| v.as_str().map(str::to_owned)) else {
+            return;
+        };
+        let Some(name) = obj
+            .remove("name")
+            .and_then(|v| v.as_str().map(str::to_owned))
+        else {
+            return;
+        };
+        let input = obj.remove("input");
+        _ = obj.remove("type");
+        self.active_tool_use = Some(ActiveToolUse {
+            id,
+            name,
+            initial_input: input,
+            input_buf: String::new(),
+            server_extra: Some(obj),
+        });
+    }
+
+    fn emit_server_tool_result(
+        mut obj: Map<String, Value>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let Some(tool_use_id) = obj
+            .remove("tool_use_id")
+            .and_then(|v| v.as_str().map(str::to_owned))
+        else {
+            return;
+        };
+        let content = obj.remove("content").unwrap_or(Value::Null);
+        let is_error = obj
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                content
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.ends_with("_error"))
+            });
+        pending.push_back(Ok(ResponseEvent::ServerToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            wire: Some(ProviderWire::Anthropic),
+            extra: obj,
+        }));
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -365,7 +484,7 @@ struct AnthropicRequest<'a> {
     system: Option<&'a str>,
     messages: Vec<AnthropicMessage<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<AnthropicTool<'a>>,
+    tools: Vec<AnthropicToolEntry<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<AnthropicThinking>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,19 +536,43 @@ impl<'a> AnthropicRequest<'a> {
             Some(AnthropicOutputConfig { effort })
         });
 
+        let allow_server_tools = !req.server_tools.is_empty();
+        let resolved_server_ids = if allow_server_tools {
+            collect_resolved_server_tool_ids(&req.messages)
+        } else {
+            HashSet::new()
+        };
+        let trailing_assistant_start = req
+            .messages
+            .iter()
+            .rposition(|msg| msg.role != Role::Assistant)
+            .map_or(0, |idx| idx + 1);
+
         let mut messages = Vec::with_capacity(req.messages.len());
-        for msg in &req.messages {
-            if let Some(converted) = AnthropicMessage::from_message(msg)? {
+        for (idx, msg) in req.messages.iter().enumerate() {
+            let ctx = ServerToolReplayContext {
+                allow_server_tools,
+                allow_unfinished_server_use: idx >= trailing_assistant_start,
+                resolved_server_ids: &resolved_server_ids,
+            };
+            if let Some(converted) = AnthropicMessage::from_message(msg, ctx)? {
                 messages.push(converted);
             }
         }
+
+        let mut tools: Vec<AnthropicToolEntry<'a>> = req
+            .tools
+            .iter()
+            .map(|spec| AnthropicToolEntry::Client(AnthropicTool::from_spec(spec)))
+            .collect();
+        tools.extend(req.server_tools.iter().map(AnthropicToolEntry::Server));
 
         Ok(Self {
             model: req.model.as_str(),
             max_tokens: req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             system: req.system.as_deref(),
             messages,
-            tools: req.tools.iter().map(AnthropicTool::from_spec).collect(),
+            tools,
             thinking,
             output_config,
             cache_control: AnthropicCacheControl { kind: "ephemeral" },
@@ -444,15 +587,25 @@ struct AnthropicMessage<'a> {
     content: Vec<AnthropicContentBlock<'a>>,
 }
 
+#[derive(Clone, Copy)]
+struct ServerToolReplayContext<'a> {
+    allow_server_tools: bool,
+    allow_unfinished_server_use: bool,
+    resolved_server_ids: &'a HashSet<&'a str>,
+}
+
 impl<'a> AnthropicMessage<'a> {
-    fn from_message(msg: &'a Message) -> Result<Option<Self>, ClientError> {
+    fn from_message(
+        msg: &'a Message,
+        ctx: ServerToolReplayContext<'_>,
+    ) -> Result<Option<Self>, ClientError> {
         let role = match msg.role {
             Role::User => "user",
             Role::Assistant => "assistant",
         };
         let mut content = Vec::with_capacity(msg.content.len());
         for block in &msg.content {
-            if let Some(converted) = AnthropicContentBlock::from_block(block)? {
+            if let Some(converted) = AnthropicContentBlock::from_block(block, ctx)? {
                 content.push(converted);
             }
         }
@@ -464,10 +617,19 @@ impl<'a> AnthropicMessage<'a> {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(untagged)]
 enum AnthropicContentBlock<'a> {
+    Typed(AnthropicTypedBlock<'a>),
+    Raw(Value),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AnthropicTypedBlock<'a> {
     Text {
         text: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        citations: Vec<&'a Value>,
     },
     Image {
         source: AnthropicBase64Source<'a>,
@@ -504,72 +666,198 @@ struct AnthropicBase64Source<'a> {
 }
 
 impl<'a> AnthropicContentBlock<'a> {
-    fn from_block(block: &'a ContentBlock) -> Result<Option<Self>, ClientError> {
+    fn from_block(
+        block: &'a ContentBlock,
+        ctx: ServerToolReplayContext<'_>,
+    ) -> Result<Option<Self>, ClientError> {
         match block {
-            ContentBlock::Text { text } => Ok(Some(Self::Text {
-                text: text.as_str(),
-            })),
+            ContentBlock::Text { text, citations } => {
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                let wire_citations = if ctx.allow_server_tools {
+                    citations
+                        .iter()
+                        .filter(|citation| is_anthropic_citation(citation))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                Ok(Some(Self::Typed(AnthropicTypedBlock::Text {
+                    text: text.as_str(),
+                    citations: wire_citations,
+                })))
+            }
             ContentBlock::Attachment {
                 media_type, source, ..
-            } => {
-                let (normalized, data) =
-                    extract_base64_attachment("Anthropic", media_type, source)?;
-                if normalized.starts_with("image/") {
-                    Ok(Some(Self::Image {
-                        source: AnthropicBase64Source {
-                            kind: "base64",
-                            media_type: normalized,
-                            data,
-                        },
-                    }))
-                } else if normalized == "application/pdf" {
-                    Ok(Some(Self::Document {
-                        source: AnthropicBase64Source {
-                            kind: "base64",
-                            media_type: normalized,
-                            data,
-                        },
-                    }))
-                } else {
-                    Err(ClientError::UnsupportedContent(format!(
-                        "unsupported attachment media type `{media_type}` on the Anthropic wire"
-                    )))
-                }
-            }
+            } => Self::from_attachment(media_type, source).map(Some),
             ContentBlock::Reasoning {
                 text,
                 signature: Some(signature),
-            } => Ok(Some(Self::Thinking {
+            } => Ok(Some(Self::Typed(AnthropicTypedBlock::Thinking {
                 thinking: text.as_str(),
                 signature: signature.as_str(),
-            })),
+            }))),
             ContentBlock::Reasoning {
                 signature: None, ..
             } => Ok(None),
-            ContentBlock::RedactedReasoning { data } => Ok(Some(Self::RedactedThinking {
-                data: data.as_str(),
-            })),
+            ContentBlock::RedactedReasoning { data } => {
+                Ok(Some(Self::Typed(AnthropicTypedBlock::RedactedThinking {
+                    data: data.as_str(),
+                })))
+            }
             ContentBlock::ToolCall {
                 id,
                 name,
                 arguments,
                 thought_signature: _,
-            } => Ok(Some(Self::ToolUse {
+            } => Ok(Some(Self::Typed(AnthropicTypedBlock::ToolUse {
                 id: id.as_str(),
                 name: name.as_str(),
                 input: arguments,
-            })),
+            }))),
             ContentBlock::ToolResult {
                 call_id,
                 content,
                 is_error,
-            } => Ok(Some(Self::ToolResult {
+            } => Ok(Some(Self::Typed(AnthropicTypedBlock::ToolResult {
                 tool_use_id: call_id.as_str(),
                 content: content.as_str(),
                 is_error: *is_error,
-            })),
+            }))),
+            ContentBlock::ServerToolUse {
+                id,
+                name,
+                input,
+                wire,
+                extra,
+            } => Ok(Self::from_server_tool_use(
+                id, name, input, *wire, extra, ctx,
+            )),
+            ContentBlock::ServerToolResult {
+                tool_use_id,
+                content,
+                is_error: _,
+                wire,
+                extra,
+            } => Ok(Self::from_server_tool_result(
+                tool_use_id,
+                content,
+                *wire,
+                extra,
+                ctx,
+            )),
         }
     }
+
+    fn from_attachment(
+        media_type: &str,
+        source: &'a crate::message::AttachmentSource,
+    ) -> Result<Self, ClientError> {
+        let (normalized, data) = extract_base64_attachment("Anthropic", media_type, source)?;
+        let source = AnthropicBase64Source {
+            kind: "base64",
+            media_type: normalized.clone(),
+            data,
+        };
+        if normalized.starts_with("image/") {
+            Ok(Self::Typed(AnthropicTypedBlock::Image { source }))
+        } else if normalized == "application/pdf" {
+            Ok(Self::Typed(AnthropicTypedBlock::Document { source }))
+        } else {
+            Err(ClientError::UnsupportedContent(format!(
+                "unsupported attachment media type `{media_type}` on the Anthropic wire"
+            )))
+        }
+    }
+
+    fn from_server_tool_use(
+        id: &str,
+        name: &str,
+        input: &Value,
+        wire: Option<ProviderWire>,
+        extra: &Map<String, Value>,
+        ctx: ServerToolReplayContext<'_>,
+    ) -> Option<Self> {
+        let wire_ok = wire.is_none() || wire == Some(ProviderWire::Anthropic);
+        let resolved_ok = ctx.allow_unfinished_server_use || ctx.resolved_server_ids.contains(id);
+        if !ctx.allow_server_tools || !wire_ok || !resolved_ok {
+            return None;
+        }
+        let mut obj = extra.clone();
+        obj.insert(
+            "type".to_owned(),
+            Value::String("server_tool_use".to_owned()),
+        );
+        obj.insert("id".to_owned(), Value::String(id.to_owned()));
+        obj.insert("name".to_owned(), Value::String(name.to_owned()));
+        obj.insert("input".to_owned(), input.clone());
+        Some(Self::Raw(Value::Object(obj)))
+    }
+
+    fn from_server_tool_result(
+        tool_use_id: &str,
+        content: &Value,
+        wire: Option<ProviderWire>,
+        extra: &Map<String, Value>,
+        ctx: ServerToolReplayContext<'_>,
+    ) -> Option<Self> {
+        let wire_ok = wire.is_none() || wire == Some(ProviderWire::Anthropic);
+        if !ctx.allow_server_tools || !wire_ok || !ctx.resolved_server_ids.contains(tool_use_id) {
+            return None;
+        }
+        let mut obj = extra.clone();
+        obj.entry("type".to_owned())
+            .or_insert_with(|| Value::String("web_search_tool_result".to_owned()));
+        obj.insert(
+            "tool_use_id".to_owned(),
+            Value::String(tool_use_id.to_owned()),
+        );
+        obj.insert("content".to_owned(), content.clone());
+        Some(Self::Raw(Value::Object(obj)))
+    }
+}
+
+fn is_anthropic_citation(citation: &Value) -> bool {
+    if citation.get("encrypted_index").is_some() {
+        return true;
+    }
+    matches!(
+        citation.get("type").and_then(Value::as_str),
+        Some(
+            "char_location"
+                | "page_location"
+                | "content_block_location"
+                | "web_search_result_location"
+                | "search_result_location"
+        )
+    )
+}
+
+fn collect_resolved_server_tool_ids(messages: &[Message]) -> HashSet<&str> {
+    let mut use_ids = HashSet::new();
+    let mut result_ids = HashSet::new();
+    for msg in messages {
+        for block in &msg.content {
+            match block {
+                ContentBlock::ServerToolUse { id, .. } => {
+                    _ = use_ids.insert(id.as_str());
+                }
+                ContentBlock::ServerToolResult { tool_use_id, .. } => {
+                    _ = result_ids.insert(tool_use_id.as_str());
+                }
+                _ => {}
+            }
+        }
+    }
+    use_ids.intersection(&result_ids).copied().collect()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum AnthropicToolEntry<'a> {
+    Client(AnthropicTool<'a>),
+    Server(&'a Value),
 }
 
 #[derive(Debug, Serialize)]
@@ -596,7 +884,7 @@ enum AnthropicSseEvent {
         message: Option<AnthropicMessageStart>,
     },
     ContentBlockStart {
-        content_block: AnthropicStartBlock,
+        content_block: Value,
     },
     ContentBlockDelta {
         delta: AnthropicDelta,
@@ -640,28 +928,6 @@ struct AnthropicOutputTokensDetails {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum AnthropicStartBlock {
-    Text {
-        text: Option<String>,
-    },
-    Thinking {
-        thinking: Option<String>,
-        signature: Option<String>,
-    },
-    RedactedThinking {
-        data: String,
-    },
-    ToolUse {
-        id: String,
-        name: String,
-        input: Option<Value>,
-    },
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
 enum AnthropicDelta {
     TextDelta {
         text: String,
@@ -674,6 +940,9 @@ enum AnthropicDelta {
     },
     InputJsonDelta {
         partial_json: String,
+    },
+    CitationsDelta {
+        citation: Value,
     },
     #[serde(other)]
     Other,
@@ -694,7 +963,8 @@ struct AnthropicStreamError {
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
     let wire_req = AnthropicRequest::from_request(req)?;
-    serde_json::to_string(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))
+    let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
+    serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 
 #[cfg(test)]

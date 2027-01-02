@@ -715,9 +715,7 @@ async fn agent_pre_compact_forwards_prefix_tags_and_pinned_context_and_attaches_
     assert!(outcome.summary.contains("<active-skills>"));
     assert_eq!(
         history[0].content,
-        vec![crate::message::ContentBlock::Text {
-            text: outcome.summary.clone(),
-        }]
+        vec![crate::message::ContentBlock::text(outcome.summary.clone())]
     );
     assert_eq!(history[0].context_tags, vec!["skill:rust"]);
 }
@@ -1489,6 +1487,8 @@ async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };

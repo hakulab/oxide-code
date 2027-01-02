@@ -197,7 +197,7 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 
     for block in &message.content {
         match block {
-            ContentBlock::Text { text } | ContentBlock::Reasoning { text, .. } => {
+            ContentBlock::Text { text, .. } | ContentBlock::Reasoning { text, .. } => {
                 add_text(text);
             }
 
@@ -214,6 +214,15 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 
             ContentBlock::ToolResult { content, .. } => {
                 add_text(content);
+            }
+
+            ContentBlock::ServerToolUse { name, input, .. } => {
+                add_text(name);
+                add_text(&input.to_string());
+            }
+
+            ContentBlock::ServerToolResult { content, .. } => {
+                add_text(&content.to_string());
             }
 
             ContentBlock::Attachment { .. } => {
@@ -665,7 +674,7 @@ fn project_compaction_message(message: &Message) -> WireMessage {
 
 fn project_compaction_block(block: &ContentBlock) -> WireContentBlock {
     match block {
-        ContentBlock::Text { text } => WireContentBlock::Text { text: text.clone() },
+        ContentBlock::Text { text, .. } => WireContentBlock::Text { text: text.clone() },
 
         ContentBlock::Attachment {
             media_type,
@@ -716,6 +725,26 @@ fn project_compaction_block(block: &ContentBlock) -> WireContentBlock {
         } => WireContentBlock::ToolResult {
             call_id: call_id.clone(),
             content: content.clone(),
+            is_error: *is_error,
+        },
+
+        ContentBlock::ServerToolUse {
+            id, name, input, ..
+        } => WireContentBlock::ToolCall {
+            id: id.clone(),
+            name: name.clone(),
+            arguments: input.clone(),
+            thought_signature: None,
+        },
+
+        ContentBlock::ServerToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            ..
+        } => WireContentBlock::ToolResult {
+            call_id: tool_use_id.clone(),
+            content: crate::message::format_server_tool_result(content, *is_error),
             is_error: *is_error,
         },
     }

@@ -375,7 +375,7 @@ async fn workspace_host_callback_cross_process_list_peers_and_send_message() {
     assert_eq!(mode, SteeringMode::Queue);
     assert!(matches!(
         steering_msg.content.as_slice(),
-        [ContentBlock::Text { text }] if text.contains("sync schema")
+        [ContentBlock::Text { text, .. }] if text.contains("sync schema")
     ));
     assert_eq!(mailbox_b.drain_inbox(ROOT_PEER_ID).len(), 1);
 

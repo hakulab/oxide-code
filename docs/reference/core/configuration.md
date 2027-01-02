@@ -177,6 +177,8 @@ With `wire = "openai"`, `ox` sends the session ID to the Responses API as `promp
 | `auth_command`        | `string[]`            | None     | Command whose stdout prints a plain-text token or a JSON credential object                                                                  |
 | `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted, and higher-priority credentials suppress conflicting static auth headers) |
 | `wire_hints`          | `table`               | `{}`     | Optional [wire-shaping booleans][auth-resolve] merged with dynamic `auth_plugin` hints                                                      |
+| `server_tools`        | `table[]`             | `[]`     | Provider-native server-side tool objects appended verbatim to the wire `tools` array                                                        |
+| `extra_body`          | `table`               | `{}`     | Additional top-level JSON fields merged into the outbound wire request body (rejects protected core wire keys)                              |
 | `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                                                                                          |
 | `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                                                                                 |
 | `timeout_ms`          | `integer`             | None     | Per-request total HTTP timeout in milliseconds (streaming reads also enforce a 180s per-chunk idle timeout by default)                      |
@@ -227,15 +229,17 @@ Caching and precedence behavior:
 
 Each table under `[models.<name>]` binds a provider name to a wire-level model identifier.
 
-| Field               | Type      | Default  | Description                                                                     |
-| ------------------- | --------- | -------- | ------------------------------------------------------------------------------- |
-| `provider`          | `string`  | Required | Key into `[providers.<name>]`                                                   |
-| `model`             | `string`  | Required | Wire-level model identifier                                                     |
-| `extends`           | `string`  | None     | Optional catalog model ID to inherit capabilities from (see [Models])           |
-| `context_window`    | `integer` | None     | Optional input context window override in tokens                                |
-| `max_output_tokens` | `integer` | None     | Default maximum output token cap                                                |
-| `reasoning_effort`  | `string`  | None     | Default [reasoning effort]                                                      |
-| `pricing`           | `table`   | None     | Optional per-model token pricing rates in USD per million tokens (see [Models]) |
+| Field               | Type      | Default  | Description                                                                         |
+| ------------------- | --------- | -------- | ----------------------------------------------------------------------------------- |
+| `provider`          | `string`  | Required | Key into `[providers.<name>]`                                                       |
+| `model`             | `string`  | Required | Wire-level model identifier                                                         |
+| `extends`           | `string`  | None     | Optional catalog model ID to inherit capabilities from (see [Models])               |
+| `context_window`    | `integer` | None     | Optional input context window override in tokens                                    |
+| `max_output_tokens` | `integer` | None     | Default maximum output token cap                                                    |
+| `reasoning_effort`  | `string`  | None     | Default [reasoning effort]                                                          |
+| `pricing`           | `table`   | None     | Optional per-model token pricing rates in USD per million tokens (see [Models])     |
+| `server_tools`      | `table[]` | `[]`     | Provider-native server-side tool objects merged after the provider's `server_tools` |
+| `extra_body`        | `table`   | `{}`     | Additional top-level JSON fields merged over the provider's `extra_body`            |
 
 Inline `extends`, `context_window`, and `pricing` overrides let you configure custom deployments or local models directly in `config.toml` without creating a separate `models.toml`:
 
@@ -247,6 +251,30 @@ extends = "gemini-4-neon"
 context_window = 500000
 pricing = { input = 1.25, output = 5.0 }
 ```
+
+#### Server-Side Tools and `extra_body`
+
+Use `server_tools` to pass provider-native server-side tool schemas verbatim into the wire `tools` array, and use `extra_body` to merge additional top-level JSON fields into the outbound request payload. Both fields merge deterministically from provider to model (`provider → model`): `server_tools` appends unique model entries after provider entries, and `extra_body` merges nested objects recursively while replacing scalars and arrays.
+
+`extra_body` rejects protected core wire keys (see [`PROTECTED_WIRE_KEYS`][client-rs]) before sending the request.
+
+```toml title="config.toml"
+[providers.anthropic]
+wire = "anthropic"
+server_tools = [{ type = "web_search_20250305", name = "web_search", max_uses = 5 }]
+
+[providers.openai]
+wire = "openai"
+server_tools = [{ type = "web_search_preview" }]
+
+[providers.google]
+wire = "google"
+server_tools = [{ googleSearch = {} }]
+```
+
+Server-side tool invocations, results, and citations are stored in the session transcript and rendered cleanly in the TUI, ACP, and CLI outputs. When a provider responds with `pause_turn`, the agent loop continues automatically up to the built-in [pause-turn safety limit][agent-rs]. Before serializing outbound history, each wire strips incompatible server-tool blocks and citations when `server_tools` is empty or when switching models across providers, and unfinished server-tool calls are stripped on interrupts, `max_tokens` cut-offs, and mid-stream steering.
+
+For provider-agnostic web search and page fetching across any model, configure external MCP servers through [`ox-plugin-mcp`][MCP Plugin] (see the [Web Search and Fetch Recipes][mcp-web-recipes]).
 
 ### `[profiles]`
 
@@ -403,9 +431,11 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 
 [ACP]: ../extensions/acp.md
 [Agent Behavior]: #agent-behavior
+[agent-rs]: ../../../crates/ox-core/src/agent.rs
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
 [auth-resolve]: ../plugins/methods.md#authresolve
 [cli-auth]: cli.md#ox-auth
+[client-rs]: ../../../crates/ox-core/src/client.rs
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
@@ -415,6 +445,7 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Logging]: cli.md#logging
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[mcp-web-recipes]: ../../../plugins/ox-plugin-mcp/README.md#web-search-and-fetch-recipes
 [Models]: models.md
 [models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md

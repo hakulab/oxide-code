@@ -284,6 +284,8 @@ async fn custom_command_prefix_propagates_to_hints_palette_model_notice_inspecto
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };

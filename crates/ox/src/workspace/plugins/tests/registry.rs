@@ -308,6 +308,8 @@ fn stub_model_resolver(wire: &Arc<dyn Wire>) -> Arc<ConfigModelResolver> {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         },

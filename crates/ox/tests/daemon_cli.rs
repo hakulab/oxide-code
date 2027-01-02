@@ -1865,7 +1865,7 @@ fn read_persisted_session_texts(session_db: &Path, session_id: &str) -> Vec<Stri
             msg.content
                 .into_iter()
                 .filter_map(|block| match block {
-                    ox_core::message::ContentBlock::Text { text } => Some(text),
+                    ox_core::message::ContentBlock::Text { text, .. } => Some(text),
                     _ => None,
                 })
                 .collect::<String>()
