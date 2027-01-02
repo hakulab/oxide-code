@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::time::Duration;
 
@@ -12,10 +13,11 @@ use super::{
     HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, HookInput, HookSpecificOutput,
     HostAskPermissionParams, HostCompleteParams, HostEnqueuePromptParams, HostInvokeToolParams,
     HostListPeersParams, HostLogLevel, HostLogParams, HostNoticeParams, HostRequest,
-    HostSendMessageParams, HostStandingStateParams, InitializeParams, PROTOCOL_VERSION,
-    PluginCapabilities, PluginCommand, PluginCommandOutput, PluginCommandOutputMode, PluginConfig,
-    PluginDiagnostic, PluginDiagnosticStatus, PluginHint, PluginManifest, PluginNoticeSeverity,
-    PluginServiceState, PromptSectionsParams, PromptSectionsResult, ProviderWireHints,
+    HostSendMessageParams, HostStandingStateParams, InitializeParams, METHOD_PROMPT_SUGGEST,
+    PROTOCOL_VERSION, PluginCapabilities, PluginCommand, PluginCommandOutput,
+    PluginCommandOutputMode, PluginConfig, PluginDiagnostic, PluginDiagnosticStatus, PluginHint,
+    PluginManifest, PluginNoticeSeverity, PluginServiceState, PromptSectionsParams,
+    PromptSectionsResult, PromptSuggestParams, PromptSuggestResult, ProviderWireHints,
     ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams,
     ToolCallResult, WireContentBlock, WireMessage, WireRole,
 };
@@ -259,6 +261,10 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
         },
         PluginCapabilities {
             provider_auth: true,
+            ..PluginCapabilities::default()
+        },
+        PluginCapabilities {
+            prompt_suggest: true,
             ..PluginCapabilities::default()
         },
     ] {
@@ -941,4 +947,53 @@ fn hook_and_command_context_tag_wire_fields_omit_defaults_and_round_trip() {
         serde_json::from_value(serde_json::to_value(&tagged_out).expect("serialize"))
             .expect("deserialize");
     assert_eq!(round_tripped_out, tagged_out);
+}
+
+#[test]
+fn prompt_suggest_wire_types_round_trip_and_omit_defaults() {
+    assert_eq!(METHOD_PROMPT_SUGGEST, "prompt/suggest");
+
+    let minimal_caps = PluginCapabilities::default();
+    assert_eq!(serde_json::to_value(&minimal_caps).unwrap(), json!({}));
+
+    let suggest_caps = PluginCapabilities {
+        prompt_suggest: true,
+        ..PluginCapabilities::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&suggest_caps).unwrap(),
+        json!({ "prompt_suggest": true })
+    );
+
+    let minimal_params = PromptSuggestParams {
+        draft: "cargo ".into(),
+        cursor: 6,
+        cwd: None,
+        session_id: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&minimal_params).unwrap(),
+        json!({ "draft": "cargo ", "cursor": 6 })
+    );
+
+    let full_params = PromptSuggestParams {
+        draft: "cargo test".into(),
+        cursor: 10,
+        cwd: Some(PathBuf::from("/home/u/src/app")),
+        session_id: Some("session-1".into()),
+    };
+    let encoded_params = serde_json::to_value(&full_params).unwrap();
+    let decoded_params: PromptSuggestParams = serde_json::from_value(encoded_params).unwrap();
+    assert_eq!(decoded_params, full_params);
+
+    let empty_result = PromptSuggestResult { suggestion: None };
+    assert_eq!(serde_json::to_value(&empty_result).unwrap(), json!({}));
+
+    let filled_result = PromptSuggestResult {
+        suggestion: Some("--workspace".into()),
+    };
+    let encoded_result = serde_json::to_value(&filled_result).unwrap();
+    assert_eq!(encoded_result, json!({ "suggestion": "--workspace" }));
+    let decoded_result: PromptSuggestResult = serde_json::from_value(encoded_result).unwrap();
+    assert_eq!(decoded_result, filled_result);
 }

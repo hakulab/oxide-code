@@ -39,12 +39,13 @@ pub use self::daemon_host::{DaemonSessionStartup, DaemonTuiExit, DaemonTuiOption
 use self::events::{FRAME_INTERVAL, handle_agent_event, handle_plugin_lifecycle_event};
 use self::events::{
     apply_daemon_config_update, apply_statusline_result, drain_btw_events,
-    flush_pending_injected_shells, flush_plugin_view_resize_debounce, handle_agent_select,
-    handle_background_event, handle_daemon_select, handle_mailbox_notify, handle_notice_expiry,
-    handle_optional_event, handle_plugin_lifecycle_select, handle_plugin_task_select,
-    handle_side_select, handle_signal_event, handle_team_select, handle_terminal_select,
-    handle_today_cost_rollover, idle_compaction_deadline, next_agent_event, next_from_rx,
-    next_spinner_tick, notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
+    flush_pending_injected_shells, flush_plugin_view_resize_debounce,
+    flush_prompt_suggest_debounce, handle_agent_select, handle_background_event,
+    handle_daemon_select, handle_mailbox_notify, handle_notice_expiry, handle_optional_event,
+    handle_plugin_lifecycle_select, handle_plugin_task_select, handle_side_select,
+    handle_signal_event, handle_team_select, handle_terminal_select, handle_today_cost_rollover,
+    idle_compaction_deadline, next_agent_event, next_from_rx, next_spinner_tick,
+    notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
     reconcile_persisted_history_after_incomplete_turn, schedule_agent_redraw, sleep_until_optional,
     today_rollover_deadline, wait_for_mailbox_notify,
 };
@@ -334,9 +335,7 @@ where
     Sig: Stream<Item = SignalEvent> + Unpin,
     H: RunnerHost<B>,
 {
-    let size = terminal.size()?;
-    let mut state = LoopState::new((size.width, size.height), app, host);
-    state.daemon_event_rx = host.take_daemon_event_rx();
+    let mut state = init_loop_state(terminal, app, host)?;
     let redraw_timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(redraw_timer);
 
@@ -432,6 +431,10 @@ where
                 state.refresher.flush_resize_debounce();
             }
 
+            () = sleep_until_optional(deadlines.prompt_suggest_debounce), if deadlines.prompt_suggest_debounce.is_some() => {
+                flush_prompt_suggest_debounce(app, &mut state);
+            }
+
             () = sleep_until_optional(state.plugin_view_resize_deadline), if state.plugin_view_resize_deadline.is_some() => {
                 state.plugin_view_resize_deadline = None;
                 flush_plugin_view_resize_debounce(app, host, state.terminal_size, &state.background_tx);
@@ -455,8 +458,23 @@ where
     Ok(())
 }
 
+fn init_loop_state<B: Backend, H: RunnerHost<B>>(
+    terminal: &Terminal<B>,
+    app: &mut App,
+    host: &mut H,
+) -> Result<LoopState>
+where
+    B::Error: Send + Sync + 'static,
+{
+    let size = terminal.size()?;
+    let mut state = LoopState::new((size.width, size.height), app, host);
+    state.daemon_event_rx = host.take_daemon_event_rx();
+    Ok(state)
+}
+
 struct LoopDeadlines {
     statusline_debounce: Option<tokio::time::Instant>,
+    prompt_suggest_debounce: Option<tokio::time::Instant>,
     notice: Option<(tokio::time::Instant, std::time::Instant)>,
     idle_compact: Option<tokio::time::Instant>,
     today_rollover: Option<tokio::time::Instant>,
@@ -469,6 +487,7 @@ fn next_loop_deadlines<B: Backend, H: RunnerHost<B>>(
 ) -> LoopDeadlines {
     LoopDeadlines {
         statusline_debounce: state.refresher.debounce_deadline(),
+        prompt_suggest_debounce: state.prompt_suggest.debounce_deadline(),
         notice: notice_expiry_deadline(app),
         idle_compact: idle_compaction_deadline(app, state, host),
         today_rollover: today_rollover_deadline(app, &state.today_cost),

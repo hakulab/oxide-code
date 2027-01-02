@@ -99,6 +99,13 @@ pub(in crate::runner) async fn handle_background_event<B: Backend, H: RunnerHost
         BackgroundEvent::TodayCost(outcome) => {
             apply_today_cost_outcome(app, state, outcome);
         }
+        BackgroundEvent::PromptSuggest {
+            target,
+            draft_seq,
+            suggestion,
+        } => {
+            _ = app.apply_plugin_ghost_suggestion(&target, draft_seq, suggestion.as_deref());
+        }
         BackgroundEvent::DaemonSessionsLoaded(sessions) => {
             app.merge_daemon_sessions(sessions);
         }

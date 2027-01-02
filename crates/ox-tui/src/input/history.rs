@@ -106,6 +106,48 @@ impl PromptHistory {
         self.index = None;
         self.draft = None;
     }
+
+    /// Scans history from most recent to oldest and returns the sanitized single-line suffix of
+    /// the first entry that starts with `draft` and has a non-empty continuation.
+    #[must_use]
+    pub(crate) fn prefix_suggestion(&self, draft: &str) -> Option<String> {
+        if draft.is_empty() {
+            return None;
+        }
+        for entry in self.entries.iter().rev() {
+            let Some(rest) = entry.strip_prefix(draft) else {
+                continue;
+            };
+            if let Some(suffix) = sanitize_single_line_suffix(rest) {
+                return Some(suffix);
+            }
+        }
+        None
+    }
+}
+
+/// Sanitizes a raw ghost-text suggestion for `draft` into a single-line suffix.
+///
+/// Strips `draft` when the provider returned a full draft completion, truncates before the first
+/// newline, removes control characters, and drops empty results.
+#[must_use]
+pub(crate) fn sanitize_ghost_suffix(draft: &str, raw: &str) -> Option<String> {
+    if draft.is_empty() {
+        return None;
+    }
+    let suffix = raw.strip_prefix(draft).unwrap_or(raw);
+    sanitize_single_line_suffix(suffix)
+}
+
+fn sanitize_single_line_suffix(raw: &str) -> Option<String> {
+    let first_line = raw.split(['\n', '\r']).next().unwrap_or("");
+    let stripped = crate::strip_ansi_and_controls(first_line);
+    let cleaned: String = stripped.chars().filter(|ch| !ch.is_control()).collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +456,7 @@ mod tests {
 
     use super::{
         HistoryRecord, HistoryStore, PromptHistory, compact_records, format_history_preview,
+        sanitize_ghost_suffix,
     };
     use crate::style::config::TuiHistoryConfig;
 
@@ -574,5 +617,47 @@ mod tests {
             format_history_preview("line 1\r\nline 2\nline 3"),
             "line 1 ↵ line 2 ↵ line 3"
         );
+    }
+
+    #[test]
+    fn prefix_suggestion_matches_most_recent_utf8_and_multiline_entries() {
+        let mut history = PromptHistory::default();
+        history.push("cargo test --lib".into(), 10);
+        history.push("cargo test --workspace\nsecond line".into(), 10);
+        history.push("cargo test".into(), 10);
+        history.push("你好世界\n下一行".into(), 10);
+        history.push("ctrl\x1b[31m red".into(), 10);
+        history.push("osc\x1b]0;title\x07 ok".into(), 10);
+
+        assert_eq!(history.prefix_suggestion(""), None);
+        // Exact match ("cargo test") is skipped, so the next most-recent longer entry wins and is
+        // trimmed at the first newline.
+        assert_eq!(
+            history.prefix_suggestion("cargo test"),
+            Some(" --workspace".into())
+        );
+        assert_eq!(history.prefix_suggestion("你好"), Some("世界".into()));
+        assert_eq!(history.prefix_suggestion("ctrl"), Some(" red".into()));
+        assert_eq!(history.prefix_suggestion("osc"), Some(" ok".into()));
+        assert_eq!(history.prefix_suggestion("unmatched"), None);
+    }
+
+    #[test]
+    fn sanitize_ghost_suffix_strips_draft_prefix_newlines_and_controls() {
+        assert_eq!(sanitize_ghost_suffix("", "suffix"), None);
+        assert_eq!(
+            sanitize_ghost_suffix("cargo ", "cargo test --all\nmore"),
+            Some("test --all".into())
+        );
+        assert_eq!(
+            sanitize_ghost_suffix("cargo ", "test\x07 --lib\r\nignored"),
+            Some("test --lib".into())
+        );
+        assert_eq!(
+            sanitize_ghost_suffix("cargo ", "\x1b[31m test\x1b[0m\t\x1b]0;title\x07 ok"),
+            Some(" test ok".into())
+        );
+        assert_eq!(sanitize_ghost_suffix("cargo ", "\nonly next line"), None);
+        assert_eq!(sanitize_ghost_suffix("cargo ", "\x1b[31m\t"), None);
     }
 }

@@ -48,13 +48,14 @@ pub use ox_protocol::plugin::{
     HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
     HostNoticeParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
     HostStandingStateParams, InitializeParams, METHOD_AUTH_CHALLENGE, METHOD_AUTH_LOGIN,
-    METHOD_AUTH_LOGOUT, METHOD_AUTH_RESOLVE, METHOD_AUTH_STATUS, METHOD_SERVICE_RESTART,
-    METHOD_STATS_SUMMARY, METHOD_TASK_CANCEL, METHOD_TASK_DETACH, METHOD_TASK_FINISHED,
-    METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
-    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
-    PluginCommandOutputMode, PluginConfig, PluginDiagnostic, PluginDiagnosticStatus, PluginHint,
-    PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity,
-    PluginServiceState, PluginServiceStatus, PromptSectionsParams, PromptSectionsResult,
+    METHOD_AUTH_LOGOUT, METHOD_AUTH_RESOLVE, METHOD_AUTH_STATUS, METHOD_PROMPT_SUGGEST,
+    METHOD_SERVICE_RESTART, METHOD_STATS_SUMMARY, METHOD_TASK_CANCEL, METHOD_TASK_DETACH,
+    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol,
+    PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig,
+    PluginDiagnostic, PluginDiagnosticStatus, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PluginNoticeSeverity, PluginServiceState, PluginServiceStatus,
+    PromptSectionsParams, PromptSectionsResult, PromptSuggestParams, PromptSuggestResult,
     ProtocolVersionMismatch, ProviderWireHints, REQUEST_CANCELLED, ReasoningEffort,
     SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
     SessionContextSnapshot, StatsSummaryParams, StatsSummaryResult, StatsWindow, TaskCancelParams,
@@ -607,6 +608,36 @@ impl PluginClient {
                 );
                 None
             }
+        }
+    }
+
+    /// Requests an inline ghost-text suggestion via optional `prompt/suggest`.
+    ///
+    /// Returns `Ok(None)` immediately when the plugin did not advertise
+    /// `capabilities.prompt_suggest` or when the plugin replies with `-32601`.
+    pub async fn prompt_suggest(
+        &self,
+        params: &PromptSuggestParams,
+    ) -> Result<Option<String>, PluginError> {
+        if !self.negotiated_protocol().capabilities.prompt_suggest {
+            return Ok(None);
+        }
+        match self
+            .request_typed::<_, PromptSuggestResult>(
+                METHOD_PROMPT_SUGGEST,
+                params,
+                CrashReplay::Allow,
+            )
+            .await
+        {
+            Ok(parsed) => Ok(parsed.suggestion),
+
+            Err(PluginError::Rpc {
+                code: RPC_METHOD_NOT_FOUND,
+                ..
+            }) => Ok(None),
+
+            Err(err) => Err(err),
         }
     }
 

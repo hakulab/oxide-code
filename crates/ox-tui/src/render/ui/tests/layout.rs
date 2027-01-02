@@ -4505,3 +4505,62 @@ fn pending_steering_colocates_jump_pill_and_hint_and_falls_back_when_crowded() {
     );
     assert_eq!(crowded_pill_x, 48 - pill_w - 1);
 }
+
+#[test]
+fn render_composer_ghost_text_inline_truncates_cjk_with_zero_layout_shift() {
+    let mut app = test_app();
+    app.push_history_entry("cargo test --workspace");
+    app.push_history_entry("你好世界测试完成");
+
+    type_text(&mut app, "cargo ");
+    assert_eq!(app.ghost_suffix(), Some("test --workspace"));
+
+    let (buf_with_ghost, cursor_with_ghost) = render_frame(&app, 40, 12);
+    let (input_x, input_y) = find_text(&buf_with_ghost, "cargo ");
+    let (ghost_x, ghost_y) = find_text(&buf_with_ghost, "test --workspace");
+    assert_eq!(ghost_y, input_y);
+    assert_eq!(ghost_x, input_x + 6);
+    assert_cell_style(
+        &buf_with_ghost[(ghost_x, ghost_y)],
+        app.theme().chrome.muted,
+        "ghost_text",
+        "suffix",
+    );
+
+    // Dismissing ghost text must keep the exact same composer row and cursor position.
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.ghost_suffix(), None);
+    let (buf_without_ghost, cursor_without_ghost) = render_frame(&app, 40, 12);
+    assert_eq!(cursor_with_ghost, cursor_without_ghost);
+    assert_eq!(find_text(&buf_without_ghost, "cargo "), (input_x, input_y));
+
+    // Narrow viewport with wide CJK ghost text truncates cleanly to remaining width without
+    // wrapping or shifting composer height.
+    app.set_input(String::new());
+    type_text(&mut app, "你好");
+    assert_eq!(app.ghost_suffix(), Some("世界测试完成"));
+    let (narrow_buf, narrow_cursor) = render_frame(&app, 10, 12);
+    let row = row_text(&narrow_buf, narrow_cursor.y);
+    assert!(
+        row.contains("你好世…"),
+        "expected exact truncated CJK ghost text in row: {row:?}"
+    );
+    assert!(!row.contains("完成"));
+
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.ghost_suffix(), None);
+    let (narrow_baseline_buf, narrow_baseline_cursor) = render_frame(&app, 10, 12);
+    assert_eq!(narrow_cursor, narrow_baseline_cursor);
+    let baseline_row = row_text(&narrow_baseline_buf, narrow_baseline_cursor.y);
+    assert!(baseline_row.contains("你好"));
+    assert!(!baseline_row.contains('世'));
+
+    // Unfocused composer (overlay open) suppresses ghost text rendering while keeping the draft.
+    app.set_input(String::new());
+    type_text(&mut app, "你好");
+    assert_eq!(app.ghost_suffix(), Some("世界测试完成"));
+    app.open_help_overlay(None);
+    let overlay_text = buffer_text(&render_buffer(&app, 40, 12));
+    assert!(overlay_text.contains("你好"));
+    assert!(!overlay_text.contains('世'));
+}

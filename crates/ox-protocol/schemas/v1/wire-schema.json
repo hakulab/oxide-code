@@ -3214,6 +3214,10 @@
         "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
         "type": "boolean"
       },
+      "prompt_suggest": {
+        "description": "Whether the plugin implements inline composer suggestions via `prompt/suggest`.",
+        "type": "boolean"
+      },
       "provider_auth": {
         "description": "Whether the plugin implements provider authentication (`auth/*`) RPCs.",
         "type": "boolean"
@@ -3663,6 +3667,10 @@
           },
           "permission_classifier": {
             "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
+            "type": "boolean"
+          },
+          "prompt_suggest": {
+            "description": "Whether the plugin implements inline composer suggestions via `prompt/suggest`.",
             "type": "boolean"
           },
           "provider_auth": {
@@ -4629,6 +4637,10 @@
             "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
             "type": "boolean"
           },
+          "prompt_suggest": {
+            "description": "Whether the plugin implements inline composer suggestions via `prompt/suggest`.",
+            "type": "boolean"
+          },
           "provider_auth": {
             "description": "Whether the plugin implements provider authentication (`auth/*`) RPCs.",
             "type": "boolean"
@@ -5531,6 +5543,45 @@
     "title": "PromptSectionsResult",
     "type": "object"
   },
+  "PromptSuggestParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters sent to a plugin when requesting inline composer ghost-text via `prompt/suggest`.",
+    "properties": {
+      "cursor": {
+        "description": "Cursor byte offset within `draft`.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cwd": {
+        "description": "Optional working directory for the active session.",
+        "type": ["string", "null"]
+      },
+      "draft": {
+        "description": "Current composer draft text.",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "Optional active session identifier.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["draft", "cursor"],
+    "title": "PromptSuggestParams",
+    "type": "object"
+  },
+  "PromptSuggestResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `prompt/suggest`.",
+    "properties": {
+      "suggestion": {
+        "description": "Optional single-line suffix or full draft completion for the composer.",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "PromptSuggestResult",
+    "type": "object"
+  },
   "PromptWaitKind": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Kind of interactive input wait reported on [`HookEvent::PromptWait`].",
@@ -6068,6 +6119,10 @@
           },
           "permission_classifier": {
             "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
+            "type": "boolean"
+          },
+          "prompt_suggest": {
+            "description": "Whether the plugin implements inline composer suggestions via `prompt/suggest`.",
             "type": "boolean"
           },
           "provider_auth": {

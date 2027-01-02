@@ -4,14 +4,14 @@ use ox_core::config::AttachmentsConfig;
 use ox_core::message::ContentBlock;
 
 use crate::app::types::{SpacedBlock, for_each_spaced_block};
-use crate::input::history::PromptHistory;
+use crate::input::history::{PromptHistory, sanitize_ghost_suffix};
 use crate::input::text_input::TextInput;
 use crate::input::tokens::{
     AttachmentStore, InlineTokenSpan, ResolvedSubmission, find_inline_token_spans,
     resolve_composer_blocks, span_containing, span_for_backspace, span_for_delete,
 };
-use crate::input::trigger::ActiveTrigger;
-use crate::style::config::TuiGlyphsConfig;
+use crate::input::trigger::{ActiveTrigger, parse_shell_prefix};
+use crate::style::config::{TuiGlyphsConfig, TuiTriggerConfig};
 
 #[derive(Debug)]
 pub(in crate::app) struct ComposerState {
@@ -21,6 +21,9 @@ pub(in crate::app) struct ComposerState {
     pub(in crate::app) history: PromptHistory,
     pub(in crate::app) active_trigger: Option<ActiveTrigger>,
     pub(in crate::app) cached_trigger_files: Option<Vec<String>>,
+    pub(in crate::app) ghost_suffix: Option<String>,
+    pub(in crate::app) ghost_dismissed: bool,
+    pub(in crate::app) draft_seq: u64,
 }
 
 impl Default for ComposerState {
@@ -32,6 +35,9 @@ impl Default for ComposerState {
             history: PromptHistory::default(),
             active_trigger: None,
             cached_trigger_files: None,
+            ghost_suffix: None,
+            ghost_dismissed: false,
+            draft_seq: 0,
         }
     }
 }
@@ -39,6 +45,101 @@ impl Default for ComposerState {
 impl ComposerState {
     pub(in crate::app) const fn is_empty(&self) -> bool {
         self.input.is_empty()
+    }
+
+    pub(in crate::app) fn is_ghost_eligible(&self, triggers: TuiTriggerConfig) -> bool {
+        !self.ghost_dismissed
+            && self.active_trigger.is_none()
+            && !self.input.is_empty()
+            && self.input.cursor() == self.input.as_str().len()
+            && !parse_shell_prefix(self.input.as_str(), triggers)
+                .is_some_and(|prefix| prefix.body.is_empty())
+    }
+
+    pub(in crate::app) fn ghost_suffix(&self, triggers: TuiTriggerConfig) -> Option<&str> {
+        if self.is_ghost_eligible(triggers) {
+            self.ghost_suffix.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::app) const fn draft_seq(&self) -> u64 {
+        self.draft_seq
+    }
+
+    pub(in crate::app) fn has_active_ghost(&self, triggers: TuiTriggerConfig) -> bool {
+        self.ghost_suffix(triggers).is_some()
+    }
+
+    pub(in crate::app) fn clear_ghost(&mut self) {
+        self.ghost_suffix = None;
+        self.ghost_dismissed = false;
+        self.bump_draft_seq();
+    }
+
+    pub(in crate::app) fn dismiss_ghost(&mut self, triggers: TuiTriggerConfig) -> bool {
+        if self.ghost_suffix(triggers).is_some() {
+            self.ghost_suffix = None;
+            self.ghost_dismissed = true;
+            self.bump_draft_seq();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(in crate::app) fn recompute_local_ghost(&mut self) {
+        self.ghost_dismissed = false;
+        self.bump_draft_seq();
+        if self.active_trigger.is_none()
+            && !self.input.is_empty()
+            && self.input.cursor() == self.input.as_str().len()
+        {
+            self.ghost_suffix = self.history.prefix_suggestion(self.input.as_str());
+        } else {
+            self.ghost_suffix = None;
+        }
+    }
+
+    pub(in crate::app) fn accept_ghost_suffix(&mut self, triggers: TuiTriggerConfig) -> bool {
+        if !self.has_active_ghost(triggers) {
+            return false;
+        }
+        let Some(suffix) = self.ghost_suffix.take() else {
+            return false;
+        };
+        self.input.insert_str(&suffix);
+        self.reset_history_browsing();
+        self.ghost_dismissed = false;
+        self.bump_draft_seq();
+        true
+    }
+
+    pub(in crate::app) fn apply_plugin_ghost_suggestion(
+        &mut self,
+        draft_seq: u64,
+        raw_suggestion: Option<&str>,
+        triggers: TuiTriggerConfig,
+    ) -> bool {
+        if draft_seq != self.draft_seq || !self.is_ghost_eligible(triggers) {
+            return false;
+        }
+        let Some(raw) = raw_suggestion else {
+            return false;
+        };
+        let Some(suffix) = sanitize_ghost_suffix(self.input.as_str(), raw) else {
+            return false;
+        };
+        if self.ghost_suffix.as_deref() == Some(suffix.as_str()) {
+            return false;
+        }
+        self.ghost_suffix = Some(suffix);
+        true
+    }
+
+    fn bump_draft_seq(&mut self) {
+        self.draft_seq = self.draft_seq.wrapping_add(1);
     }
 
     pub(in crate::app) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
@@ -50,6 +151,7 @@ impl ComposerState {
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
         self.clear_trigger();
+        self.clear_ghost();
     }
 
     pub(in crate::app) fn clear_trigger(&mut self) {
@@ -62,6 +164,7 @@ impl ComposerState {
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
         self.clear_trigger();
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn has_non_text_attachments(&self) -> bool {
@@ -76,6 +179,7 @@ impl ComposerState {
         let resolved = resolve_composer_blocks(&raw, &self.attachment_store);
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
+        self.clear_ghost();
         resolved
     }
 
@@ -83,6 +187,7 @@ impl ComposerState {
         let raw = self.input.take_text();
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
+        self.clear_ghost();
         raw
     }
 
@@ -97,6 +202,7 @@ impl ComposerState {
         self.snap_cursor_past_interior_token();
         self.input.insert_str(&placeholder);
         self.reset_history_browsing();
+        self.recompute_local_ghost();
         Ok(())
     }
 
@@ -116,6 +222,7 @@ impl ComposerState {
         let joined = placeholders.join(" ");
         self.input.insert_str(&joined);
         self.reset_history_browsing();
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn load_blocks(
@@ -192,6 +299,7 @@ impl ComposerState {
         } else {
             self.input.backspace();
         }
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn delete_at_cursor(&mut self) {
@@ -204,6 +312,7 @@ impl ComposerState {
         } else {
             self.input.delete();
         }
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn move_left(&mut self) {
@@ -211,6 +320,7 @@ impl ComposerState {
         if let Some(span) = self.token_span_containing(self.input.cursor()) {
             self.input.set_cursor(span.start);
         }
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn move_right(&mut self) {
@@ -218,6 +328,7 @@ impl ComposerState {
         if let Some(span) = self.token_span_containing(self.input.cursor()) {
             self.input.set_cursor(span.end);
         }
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn move_up(&mut self) -> bool {
@@ -225,6 +336,7 @@ impl ComposerState {
             return false;
         }
         self.snap_cursor_to_nearest_token_boundary();
+        self.recompute_local_ghost();
         true
     }
 
@@ -233,6 +345,7 @@ impl ComposerState {
             return false;
         }
         self.snap_cursor_to_nearest_token_boundary();
+        self.recompute_local_ghost();
         true
     }
 
@@ -251,23 +364,27 @@ impl ComposerState {
     pub(in crate::app) fn move_word_left(&mut self) {
         let target = self.word_left_boundary();
         self.input.set_cursor(target);
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn move_word_right(&mut self) {
         let target = self.word_right_boundary();
         self.input.set_cursor(target);
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn kill_word_left(&mut self) {
         let cursor = self.input.cursor();
         let start = self.word_left_boundary();
         self.input.kill_range(start, cursor);
+        self.recompute_local_ghost();
     }
 
     pub(in crate::app) fn kill_word_right(&mut self) {
         let cursor = self.input.cursor();
         let end = self.word_right_boundary();
         self.input.kill_range(cursor, end);
+        self.recompute_local_ghost();
     }
 
     fn word_left_boundary(&self) -> usize {
@@ -289,6 +406,7 @@ impl ComposerState {
     pub(in crate::app) fn history_prev(&mut self) {
         if let Some(entry) = self.history.prev(self.input.as_str()) {
             self.input.set_text(entry);
+            self.recompute_local_ghost();
         }
     }
 
@@ -297,6 +415,7 @@ impl ComposerState {
             return false;
         };
         self.input.set_text(entry);
+        self.recompute_local_ghost();
         true
     }
 

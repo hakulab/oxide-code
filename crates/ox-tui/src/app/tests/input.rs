@@ -3356,6 +3356,92 @@ fn explicit_ctrl_alt_keybinding_is_not_decomposed() {
     assert_eq!(continuation_app.input(), "");
 }
 
+#[test]
+fn ghost_text_keybinding_precedence_accept_dismiss_and_recompute() {
+    let mut app = test_app();
+    app.active_session_mut()
+        .composer
+        .history
+        .push("cargo test --workspace".into(), 10);
+    app.active_session_mut()
+        .composer
+        .history
+        .push("git status --short".into(), 10);
+    app.active_session_mut()
+        .composer
+        .history
+        .push("!echo hi".into(), 10);
+    app.active_session_mut()
+        .composer
+        .history
+        .push("/help extra".into(), 10);
+
+    type_text(&mut app, "cargo ");
+    assert_eq!(app.ghost_suffix(), Some("test --workspace"));
+
+    // Moving left off EOL hides ghost text, and Right mid-input moves the cursor instead of
+    // accepting. Returning to EOL restores the local history suggestion.
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.cursor(), 5);
+    assert_eq!(app.ghost_suffix(), None);
+
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.input(), "cargo ");
+    assert_eq!(app.cursor(), 6);
+    assert_eq!(app.ghost_suffix(), Some("test --workspace"));
+
+    // Right at EOL accepts ghost text and increments draft_seq.
+    let seq_before_right = app.draft_seq();
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.input(), "cargo test --workspace");
+    assert_eq!(app.cursor(), app.input().len());
+    assert_eq!(app.ghost_suffix(), None);
+    assert!(app.draft_seq() > seq_before_right);
+
+    // Tab at EOL accepts ghost text when no trigger popup is open.
+    app.set_input(String::new());
+    type_text(&mut app, "git ");
+    assert_eq!(app.ghost_suffix(), Some("status --short"));
+    let seq_before_tab = app.draft_seq();
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.input(), "git status --short");
+    assert_eq!(app.cursor(), app.input().len());
+    assert_eq!(app.ghost_suffix(), None);
+    assert!(app.draft_seq() > seq_before_tab);
+
+    // Esc dismisses ghost text while preserving the draft, and a subsequent edit recomputes it.
+    app.set_input(String::new());
+    type_text(&mut app, "git status ");
+    assert_eq!(app.ghost_suffix(), Some("--short"));
+    let seq_before_esc = app.draft_seq();
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.input(), "git status ");
+    assert_eq!(app.ghost_suffix(), None);
+    assert!(app.draft_seq() > seq_before_esc);
+
+    app.handle_key(key('-'));
+    assert_eq!(app.input(), "git status -");
+    assert_eq!(app.ghost_suffix(), Some("-short"));
+
+    // Empty shell prefix (`!` or `!!`) suppresses ghost text so Tab/Right do not accept an
+    // invisible suggestion while the shell placeholder is displayed.
+    app.set_input(String::new());
+    type_text(&mut app, "!");
+    assert_eq!(app.ghost_suffix(), None);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.input(), "!");
+
+    // When a completion trigger popup is open, Tab is owned by the popup and ghost text stays
+    // suppressed.
+    app.set_input(String::new());
+    type_text(&mut app, "/he");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(app.ghost_suffix(), None);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.input(), "/help ");
+    assert!(app.active_trigger().is_none());
+}
+
 fn test_app_no_hint_cooldown() -> App {
     let mut cfg = TuiConfig::default();
     cfg.hints.cooldown_secs = 0;

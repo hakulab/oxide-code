@@ -1603,7 +1603,54 @@ impl App {
     }
 
     pub fn set_active_trigger(&mut self, trigger: Option<ActiveTrigger>) {
-        self.active_session_mut().composer.active_trigger = trigger;
+        let composer = &mut self.active_session_mut().composer;
+        composer.active_trigger = trigger;
+        if composer.active_trigger.is_some() {
+            composer.ghost_suffix = None;
+        }
+    }
+
+    /// Active inline ghost-text suffix eligible for rendering and acceptance.
+    #[must_use]
+    pub fn ghost_suffix(&self) -> Option<&str> {
+        self.active_session()
+            .composer
+            .ghost_suffix(self.tui_config.input.triggers)
+    }
+
+    #[must_use]
+    pub(crate) fn is_ghost_eligible(&self) -> bool {
+        self.active_session()
+            .composer
+            .is_ghost_eligible(self.tui_config.input.triggers)
+    }
+
+    #[must_use]
+    pub(crate) fn draft_seq(&self) -> u64 {
+        self.active_session().composer.draft_seq()
+    }
+
+    pub(crate) fn apply_plugin_ghost_suggestion(
+        &mut self,
+        target: &SessionTarget,
+        draft_seq: u64,
+        suggestion: Option<&str>,
+    ) -> bool {
+        if self.focused_target() != target {
+            return false;
+        }
+        let triggers = self.tui_config.input.triggers;
+        self.active_session_mut()
+            .composer
+            .apply_plugin_ghost_suggestion(draft_seq, suggestion, triggers)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_history_entry(&mut self, entry: impl Into<String>) {
+        self.active_session_mut()
+            .composer
+            .history
+            .push(entry.into(), 100);
     }
 }
 

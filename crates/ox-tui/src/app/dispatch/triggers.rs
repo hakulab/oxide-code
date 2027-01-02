@@ -94,6 +94,7 @@ impl App {
                 &replacement,
             );
             session.composer.reset_history_browsing();
+            session.composer.recompute_local_ghost();
             session.activity.record_typing(now);
         }
     }
@@ -105,6 +106,7 @@ impl App {
         }
         let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
         let session = self.sessions.active_mut();
+        let had_trigger = session.composer.active_trigger.is_some();
         let ctx = TriggerContext {
             commands: &self.commands,
             cwd: session.meta.cwd.as_deref().map(Path::new),
@@ -125,6 +127,11 @@ impl App {
             session.composer.clear_trigger();
         } else {
             session.composer.active_trigger = detected;
+        }
+        if session.composer.active_trigger.is_some() {
+            session.composer.ghost_suffix = None;
+        } else if had_trigger {
+            session.composer.recompute_local_ghost();
         }
     }
 }
