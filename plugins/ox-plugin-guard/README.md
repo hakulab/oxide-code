@@ -1,6 +1,6 @@
 # ox-plugin-guard
 
-`ox-plugin-guard` is the official guard hooks plugin for `oxide-code`. It evaluates declarative TOML rules on lifecycle events using deterministic path checks, single-shot model prompts, or multi-turn subagent checks, and can unlock `Auto` mode as a permission classifier. See [Command Hooks] for lifecycle events, blocking behavior, and `max_stop_blocks`.
+`ox-plugin-guard` is the official guard hooks plugin for `oxide-code`. It evaluates declarative TOML rules on lifecycle events using deterministic path, command, and MCP tool checks, single-shot model prompts, or multi-turn subagent checks, and can unlock `Auto` mode as a permission classifier. See [Command Hooks] for lifecycle events, blocking behavior, and `max_stop_blocks`.
 
 ## Building
 
@@ -146,15 +146,71 @@ Configuration composes across these layers:
 
 3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Non-weakening overlay on top of global policy:
 
-   - Composes `ask_paths_append`, `deny_paths_append`, `[[rules]]`, and workspace-scoped `allow_paths_append`.
-   - Ignores `enabled`, `session_modes`, `allow_paths`, and `[auto_classifier]`, rejects out-of-workspace `allow_paths_append` entries (absolute paths, `~`, `*`, `..` segments, or symlinks escaping the workspace), and cannot weaken `ask_paths` or `deny_paths`.
+   - Composes `ask_paths_append`, `deny_paths_append`, `[commands]` `ask` / `deny` (and `*_append`), `[mcp]` `ask` / `deny` (and `*_append`), `[[rules]]`, and workspace-scoped `allow_paths_append`.
+   - Ignores `enabled`, `session_modes`, `allow_paths`, `[commands].allow*`, `[mcp].allow*`, and `[auto_classifier]`, rejects out-of-workspace `allow_paths_append` entries (absolute paths, `~`, `*`, `..` segments, or symlinks escaping the workspace), and cannot weaken `ask` or `deny` lists.
    - Project `PermissionRequest` rules can tighten policy (`deny` or `ask`), while any `allow` verdict is ignored and project rules never unlock `Auto` mode.
+
+### Shell Command Policy (`[commands]`)
+
+`[commands]` evaluates `PermissionRequest` hooks for `bash` deterministically with zero LLM latency before custom `[[rules]]` or `[auto_classifier]`. Configure it in `guard.toml`, `[guard.commands]` in `config.toml`, or inline under `[[plugins]].config.commands`:
+
+```toml title="guard.toml"
+[commands]
+allow = ["cargo test", "cargo clippy", "git status", "git diff*"]
+ask = ["git push*"]
+deny = ["rm -rf*"]
+```
+
+Pattern matching and compound command rules:
+
+- **Prefix and glob syntax**: Entries without glob metacharacters (`*`, `?`, `[`, `{`) match as word-boundary prefixes (for example, `"cargo test"` matches `"cargo test --workspace"` but not `"cargo testing"`). Entries with glob metacharacters match the normalized command segment with `*` crossing `/`.
+- **Compound commands**: Commands joined by `&&`, `||`, `;`, `|`, `|&`, or newlines are split outside quotes into segments. `deny` wins if any segment matches `deny`, `ask` wins if any segment matches `ask`, and `allow` applies only when every segment matches `allow` and none matches `deny` or `ask`.
+- **Subshells, substitutions, and redirections**: Nested commands inside `$(...)`, backticks, `(...)`, `<(...)`, `>(...)`, `{ ... }`, and unquoted heredocs are inspected for `deny` and `ask`, while `allow` fails closed on subshells, substitutions, heredocs, background `&`, and file-writing output redirections (pure fd-to-fd and fd-close redirections such as `2>&1` and `2>&-` remain eligible for `allow`). For `deny` and `ask`, leading `VAR=value` assignments, shell quoting / escapes, and executable directory prefixes are normalized so forms like `/bin/rm`, `\rm`, or `'rm'` cannot bypass rules, while `allow` matches the unstripped segment.
+- **Evaluation precedence**: `deny` → `ask` → `allow` → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
+
+| Field           | Type       | Default              | Description                                                                               |
+| --------------- | ---------- | -------------------- | ----------------------------------------------------------------------------------------- |
+| `enabled`       | `boolean`  | `true`               | Enables deterministic `bash` evaluation when `[commands]` is configured                   |
+| `session_modes` | `string[]` | `["manual", "auto"]` | Session modes covered (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes |
+| `allow`         | `string[]` | `[]`                 | Command prefixes or globs that return `allow` when every segment matches                  |
+| `ask`           | `string[]` | `[]`                 | Command prefixes or globs that always return `ask` before `allow` or `[auto_classifier]`  |
+| `deny`          | `string[]` | `[]`                 | Command prefixes or globs that always return `deny` before `ask`, `allow`, or classifiers |
+| `allow_append`  | `string[]` | `[]`                 | Extra allowed command patterns appended to `allow` without replacing the base list        |
+| `ask_append`    | `string[]` | `[]`                 | Extra ask-protected command patterns appended to `ask` without replacing the base list    |
+| `deny_append`   | `string[]` | `[]`                 | Extra hard-denied command patterns appended to `deny` without replacing the base list     |
+
+### MCP Tool Policy (`[mcp]`)
+
+`[mcp]` evaluates `PermissionRequest` hooks for qualified MCP tools (`<server>__<tool>`) deterministically with zero LLM latency before custom `[[rules]]` or `[auto_classifier]`. Built-in tools such as `bash`, `edit`, and `write` are never matched even when `"*"` is configured:
+
+```toml title="guard.toml"
+[mcp]
+allow = ["github:list_*", "docs__*"]
+ask = ["github:create_*"]
+deny = ["github:delete_*"]
+```
+
+Pattern matching and precedence rules:
+
+- **Tool name matching**: Runtime MCP tools use `<server>__<tool>` (for example, `github__list_issues` or `mcp__github__list_prs`). Patterns accept glob syntax against the runtime tool name, and `<server>:<tool>` shorthand (when `__` is absent) normalizes to `<server>__<tool>`.
+- **Evaluation precedence**: `deny` → `ask` → `allow` → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
+
+| Field           | Type       | Default              | Description                                                                               |
+| --------------- | ---------- | -------------------- | ----------------------------------------------------------------------------------------- |
+| `enabled`       | `boolean`  | `true`               | Enables deterministic MCP tool evaluation when `[mcp]` is configured                      |
+| `session_modes` | `string[]` | `["manual", "auto"]` | Session modes covered (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes |
+| `allow`         | `string[]` | `[]`                 | MCP tool globs that return `allow`                                                        |
+| `ask`           | `string[]` | `[]`                 | MCP tool globs that always return `ask` before `allow` or `[auto_classifier]`             |
+| `deny`          | `string[]` | `[]`                 | MCP tool globs that always return `deny` before `ask`, `allow`, or `[auto_classifier]`    |
+| `allow_append`  | `string[]` | `[]`                 | Extra allowed MCP tool globs appended to `allow` without replacing the base list          |
+| `ask_append`    | `string[]` | `[]`                 | Extra ask-protected MCP tool globs appended to `ask` without replacing the base list      |
+| `deny_append`   | `string[]` | `[]`                 | Extra hard-denied MCP tool globs appended to `deny` without replacing the base list       |
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
 `[auto_classifier]` is enabled by default in Layer 0 `default.toml`, unlocking `Auto` mode out of the box. Customize it in global `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` (omitting `enabled` preserves Layer 0 `enabled = true`, while `enabled = false` disables the classifier and returns to `Manual` mode while keeping `[file_edits]` active). Project overlays (`<workdir>/.ox/guard.toml`) cannot enable, disable, or override `[auto_classifier]`, so global configuration is always authoritative. When enabled, `ox-plugin-guard` expands it into a `PermissionRequest` rule for mutating tools in `Auto` mode, evaluated after any explicit `[[rules]]`.
 
-The built-in prompt forwards the latest user-authored prompt inside `<user_intent>` before `<tool_call>` (neutralizing `<user_intent>` and `<tool_call>` tags inside interpolated fields) so the classifier evaluates mutating tool calls against user intent and returns a decisive `allow` or `deny` verdict. A `deny` verdict returns its concise reason to the agent without opening a blocking confirmation modal, reserving interactive `ask` confirmation for Stage 1 `[file_edits]` `ask_paths`, custom `PermissionRequest` rules, and classifier errors or timeouts (`on_error = "ask"`).
+The built-in prompt forwards the latest user-authored prompt inside `<user_intent>` before `<tool_call>` (neutralizing `<user_intent>` and `<tool_call>` tags inside interpolated fields) so the classifier evaluates mutating tool calls against user intent and returns a decisive `allow` or `deny` verdict. A `deny` verdict returns its concise reason to the agent without opening a blocking confirmation modal, reserving interactive `ask` confirmation for Stage 1 deterministic `ask` rules (`[file_edits]`, `[commands]`, `[mcp]`), custom `PermissionRequest` rules, and classifier errors or timeouts (`on_error = "ask"`).
 
 To customize the classifier policy declaratively without rewriting the full system prompt, set `environment`, `allow`, and `soft_deny`, where `soft_deny` configures the `## Deny` policy bullets. Inside `allow` and `soft_deny`, the literal `"$defaults"` expands in place to the built-in default rules. Raw `system` overrides are mutually exclusive with `environment`, `allow`, and `soft_deny`.
 
@@ -250,14 +306,14 @@ Final response:
 
 - **`initialize`**:
 
-  - **Config loading**: Rebuilds idempotently from the startup Layer 0 / 1 base (`default.toml` plus `--config <path>` files), merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, applies `--overlay <path>` files as Layer 2 non-weakening overlays, validates the result, and resets the circuit breaker. Invalid payloads return `-32602` without altering the active configuration.
-  - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any global `PermissionRequest` rule covers `auto` mode (`[file_edits]` alone does not advertise `permission_classifier`).
-  - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with a `policy`-stage `PermissionRequest` subscription (`["edit", "write"]`) when `[file_edits]` is enabled, a separate `classifier`-stage `PermissionRequest` subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`, and at most one aggregated subscription per other lifecycle event.
-  - **Diagnostics**: Includes a `"policy"` entry in `diagnostics` summarizing active and disabled `[file_edits]`, `[[rules]]`, and `[auto_classifier]` rules in evaluation order along with any Layer 2 `--overlay` warnings (surfaced by `ox doctor` under `plugin:guard:policy`).
+  - **Config loading**: Rebuilds idempotently from the startup Layer 0 / 1 base (`default.toml` plus `--config <path>` files), merges inline `config.rules`, `config.file_edits`, `config.commands`, `config.mcp`, and `config.auto_classifier` as Layer 1 overrides, applies `--overlay <path>` files as Layer 2 non-weakening overlays, validates the result, and resets the circuit breaker. Invalid payloads return `-32602` without altering the active configuration.
+  - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any global `PermissionRequest` rule covers `auto` mode (`[file_edits]`, `[commands]`, and `[mcp]` alone do not advertise `permission_classifier`).
+  - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with a `policy`-stage `PermissionRequest` subscription covering active deterministic policies (`edit`, `write`, `bash`, `*__*`), a separate `classifier`-stage `PermissionRequest` subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`, and at most one aggregated subscription per other lifecycle event.
+  - **Diagnostics**: Includes a `"policy"` entry in `diagnostics` summarizing active and disabled `[file_edits]`, `[commands]`, `[mcp]`, `[[rules]]`, and `[auto_classifier]` rules in evaluation order along with any Layer 2 `--overlay` warnings (surfaced by `ox doctor` under `plugin:guard:policy`).
 
 - **`hook/invoke`**: Dispatches concurrently over bidirectional NDJSON multiplexing with per-request `$/cancelRequest` cancellation (returning `-32800` without tripping the circuit breaker):
 
-  - **Stage routing**: On `PermissionRequest`, `permission_stage = "policy"` evaluates only `[file_edits]`, `"classifier"` evaluates only `[[rules]]` and `[auto_classifier]`, and an omitted stage evaluates both in order.
+  - **Stage routing**: On `PermissionRequest`, `permission_stage = "policy"` evaluates only deterministic `[file_edits]`, `[commands]`, and `[mcp]` rules, `"classifier"` evaluates only `[[rules]]` and `[auto_classifier]`, and an omitted stage evaluates both in order.
   - **Short-circuiting**: Stops on the first block or decisive permission verdict (`allow`, `deny`, or `ask`). `allow` verdicts from Layer 2 project overlay rules are logged via `host/log` and ignored so remaining global rules and `[auto_classifier]` still run.
   - **Evaluator callbacks**: Delegates `prompt` rules to `host/complete`, `agent` rules to `host/invoke_tool` (`invoke_subagent`, where read-only `allowed_tools` or a read-only `profile` runs without prompting across `Plan`, `Manual`, `Auto`, and headless modes), and warnings to `host/log`, returning a [hook result][Plugin Methods].
 

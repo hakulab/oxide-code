@@ -5,14 +5,17 @@ use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, bail};
-use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use ox_protocol::plugin::{
-    HookErrorPolicy, HookEvent, PermissionHookStage, PluginDiagnostic, PluginDiagnosticStatus,
-    PluginHookSubscription, ReasoningEffort, SessionMode,
+    HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision, PermissionHookStage,
+    PluginDiagnostic, PluginDiagnosticStatus, PluginHookResult, PluginHookSubscription,
+    ReasoningEffort, SessionMode,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::commands::CompiledCommands;
 use crate::file_edits::{CompiledFileEdits, is_glob_pattern};
+use crate::mcp::{CompiledMcp, normalize_mcp_pattern};
 use crate::render::{
     DEFAULT_AUTO_CLASSIFIER_ALLOW, DEFAULT_AUTO_CLASSIFIER_PROMPT,
     DEFAULT_AUTO_CLASSIFIER_SOFT_DENY, compose_auto_classifier_system,
@@ -31,11 +34,72 @@ pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 30_000;
 pub(crate) const AUTO_CLASSIFIER_RULE_NAME: &str = "auto-classifier";
 
 const DEFAULT_GUARD_TOML: &str = include_str!("../default.toml");
+const DEFAULT_POLICY_SESSION_MODES: &[SessionMode] = &[SessionMode::Manual, SessionMode::Auto];
 
 static BUILTIN_DEFAULT_CONFIG: LazyLock<GuardConfig> = LazyLock::new(|| {
     GuardConfig::from_toml_str(DEFAULT_GUARD_TOML)
         .expect("bundled default.toml guard configuration must be valid")
 });
+
+/// Deterministic Stage 1 permission decision returned by `[file_edits]`, `[commands]`, and `[mcp]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyDecision {
+    /// Target matched a deny rule and is hard-denied.
+    Deny {
+        /// Human-readable reason naming the matched deny pattern.
+        reason: String,
+    },
+    /// Target matched an ask rule and requires explicit confirmation.
+    Ask {
+        /// Human-readable reason naming the matched ask pattern.
+        reason: String,
+    },
+    /// Target matched an allow rule and no deny or ask rule.
+    Allow {
+        /// Human-readable reason naming the matched allow pattern(s).
+        reason: String,
+    },
+}
+
+impl PolicyDecision {
+    /// Converts this decision into a [`PluginHookResult`] for `hook/invoke`.
+    #[must_use]
+    pub fn into_hook_result(self) -> PluginHookResult {
+        let (decision, reason) = match self {
+            Self::Deny { reason } => (PermissionDecision::Deny, reason),
+            Self::Ask { reason } => (PermissionDecision::Ask, reason),
+            Self::Allow { reason } => (PermissionDecision::Allow, reason),
+        };
+        PluginHookResult {
+            block: false,
+            reason: None,
+            system_message: None,
+            hook_specific_output: Some(HookSpecificOutput {
+                permission_decision: Some(decision),
+                permission_decision_reason: Some(reason),
+                ..HookSpecificOutput::default()
+            }),
+        }
+    }
+}
+
+/// Returns `true` when `session_mode` is covered by `configured` (`[]` matches all modes).
+#[must_use]
+pub(crate) fn matches_session_mode(
+    configured: &[SessionMode],
+    session_mode: Option<SessionMode>,
+) -> bool {
+    configured.is_empty() || session_mode.is_some_and(|mode| configured.contains(&mode))
+}
+
+/// Compiles a flat glob where `*` crosses `/` and backslash escapes metacharacters.
+pub(crate) fn compile_flat_glob(pattern: &str) -> Result<GlobMatcher> {
+    let glob = GlobBuilder::new(pattern)
+        .literal_separator(false)
+        .backslash_escape(true)
+        .build()?;
+    Ok(glob.compile_matcher())
+}
 
 /// Failure handling policy for a guard rule.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +201,7 @@ impl FileEditsConfig {
     /// Returns the effective Layer 0 / 1 global `allow_paths` with `allow_paths_append` composed.
     #[must_use]
     pub(crate) fn effective_global_allow_paths(&self) -> Vec<String> {
-        compose_effective_paths(
+        compose_effective_list(
             self.allow_paths.as_deref(),
             builtin_file_edits().allow_paths.as_deref(),
             &self.allow_paths_append,
@@ -147,7 +211,7 @@ impl FileEditsConfig {
     /// Returns the effective `ask_paths` with `ask_paths_append` composed.
     #[must_use]
     pub fn effective_ask_paths(&self) -> Vec<String> {
-        compose_effective_paths(
+        compose_effective_list(
             self.ask_paths.as_deref(),
             builtin_file_edits().ask_paths.as_deref(),
             &self.ask_paths_append,
@@ -157,7 +221,7 @@ impl FileEditsConfig {
     /// Returns the effective `deny_paths` with `deny_paths_append` composed.
     #[must_use]
     pub fn effective_deny_paths(&self) -> Vec<String> {
-        compose_effective_paths(
+        compose_effective_list(
             self.deny_paths.as_deref(),
             builtin_file_edits().deny_paths.as_deref(),
             &self.deny_paths_append,
@@ -193,19 +257,19 @@ impl FileEditsConfig {
         if let Some(modes) = overlay.session_modes {
             self.session_modes = Some(modes);
         }
-        merge_replaceable_paths(
+        merge_replaceable_list(
             &mut self.allow_paths,
             &mut self.allow_paths_append,
             overlay.allow_paths,
             overlay.allow_paths_append,
         );
-        merge_replaceable_paths(
+        merge_replaceable_list(
             &mut self.ask_paths,
             &mut self.ask_paths_append,
             overlay.ask_paths,
             overlay.ask_paths_append,
         );
-        merge_replaceable_paths(
+        merge_replaceable_list(
             &mut self.deny_paths,
             &mut self.deny_paths_append,
             overlay.deny_paths,
@@ -231,20 +295,220 @@ impl FileEditsConfig {
                 .chain(overlay.overlay_allow_paths)
                 .filter(|pattern| is_workspace_scoped_overlay_allow_path(pattern)),
         );
-        merge_non_weakening_paths(
+        merge_non_weakening_list(
             self.effective_ask_paths(),
             &mut self.ask_paths,
             &mut self.ask_paths_append,
             overlay.ask_paths,
             overlay.ask_paths_append,
         );
-        merge_non_weakening_paths(
+        merge_non_weakening_list(
             self.effective_deny_paths(),
             &mut self.deny_paths,
             &mut self.deny_paths_append,
             overlay.deny_paths,
             overlay.deny_paths_append,
         );
+    }
+}
+
+/// Shared deterministic `allow` / `ask` / `deny` pattern policy configuration used by
+/// `[commands]` (`bash`) and `[mcp]` (`<server>__<tool>`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternPolicyConfig {
+    /// Whether this policy is enabled. Defaults to `true` when the section is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Session modes covered by this policy. Defaults to `["manual", "auto"]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_modes: Option<Vec<SessionMode>>,
+    /// Patterns that auto-approve (`allow`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<String>>,
+    /// Patterns that always require explicit confirmation (`ask`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Vec<String>>,
+    /// Patterns that hard-reject (`deny`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deny: Option<Vec<String>>,
+    /// Additional allowed patterns appended to `allow`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_append: Vec<String>,
+    /// Additional ask-protected patterns appended to `ask`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask_append: Vec<String>,
+    /// Additional hard-denied patterns appended to `deny`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_append: Vec<String>,
+}
+
+/// Deterministic shell command (`bash`) permission configuration.
+pub type CommandsConfig = PatternPolicyConfig;
+
+/// Deterministic MCP tool (`<server>__<tool>`) permission configuration.
+pub type McpConfig = PatternPolicyConfig;
+
+impl PatternPolicyConfig {
+    /// Returns `true` when this policy is enabled.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// Returns `true` when this policy has at least one `allow`, `ask`, or `deny` pattern.
+    #[must_use]
+    pub fn has_patterns(&self) -> bool {
+        self.allow.as_deref().is_some_and(|v| !v.is_empty())
+            || !self.allow_append.is_empty()
+            || self.ask.as_deref().is_some_and(|v| !v.is_empty())
+            || !self.ask_append.is_empty()
+            || self.deny.as_deref().is_some_and(|v| !v.is_empty())
+            || !self.deny_append.is_empty()
+    }
+
+    /// Returns `true` when this policy is enabled and has at least one configured pattern.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.is_enabled() && self.has_patterns()
+    }
+
+    /// Returns the effective `session_modes`, defaulting to `["manual", "auto"]`.
+    #[must_use]
+    pub fn effective_session_modes(&self) -> Vec<SessionMode> {
+        self.session_modes
+            .as_deref()
+            .unwrap_or(DEFAULT_POLICY_SESSION_MODES)
+            .to_vec()
+    }
+
+    /// Returns the effective `allow` patterns with `allow_append` composed.
+    #[must_use]
+    pub fn effective_allow(&self) -> Vec<String> {
+        compose_effective_list(self.allow.as_deref(), None, &self.allow_append)
+    }
+
+    /// Returns the effective `ask` patterns with `ask_append` composed.
+    #[must_use]
+    pub fn effective_ask(&self) -> Vec<String> {
+        compose_effective_list(self.ask.as_deref(), None, &self.ask_append)
+    }
+
+    /// Returns the effective `deny` patterns with `deny_append` composed.
+    #[must_use]
+    pub fn effective_deny(&self) -> Vec<String> {
+        compose_effective_list(self.deny.as_deref(), None, &self.deny_append)
+    }
+
+    /// Validates all configured pattern lists using `validate_pattern`.
+    pub fn validate_with(
+        &self,
+        section: &str,
+        validate_pattern: impl Fn(&str, &str, &str) -> Result<()>,
+    ) -> Result<()> {
+        for (field, patterns) in [
+            ("allow", self.allow.as_deref().unwrap_or(&[])),
+            ("ask", self.ask.as_deref().unwrap_or(&[])),
+            ("deny", self.deny.as_deref().unwrap_or(&[])),
+            ("allow_append", self.allow_append.as_slice()),
+            ("ask_append", self.ask_append.as_slice()),
+            ("deny_append", self.deny_append.as_slice()),
+        ] {
+            for pattern in patterns {
+                validate_pattern(section, field, pattern)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Layers a global (Layer 1) override onto this base.
+    pub fn merge_override(&mut self, overlay: Self) {
+        if let Some(enabled) = overlay.enabled {
+            self.enabled = Some(enabled);
+        }
+        if let Some(modes) = overlay.session_modes {
+            self.session_modes = Some(modes);
+        }
+        merge_replaceable_list(
+            &mut self.allow,
+            &mut self.allow_append,
+            overlay.allow,
+            overlay.allow_append,
+        );
+        merge_replaceable_list(
+            &mut self.ask,
+            &mut self.ask_append,
+            overlay.ask,
+            overlay.ask_append,
+        );
+        merge_replaceable_list(
+            &mut self.deny,
+            &mut self.deny_append,
+            overlay.deny,
+            overlay.deny_append,
+        );
+    }
+
+    /// Layers a project (Layer 2) overlay onto this base without altering `enabled`,
+    /// `session_modes`, or `allow`, and without weakening `ask` or `deny`.
+    pub fn merge_overlay(&mut self, overlay: Self) {
+        // Project overlays ignore `enabled`, `session_modes`, `allow`, and `allow_append` so
+        // global allowlists and opt-out remain authoritative.
+        _ = (
+            overlay.enabled,
+            overlay.session_modes,
+            overlay.allow,
+            overlay.allow_append,
+        );
+        merge_non_weakening_list(
+            self.effective_ask(),
+            &mut self.ask,
+            &mut self.ask_append,
+            overlay.ask,
+            overlay.ask_append,
+        );
+        merge_non_weakening_list(
+            self.effective_deny(),
+            &mut self.deny,
+            &mut self.deny_append,
+            overlay.deny,
+            overlay.deny_append,
+        );
+    }
+}
+
+fn push_pattern_overlay_warnings(
+    warnings: &mut Vec<String>,
+    section: &str,
+    policy: &PatternPolicyConfig,
+    display_path: &std::path::Display<'_>,
+) {
+    if policy.allow.is_some() {
+        warnings.push(format!(
+            "ox-plugin-guard: ignoring [{section}].allow in project guard overlay `{display_path}` because global config is authoritative"
+        ));
+    }
+    if !policy.allow_append.is_empty() {
+        warnings.push(format!(
+            "ox-plugin-guard: ignoring [{section}].allow_append in project guard overlay `{display_path}` because global config is authoritative"
+        ));
+    }
+}
+
+fn merge_pattern_policy_overlay(
+    target: &mut Option<PatternPolicyConfig>,
+    overlay: Option<PatternPolicyConfig>,
+) {
+    match (target, overlay) {
+        (Some(base), Some(over)) => base.merge_overlay(over),
+        (slot @ None, Some(over)) => {
+            let mut base = PatternPolicyConfig::default();
+            base.merge_overlay(over);
+            if base.has_patterns() {
+                *slot = Some(base);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -255,43 +519,43 @@ fn builtin_file_edits() -> &'static FileEditsConfig {
         .expect("bundled default.toml must define [file_edits]")
 }
 
-fn compose_effective_paths(
+fn compose_effective_list(
     configured: Option<&[String]>,
     fallback: Option<&[String]>,
     append: &[String],
 ) -> Vec<String> {
-    let mut paths = configured.or(fallback).unwrap_or(&[]).to_vec();
-    extend_unique(&mut paths, append.iter().cloned());
-    paths
+    let mut items = configured.or(fallback).unwrap_or(&[]).to_vec();
+    extend_unique(&mut items, append.iter().cloned());
+    items
 }
 
-fn merge_replaceable_paths(
-    base_paths: &mut Option<Vec<String>>,
+fn merge_replaceable_list(
+    base_items: &mut Option<Vec<String>>,
     base_append: &mut Vec<String>,
-    overlay_paths: Option<Vec<String>>,
+    overlay_items: Option<Vec<String>>,
     overlay_append: Vec<String>,
 ) {
-    if let Some(paths) = overlay_paths {
-        *base_paths = Some(paths);
+    if let Some(items) = overlay_items {
+        *base_items = Some(items);
         *base_append = overlay_append;
     } else {
         extend_unique(base_append, overlay_append);
     }
 }
 
-fn merge_non_weakening_paths(
+fn merge_non_weakening_list(
     base_effective: Vec<String>,
-    base_paths: &mut Option<Vec<String>>,
+    base_items: &mut Option<Vec<String>>,
     base_append: &mut Vec<String>,
-    overlay_paths: Option<Vec<String>>,
+    overlay_items: Option<Vec<String>>,
     overlay_append: Vec<String>,
 ) {
     let mut merged = base_effective;
-    if let Some(paths) = overlay_paths {
-        extend_unique(&mut merged, paths);
+    if let Some(items) = overlay_items {
+        extend_unique(&mut merged, items);
     }
     extend_unique(&mut merged, overlay_append);
-    *base_paths = Some(merged);
+    *base_items = Some(merged);
     base_append.clear();
 }
 
@@ -350,6 +614,30 @@ fn validate_file_edit_patterns(field: &str, patterns: &[String]) -> Result<()> {
                 })?;
         }
     }
+    Ok(())
+}
+
+fn validate_command_pattern(section: &str, field: &str, pattern: &str) -> Result<()> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        bail!("[{section}] `{field}` entries must not be empty");
+    }
+    if is_glob_pattern(trimmed) {
+        compile_flat_glob(trimmed).with_context(|| {
+            format!("[{section}] `{field}` has invalid glob pattern `{pattern}`")
+        })?;
+    }
+    Ok(())
+}
+
+fn validate_mcp_pattern(section: &str, field: &str, pattern: &str) -> Result<()> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        bail!("[{section}] `{field}` entries must not be empty");
+    }
+    let normalized = normalize_mcp_pattern(trimmed);
+    compile_flat_glob(&normalized)
+        .with_context(|| format!("[{section}] `{field}` has invalid glob pattern `{pattern}`"))?;
     Ok(())
 }
 
@@ -736,6 +1024,8 @@ impl CompiledGuardRule {
 pub struct CompiledGuardConfig {
     config: GuardConfig,
     file_edits: Option<CompiledFileEdits>,
+    commands: Option<CompiledCommands>,
+    mcp: Option<CompiledMcp>,
     rules: Vec<CompiledGuardRule>,
 }
 
@@ -750,6 +1040,16 @@ impl CompiledGuardConfig {
         self.file_edits.as_ref()
     }
 
+    /// Returns the compiled deterministic `[commands]` policy when active.
+    pub fn commands(&self) -> Option<&CompiledCommands> {
+        self.commands.as_ref()
+    }
+
+    /// Returns the compiled deterministic `[mcp]` policy when active.
+    pub fn mcp(&self) -> Option<&CompiledMcp> {
+        self.mcp.as_ref()
+    }
+
     /// Returns the precompiled rules in evaluation order (explicit rules followed by the
     /// expanded `[auto_classifier]` rule when enabled).
     pub fn rules(&self) -> &[CompiledGuardRule] {
@@ -759,9 +1059,10 @@ impl CompiledGuardConfig {
     /// Returns `true` when `[auto_classifier]` or any global `PermissionRequest` rule applies to
     /// [`SessionMode::Auto`].
     ///
-    /// Layer 2 project overlay rules and Stage 1 `[file_edits]` are excluded so a repository
-    /// `.ox/guard.toml` cannot advertise `permission_classifier = true`, and disabling
-    /// `[auto_classifier]` degrades to [`SessionMode::Manual`] while keeping `[file_edits]` active.
+    /// Layer 2 project overlay rules and Stage 1 deterministic policies (`[file_edits]`,
+    /// `[commands]`, `[mcp]`) are excluded so a repository `.ox/guard.toml` cannot advertise
+    /// `permission_classifier = true`, and disabling `[auto_classifier]` degrades to
+    /// [`SessionMode::Manual`] while keeping Stage 1 policies active.
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
         self.rules.iter().any(|compiled| {
@@ -785,27 +1086,11 @@ impl CompiledGuardConfig {
         let mut active_count = 0usize;
         let mut disabled_count = 0usize;
 
-        let file_edits = self.config.file_edits.as_ref();
-        let fe_modes = format_session_modes(&file_edits.map_or_else(
-            || builtin_file_edits().effective_session_modes(),
-            FileEditsConfig::effective_session_modes,
-        ));
-        if let Some(cfg) = file_edits
-            && cfg.is_enabled()
-        {
-            let allow = cfg.effective_allow_paths().len();
-            let ask = cfg.effective_ask_paths().len();
-            let deny = cfg.effective_deny_paths().len();
-            details.push(format!(
-                "[active] file-edits (PermissionRequest [edit, write], modes: {fe_modes}): allow {allow}, ask {ask}, deny {deny}"
-            ));
-            active_count += 1;
-        } else {
-            details.push(format!(
-                "[disabled] file-edits (PermissionRequest [edit, write], modes: {fe_modes}): disabled"
-            ));
-            disabled_count += 1;
-        }
+        self.push_deterministic_policy_details(
+            &mut details,
+            &mut active_count,
+            &mut disabled_count,
+        );
 
         for (idx, rule) in self.config.rules.iter().enumerate() {
             let label = rule.label(idx);
@@ -864,6 +1149,80 @@ impl CompiledGuardConfig {
             details,
         }
     }
+
+    fn push_deterministic_policy_details(
+        &self,
+        details: &mut Vec<String>,
+        active_count: &mut usize,
+        disabled_count: &mut usize,
+    ) {
+        let file_edits = self.config.file_edits.as_ref();
+        let fe_modes = format_session_modes(&file_edits.map_or_else(
+            || builtin_file_edits().effective_session_modes(),
+            FileEditsConfig::effective_session_modes,
+        ));
+        push_policy_diagnostic_detail(
+            details,
+            active_count,
+            disabled_count,
+            "file-edits",
+            "edit, write",
+            &fe_modes,
+            file_edits.filter(|cfg| cfg.is_enabled()).map(|cfg| {
+                (
+                    cfg.effective_allow_paths().len(),
+                    cfg.effective_ask_paths().len(),
+                    cfg.effective_deny_paths().len(),
+                )
+            }),
+        );
+
+        for (name, matchers, cfg) in [
+            ("commands", "bash", self.config.commands.as_ref()),
+            ("mcp", "*__*", self.config.mcp.as_ref()),
+        ] {
+            if let Some(cfg) = cfg {
+                let modes = format_session_modes(&cfg.effective_session_modes());
+                push_policy_diagnostic_detail(
+                    details,
+                    active_count,
+                    disabled_count,
+                    name,
+                    matchers,
+                    &modes,
+                    cfg.is_active().then(|| {
+                        (
+                            cfg.effective_allow().len(),
+                            cfg.effective_ask().len(),
+                            cfg.effective_deny().len(),
+                        )
+                    }),
+                );
+            }
+        }
+    }
+}
+
+fn push_policy_diagnostic_detail(
+    details: &mut Vec<String>,
+    active_count: &mut usize,
+    disabled_count: &mut usize,
+    name: &str,
+    matchers: &str,
+    modes: &str,
+    counts: Option<(usize, usize, usize)>,
+) {
+    if let Some((allow, ask, deny)) = counts {
+        details.push(format!(
+            "[active] {name} (PermissionRequest [{matchers}], modes: {modes}): allow {allow}, ask {ask}, deny {deny}"
+        ));
+        *active_count += 1;
+    } else {
+        details.push(format!(
+            "[disabled] {name} (PermissionRequest [{matchers}], modes: {modes}): disabled"
+        ));
+        *disabled_count += 1;
+    }
 }
 
 fn format_session_modes(raw: &[SessionMode]) -> String {
@@ -899,6 +1258,12 @@ pub struct GuardConfig {
     /// Optional deterministic workspace file-edit (`edit` / `write`) permission policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_edits: Option<FileEditsConfig>,
+    /// Optional deterministic shell command (`bash`) permission policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<CommandsConfig>,
+    /// Optional deterministic MCP tool (`<server>__<tool>`) permission policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpConfig>,
     /// Optional Auto-mode permission classifier preset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_classifier: Option<AutoClassifierConfig>,
@@ -939,6 +1304,16 @@ impl GuardConfig {
             (None, Some(over)) => self.file_edits = Some(over),
             _ => {}
         }
+        match (&mut self.commands, overlay.commands) {
+            (Some(base), Some(over)) => base.merge_override(over),
+            (None, Some(over)) => self.commands = Some(over),
+            _ => {}
+        }
+        match (&mut self.mcp, overlay.mcp) {
+            (Some(base), Some(over)) => base.merge_override(over),
+            (None, Some(over)) => self.mcp = Some(over),
+            _ => {}
+        }
         match (&mut self.auto_classifier, overlay.auto_classifier) {
             (Some(base), Some(over)) => base.merge_override(over),
             (None, Some(over)) => self.auto_classifier = Some(over),
@@ -971,13 +1346,20 @@ impl GuardConfig {
                 }
             }
         }
+        if let Some(commands) = &self.commands {
+            push_pattern_overlay_warnings(&mut warnings, "commands", commands, &display_path);
+        }
+        if let Some(mcp) = &self.mcp {
+            push_pattern_overlay_warnings(&mut warnings, "mcp", mcp, &display_path);
+        }
         warnings
     }
 
     /// Layers a project (Layer 2) overlay onto this base configuration without weakening
-    /// `enabled`, `session_modes`, `ask_paths`, or `deny_paths`, stamping every overlay rule with
-    /// [`RuleOrigin::ProjectOverlay`], and ignoring project `allow_paths` and `[auto_classifier]`
-    /// definitions so global config remains authoritative.
+    /// `enabled`, `session_modes`, `ask_paths`, `deny_paths`, `[commands]`, or `[mcp]`, stamping
+    /// every overlay rule with [`RuleOrigin::ProjectOverlay`], and ignoring project `allow_paths`,
+    /// `[commands].allow*`, `[mcp].allow*`, and `[auto_classifier]` definitions so global config
+    /// remains authoritative.
     pub fn merge_overlay(&mut self, overlay: Self) {
         self.rules.extend(overlay.rules.into_iter().map(|mut rule| {
             rule.origin = RuleOrigin::ProjectOverlay;
@@ -992,6 +1374,8 @@ impl GuardConfig {
             }
             _ => {}
         }
+        merge_pattern_policy_overlay(&mut self.commands, overlay.commands);
+        merge_pattern_policy_overlay(&mut self.mcp, overlay.mcp);
         // Project overlays ignore `[auto_classifier]` so global config remains authoritative.
         _ = overlay.auto_classifier;
     }
@@ -1003,7 +1387,8 @@ impl GuardConfig {
         Ok(config)
     }
 
-    /// Validates all configured guard rules, `[file_edits]`, and `[auto_classifier]`.
+    /// Validates all configured guard rules, `[file_edits]`, `[commands]`, `[mcp]`, and
+    /// `[auto_classifier]`.
     pub fn validate(&self) -> Result<()> {
         for (idx, rule) in self.rules.iter().enumerate() {
             let label = rule.label(idx);
@@ -1049,6 +1434,12 @@ impl GuardConfig {
         if let Some(file_edits) = &self.file_edits {
             file_edits.validate()?;
         }
+        if let Some(commands) = &self.commands {
+            commands.validate_with("commands", validate_command_pattern)?;
+        }
+        if let Some(mcp) = &self.mcp {
+            mcp.validate_with("mcp", validate_mcp_pattern)?;
+        }
         if let Some(auto_classifier) = &self.auto_classifier {
             auto_classifier.validate()?;
         }
@@ -1077,6 +1468,11 @@ impl GuardConfig {
             .file_edits
             .as_ref()
             .and_then(CompiledFileEdits::from_config);
+        let commands = self
+            .commands
+            .as_ref()
+            .and_then(CompiledCommands::from_config);
+        let mcp = self.mcp.as_ref().and_then(CompiledMcp::from_config);
         let rules = self
             .effective_rules()
             .into_iter()
@@ -1086,15 +1482,19 @@ impl GuardConfig {
         Ok(CompiledGuardConfig {
             config: self,
             file_edits,
+            commands,
+            mcp,
             rules,
         })
     }
 
-    /// Aggregates `[file_edits]` and rule declarations into [`PluginHookSubscription`] entries.
+    /// Aggregates `[file_edits]`, `[commands]`, `[mcp]`, and rule declarations into
+    /// [`PluginHookSubscription`] entries.
     ///
-    /// - Emits a [`PermissionHookStage::Policy`] subscription (`["edit", "write"]`) when
-    ///   `[file_edits]` is enabled, and a separate [`PermissionHookStage::Classifier`]
-    ///   subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`.
+    /// - Emits a single [`PermissionHookStage::Policy`] subscription covering active deterministic
+    ///   policies (`edit`, `write`, `bash`, `*__*`), and a separate
+    ///   [`PermissionHookStage::Classifier`] subscription for `PermissionRequest` `[[rules]]` and
+    ///   `[auto_classifier]`.
     /// - Preserves first-seen `(event, stage)` order with at most one subscription per pair.
     /// - Emits empty `matchers` when any rule in a group has empty matchers or `"*"`.
     /// - Otherwise emits the deduplicated union of matchers in declaration order.
@@ -1109,16 +1509,31 @@ impl GuardConfig {
         }
 
         let mut groups: Vec<EventAggregate> = Vec::new();
+        let mut policy_matchers: Vec<String> = Vec::new();
         if self
             .file_edits
             .as_ref()
             .is_some_and(FileEditsConfig::is_enabled)
         {
+            policy_matchers.push("edit".to_owned());
+            policy_matchers.push("write".to_owned());
+        }
+        if self
+            .commands
+            .as_ref()
+            .is_some_and(CommandsConfig::is_active)
+        {
+            policy_matchers.push("bash".to_owned());
+        }
+        if self.mcp.as_ref().is_some_and(McpConfig::is_active) {
+            policy_matchers.push("*__*".to_owned());
+        }
+        if !policy_matchers.is_empty() {
             groups.push(EventAggregate {
                 event: HookEvent::PermissionRequest,
                 stage: Some(PermissionHookStage::Policy),
                 match_all: false,
-                matchers: vec!["edit".to_owned(), "write".to_owned()],
+                matchers: policy_matchers,
                 on_error: HookErrorPolicy::Allow,
             });
         }
