@@ -17,8 +17,8 @@ use tokio::io::{
 #[cfg(feature = "tokio")]
 pub use server::{
     ConcurrentAction, DispatchAction, InFlightGuard, InFlightRequests, IncomingRequest,
-    NotificationSender, PeerHandle, SHUTDOWN_OVER_SOCKET_MESSAGE, reject_socket_shutdown,
-    serve_ndjson, serve_ndjson_bidirectional, serve_ndjson_concurrent,
+    NotificationSender, PeerHandle, serve_ndjson, serve_ndjson_bidirectional,
+    serve_ndjson_concurrent,
 };
 
 /// JSON-RPC protocol version string (`"2.0"`).
@@ -279,6 +279,15 @@ pub enum ParsedFrame {
     Response(Response),
 }
 
+/// Parses a single NDJSON line as either a JSON-RPC 2.0 [`Request`] or [`Response`] in one JSON
+/// parse pass.
+pub fn parse_frame(line: &str) -> Result<ParsedFrame, Box<Response>> {
+    match parse_frame_detailed(line) {
+        FrameParseResult::Frame(frame) => Ok(frame),
+        FrameParseResult::InvalidResponse(err) | FrameParseResult::InvalidFrame(err) => Err(err),
+    }
+}
+
 pub(crate) enum FrameParseResult {
     Frame(ParsedFrame),
     InvalidResponse(Box<Response>),
@@ -304,15 +313,6 @@ pub(crate) fn parse_frame_detailed(line: &str) -> FrameParseResult {
             Ok(request) => FrameParseResult::Frame(ParsedFrame::Request(request)),
             Err(err) => FrameParseResult::InvalidFrame(err),
         }
-    }
-}
-
-/// Parses a single NDJSON line as either a JSON-RPC 2.0 [`Request`] or [`Response`] in one JSON
-/// parse pass.
-pub fn parse_frame(line: &str) -> Result<ParsedFrame, Box<Response>> {
-    match parse_frame_detailed(line) {
-        FrameParseResult::Frame(frame) => Ok(frame),
-        FrameParseResult::InvalidResponse(err) | FrameParseResult::InvalidFrame(err) => Err(err),
     }
 }
 
@@ -408,7 +408,7 @@ where
 /// inside `tokio::select!`). Partial bytes already consumed from `reader` remain in `buf` and are
 /// completed on the next call, and `buf` is only drained once a full line (or EOF) has been read.
 #[cfg(feature = "tokio")]
-pub async fn read_line_into<R>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<Option<String>>
+async fn read_line_into<R>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<Option<String>>
 where
     R: AsyncBufRead + Unpin,
 {

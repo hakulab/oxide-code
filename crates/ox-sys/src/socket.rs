@@ -20,6 +20,8 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::fs::lock_path_for;
+
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
@@ -73,13 +75,6 @@ impl Drop for SocketGuard {
     fn drop(&mut self) {
         self.unlink_socket();
     }
-}
-
-/// Returns the companion lock file path (`<socket_path>.lock`) for a Unix domain socket.
-pub fn lock_path_for(socket_path: &Path) -> PathBuf {
-    let mut os = socket_path.as_os_str().to_os_string();
-    os.push(".lock");
-    PathBuf::from(os)
 }
 
 /// Binds a private (`0o600`) Unix domain socket listener at `path`, creating missing parent
@@ -232,7 +227,7 @@ fn lock_path_matches_fd(lock_path: &Path, file: &File) -> io::Result<bool> {
 }
 
 /// Connects to the Unix domain socket at `path` and verifies that the peer belongs to the current
-/// effective user ID via [`verify_peer_uid`].
+/// effective user ID.
 ///
 /// Returns `io::ErrorKind::PermissionDenied` when the peer's UID does not match.
 pub async fn connect_verified(path: &Path) -> io::Result<UnixStream> {
@@ -244,7 +239,7 @@ pub async fn connect_verified(path: &Path) -> io::Result<UnixStream> {
 /// Verifies that the peer connected to `stream` belongs to the current effective user ID.
 ///
 /// Returns `io::ErrorKind::PermissionDenied` when the peer's UID does not match.
-pub fn verify_peer_uid(stream: &UnixStream) -> io::Result<()> {
+fn verify_peer_uid(stream: &UnixStream) -> io::Result<()> {
     verify_peer_uid_expected(stream, rustix::process::geteuid().as_raw())
 }
 
@@ -267,11 +262,11 @@ fn verify_peer_uid_expected(stream: &UnixStream, expected_uid: u32) -> io::Resul
 /// `idle_timeout` elapses with zero active connections. Shutdown takes priority over a ready
 /// connection, which in turn takes priority over an expired idle timeout.
 ///
-/// Verifies every accepted peer with [`verify_peer_uid`] before spawning `on_connection` onto an
-/// internal [`JoinSet`]. Transient accept errors are retried after a brief backoff instead of
-/// terminating the loop. When the accept loop exits (on `shutdown`, `idle_timeout`, or a
-/// non-transient accept error), [`JoinSet::shutdown`] aborts all active connection tasks and awaits
-/// their termination before returning.
+/// Verifies every accepted peer's UID before spawning `on_connection` onto an internal
+/// [`JoinSet`]. Transient accept errors are retried after a brief backoff instead of terminating
+/// the loop. When the accept loop exits (on `shutdown`, `idle_timeout`, or a non-transient accept
+/// error), [`JoinSet::shutdown`] aborts all active connection tasks and awaits their termination
+/// before returning.
 pub async fn serve_unix_socket<F, Fut>(
     listener: UnixListener,
     idle_timeout: Option<Duration>,
@@ -357,10 +352,9 @@ where
 /// Accepts the next Unix domain socket connection from `listener` whose peer UID matches the
 /// current effective user ID.
 ///
-/// Connections failing [`verify_peer_uid`] are dropped without returning. Transient accept errors
-/// (see [`is_transient_accept_error`]) are retried after a short backoff clamped to `deadline`
-/// when provided, keeping retries inside the future so callers using `tokio::select!` do not
-/// reset an idle timer.
+/// Connections whose peer UID does not match are dropped without returning. Transient accept
+/// errors are retried after a short backoff clamped to `deadline` when provided, keeping retries
+/// inside the future so callers using `tokio::select!` do not reset an idle timer.
 pub async fn accept_verified(
     listener: &UnixListener,
     deadline: Option<Instant>,
@@ -405,7 +399,7 @@ where
 /// Returns `true` when `err` is a transient `accept` error that should be retried after a short
 /// backoff rather than terminating the accept loop.
 #[must_use]
-pub fn is_transient_accept_error(err: &io::Error) -> bool {
+fn is_transient_accept_error(err: &io::Error) -> bool {
     matches!(
         Errno::from_io_error(err),
         Some(
@@ -439,7 +433,7 @@ mod tests {
     use std::fs::{OpenOptions, Permissions};
     use std::io::{self, ErrorKind};
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
@@ -451,21 +445,10 @@ mod tests {
 
     use super::{
         accept_verified, accept_verified_with, bind_private_unix_listener, connect_verified,
-        is_transient_accept_error, lock_path_for, serve_connections, serve_unix_socket,
-        socket_parent_dir, verify_peer_uid, verify_peer_uid_expected,
+        is_transient_accept_error, serve_connections, serve_unix_socket, socket_parent_dir,
+        verify_peer_uid, verify_peer_uid_expected,
     };
-
-    #[test]
-    fn lock_path_for_appends_lock_suffix_without_replacing_extension() {
-        assert_eq!(
-            lock_path_for(Path::new("/tmp/daemon.sock")),
-            PathBuf::from("/tmp/daemon.sock.lock")
-        );
-        assert_eq!(
-            lock_path_for(Path::new("/tmp/daemon")),
-            PathBuf::from("/tmp/daemon.lock")
-        );
-    }
+    use crate::fs::lock_path_for;
 
     #[tokio::test]
     async fn bind_private_unix_listener_sets_permissions_and_guard_cleans_up() {

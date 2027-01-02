@@ -5,10 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_jsonrpc::{
-    DispatchAction, IncomingRequest, Response, RpcError, parse_params, reject_socket_shutdown,
-    serve_ndjson,
-};
+use ox_jsonrpc::{DispatchAction, IncomingRequest, Response, RpcError, parse_params, serve_ndjson};
 use ox_sys::socket::{bind_private_unix_listener, serve_unix_socket};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -115,7 +112,10 @@ async fn dispatch_request(
             if allow_shutdown {
                 DispatchAction::Shutdown(Response::ok(id, json!({})))
             } else {
-                DispatchAction::Reply(reject_socket_shutdown(id))
+                DispatchAction::Reply(Response::err(
+                    id,
+                    RpcError::invalid_request("shutdown is not permitted over Unix socket"),
+                ))
             }
         }
 

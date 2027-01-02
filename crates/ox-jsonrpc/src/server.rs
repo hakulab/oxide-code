@@ -21,14 +21,6 @@ use crate::{
     Notification, ParsedFrame, Request, Response, RpcError, parse_frame_detailed, write_message,
 };
 
-/// Standard error message returned when a Unix-socket client attempts `shutdown`.
-pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over Unix socket";
-
-/// Builds a JSON-RPC `-32600` error response rejecting `shutdown` over a shared Unix socket.
-pub fn reject_socket_shutdown(id: Value) -> Response {
-    Response::err(id, RpcError::invalid_request(SHUTDOWN_OVER_SOCKET_MESSAGE))
-}
-
 /// JSON-RPC 2.0 request dispatched to a `serve_ndjson*` handler (notifications already filtered).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncomingRequest {
@@ -761,6 +753,7 @@ mod tests {
         let mut output = Vec::new();
 
         serve_ndjson(input.as_bytes(), &mut output, async |req| {
+            assert_eq!(req.params, Value::Null);
             DispatchAction::Reply(Response::ok(req.id, json!({ "pong": true })))
         })
         .await
@@ -778,6 +771,7 @@ mod tests {
             not valid json
             {"jsonrpc":"2.0","id":"late-cb","result":{"ignored":true}}
             {"jsonrpc":"2.0","id":"late-err","error":{"code":-32603,"message":"late"}}
+            {"jsonrpc":"2.0","result":{"missing_id":true}}
             {"jsonrpc":"2.0","method":"notify","params":{}}
             {"jsonrpc":"2.0","id":1,"method":"ignore","params":{}}
             {"jsonrpc":"2.0","id":2,"method":"echo","params":{"x":42}}
@@ -834,7 +828,10 @@ mod tests {
                     cancel.cancelled().await;
                     Response::err(req.id, RpcError::request_cancelled("cancelled"))
                 })),
-                "fast" => ConcurrentAction::Reply(Response::ok(req.id, json!({ "fast": true }))),
+                "fast" => {
+                    assert_eq!(req.params, Value::Null);
+                    ConcurrentAction::Reply(Response::ok(req.id, json!({ "fast": true })))
+                }
                 "ignore" => ConcurrentAction::Ignore,
                 "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
                 other => ConcurrentAction::Reply(Response::err(
@@ -857,6 +854,10 @@ mod tests {
         )
         .await
         .expect("write stray response");
+        client_write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"result\":{\"missing_id\":true}}\n")
+            .await
+            .expect("write malformed response");
 
         write_message(
             &mut client_write,
@@ -864,9 +865,10 @@ mod tests {
         )
         .await
         .expect("write slow");
-        write_message(&mut client_write, &Request::new(2, "fast", json!({})))
+        client_write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"fast\"}\n")
             .await
-            .expect("write fast");
+            .expect("write fast without params");
 
         let fast_resp = read_response(&mut client_lines).await;
         assert_eq!(fast_resp.id, json!(2));

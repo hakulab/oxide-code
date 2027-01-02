@@ -11,12 +11,12 @@ use std::time::Duration;
 use ox_jsonrpc::{read_line_capped, write_message};
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_dir, list_files_with_extension,
+    atomic_write_private, ensure_private_dir, list_files_with_extension, lock_path_for,
     open_existing_private_lock_file, read_optional,
 };
 use ox_sys::process::is_pid_alive;
 use ox_sys::socket::{
-    SocketGuard, bind_private_unix_listener, connect_verified, lock_path_for, serve_unix_socket,
+    SocketGuard, bind_private_unix_listener, connect_verified, serve_unix_socket,
 };
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
