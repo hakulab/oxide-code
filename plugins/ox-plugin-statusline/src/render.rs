@@ -75,6 +75,16 @@ impl StatuslineEngine {
         }
     }
 
+    /// Creates a new engine backed by `git_cache` with a custom cold-wait budget.
+    #[cfg(test)]
+    pub(crate) fn with_git_cache(git_cache: GitCache, git_cold_wait: Duration) -> Self {
+        Self {
+            cache: CommandCache::new(),
+            git_cache,
+            git_cold_wait,
+        }
+    }
+
     /// Renders `input` into ANSI SGR lines and clickable regions, resolving any configured command
     /// and Git segments via the shared caches.
     pub async fn render(&self, input: &StatusLineInput) -> Result<StatusLineOutput, String> {

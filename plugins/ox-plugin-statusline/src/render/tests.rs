@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use insta::assert_snapshot;
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use crate::config::{
     CostConfig, CostDisplayMode, DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow,
     StatusLineStyle, StatusSegment,
 };
-use crate::git::GitInfo;
+use crate::git::{GitCache, GitInfo};
 use crate::protocol::{
     ContextInput, GlyphsInput, HitRegionAction, ModelInput, ResolvedTheme, SessionMode,
     StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewHintsInput,
@@ -1140,7 +1141,14 @@ async fn statusline_engine_renders_single_row_for_git_repo_subdirectory() {
     crate::test_support::run_git(&repo, &["add", "README.md"]);
     crate::test_support::run_git(&repo, &["commit", "-m", "initial"]);
 
-    let engine = StatuslineEngine::for_once();
+    let engine = StatuslineEngine::with_git_cache(
+        GitCache::with_durations(
+            Duration::from_secs(2),
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+        ),
+        Duration::from_secs(5),
+    );
     let mut input = sample_input();
     input.cwd = subdir.to_string_lossy().into_owned();
     input.width = 90;
@@ -1176,7 +1184,14 @@ async fn statusline_engine_displays_main_repo_name_and_worktree_branch_in_linked
     let wt_str = wt_dir.to_string_lossy().into_owned();
     crate::test_support::run_git(&repo, &["worktree", "add", "-b", "feat/work", &wt_str]);
 
-    let engine = StatuslineEngine::for_once();
+    let engine = StatuslineEngine::with_git_cache(
+        GitCache::with_durations(
+            Duration::from_secs(2),
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+        ),
+        Duration::from_secs(5),
+    );
     let mut input = sample_input();
     input.cwd = wt_str;
     input.width = 90;
