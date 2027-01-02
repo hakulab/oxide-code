@@ -62,15 +62,17 @@ pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result
         .iter()
         .map(|path| load_attachment_from_path(path, ws.runtime.extensions.attachments.max_bytes))
         .collect::<Result<Vec<_>, _>>()?;
+    let explicit_system = args.workspace.provider.system.clone();
     let agent_cfg = ws
         .runtime
-        .agent_config(args.workspace.provider.system, args.workspace.max_turns);
+        .agent_config(explicit_system.clone(), args.workspace.max_turns);
     let session = store.as_ref().zip(session_mode.as_ref());
     run_agent_with_io(
         &ws,
         agent_cfg,
         HeadlessRunInput {
             prompt: args.prompt,
+            explicit_system,
             attachments,
             session,
             requested_mode: args.workspace.mode,
@@ -106,6 +108,7 @@ type SessionArg<'a> = Option<(&'a Arc<Mutex<SessionStore>>, &'a SessionMode)>;
 
 struct HeadlessRunInput<'a> {
     prompt: String,
+    explicit_system: Option<String>,
     attachments: Vec<ContentBlock>,
     session: SessionArg<'a>,
     requested_mode: Option<ox_core::permissions::SessionMode>,
@@ -121,6 +124,7 @@ async fn run_agent_with_io(
 ) -> Result<()> {
     let HeadlessRunInput {
         prompt,
+        explicit_system,
         attachments,
         session,
         requested_mode,
@@ -152,6 +156,7 @@ async fn run_agent_with_io(
         .assemble_agent(
             AssembleAgentInputs {
                 agent_cfg,
+                explicit_system,
                 channels: PluginChannels::default(),
                 model_resolver: None,
                 permission_handler: None,
@@ -722,6 +727,7 @@ mod tests {
             AgentConfig::new(TEST_MODEL),
             HeadlessRunInput {
                 prompt: "initial prompt".into(),
+                explicit_system: None,
                 attachments: Vec::new(),
                 session: Some((&store, &SessionMode::New)),
                 requested_mode: None,
@@ -777,6 +783,7 @@ mod tests {
             AgentConfig::new(TEST_MODEL),
             HeadlessRunInput {
                 prompt: "follow up".into(),
+                explicit_system: None,
                 attachments: Vec::new(),
                 session: Some((&store, &resume_mode)),
                 requested_mode: None,
@@ -846,6 +853,7 @@ mod tests {
                 AgentConfig::new(TEST_MODEL),
                 HeadlessRunInput {
                     prompt: "branch prompt".into(),
+                    explicit_system: None,
                     attachments: Vec::new(),
                     session: Some((&store, &mode)),
                     requested_mode: None,
@@ -1498,6 +1506,7 @@ mod tests {
             AgentConfig::new(TEST_MODEL),
             HeadlessRunInput {
                 prompt: prompt.into(),
+                explicit_system: None,
                 attachments,
                 session,
                 requested_mode: None,
@@ -1527,6 +1536,7 @@ mod tests {
             AgentConfig::new(TEST_MODEL),
             HeadlessRunInput {
                 prompt: "hello".into(),
+                explicit_system: None,
                 attachments: Vec::new(),
                 session: None,
                 requested_mode: Some(ox_core::permissions::SessionMode::Auto),

@@ -238,6 +238,9 @@ fn build_system_prompt_gates_workspace_plugin_section_overrides_on_trust() {
         model: None,
         instruction_files: Vec::new(),
         explicit_system: None,
+        profile_system: None,
+        allowed_sections: None,
+        excluded_sections: Vec::new(),
         plugin_sections: sections.clone(),
         prompt_dirs: Vec::new(),
     });
@@ -252,6 +255,9 @@ fn build_system_prompt_gates_workspace_plugin_section_overrides_on_trust() {
         model: None,
         instruction_files: Vec::new(),
         explicit_system: None,
+        profile_system: None,
+        allowed_sections: None,
+        excluded_sections: Vec::new(),
         plugin_sections: sections,
         prompt_dirs: Vec::new(),
     });

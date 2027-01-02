@@ -23,6 +23,8 @@ pub struct Frontmatter<'a> {
     pub fields: BTreeMap<String, String>,
     /// Sequence (list) fields parsed from the frontmatter block.
     pub lists: BTreeMap<String, Vec<String>>,
+    /// Flat string-to-string mapping fields parsed for explicitly allowed map keys.
+    pub maps: BTreeMap<String, BTreeMap<String, String>>,
     /// Markdown body following the closing `---` or `...` delimiter.
     pub body: &'a str,
 }
@@ -39,6 +41,11 @@ impl Frontmatter<'_> {
     /// Returns the sequence values for `key`, if present.
     pub fn get_list(&self, key: &str) -> Option<&[String]> {
         self.lists.get(key).map(Vec::as_slice)
+    }
+
+    /// Returns the flat string-to-string mapping for `key`, if present.
+    pub fn get_map(&self, key: &str) -> Option<&BTreeMap<String, String>> {
+        self.maps.get(key)
     }
 
     /// Returns trimmed non-empty string items for `key` from either a YAML sequence or a
@@ -78,7 +85,7 @@ impl Frontmatter<'_> {
 /// then parses it with YAML 1.2 (`saphyr`). Top-level mapping entries must have string keys
 /// and scalar or scalar-sequence values.
 pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
-    let (frontmatter, _) = parse_inner(content, None)?;
+    let (frontmatter, _) = parse_inner(content, None, &[])?;
     Ok(frontmatter)
 }
 
@@ -92,12 +99,23 @@ pub fn parse_for_keys<'a>(
     content: &'a str,
     known_keys: &[&str],
 ) -> Result<(Frontmatter<'a>, Vec<String>), FrontmatterError> {
-    parse_inner(content, Some(known_keys))
+    parse_inner(content, Some(known_keys), &[])
+}
+
+/// Parses a leading `---` YAML frontmatter block like [`parse_for_keys`], while also permitting
+/// flat string-to-string YAML mappings for keys listed in `map_keys`.
+pub fn parse_for_keys_with_maps<'a>(
+    content: &'a str,
+    known_keys: &[&str],
+    map_keys: &[&str],
+) -> Result<(Frontmatter<'a>, Vec<String>), FrontmatterError> {
+    parse_inner(content, Some(known_keys), map_keys)
 }
 
 fn parse_inner<'a>(
     content: &'a str,
     known_keys: Option<&[&str]>,
+    map_keys: &[&str],
 ) -> Result<(Frontmatter<'a>, Vec<String>), FrontmatterError> {
     let Some(rest) = content
         .strip_prefix("---\r\n")
@@ -113,6 +131,7 @@ fn parse_inner<'a>(
 
     let mut fields = BTreeMap::new();
     let mut lists = BTreeMap::new();
+    let mut maps = BTreeMap::new();
     let mut unknown_keys = Vec::new();
 
     match docs.next() {
@@ -144,6 +163,24 @@ fn parse_inner<'a>(
                             .collect::<Result<Vec<_>, _>>()?;
                         lists.insert(key, values);
                     }
+                    Yaml::Mapping(nested) if map_keys.contains(&key.as_str()) => {
+                        let mut entries = BTreeMap::new();
+                        for (nested_key, nested_value) in nested {
+                            let entry_key = match nested_key {
+                                Yaml::Value(Scalar::String(k)) if !k.trim().is_empty() => {
+                                    k.trim().to_owned()
+                                }
+                                _ => {
+                                    return Err(FrontmatterError::Malformed(format!(
+                                        "frontmatter map `{key}` keys must be non-empty strings"
+                                    )));
+                                }
+                            };
+                            let entry_value = yaml_scalar_to_string(nested_value)?;
+                            entries.insert(entry_key, entry_value);
+                        }
+                        maps.insert(key, entries);
+                    }
                     other => {
                         let value = yaml_scalar_to_string(other)?;
                         fields.insert(key, value);
@@ -163,6 +200,7 @@ fn parse_inner<'a>(
         Frontmatter {
             fields,
             lists,
+            maps,
             body,
         },
         unknown_keys,
@@ -482,6 +520,96 @@ mod tests {
             assert!(
                 matches!(
                     parse_for_keys(doc, &["model", "tools"]),
+                    Err(FrontmatterError::Malformed(_))
+                ),
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_for_keys_with_maps_extracts_flat_maps_and_rejects_invalid_entries() {
+        let doc = indoc! {"
+            ---
+            name: writing
+            model_roles:
+              mini: fast-model
+              flagship: smart-model
+            ignored_map:
+              nested:
+                deep: value
+            ---
+            Body text.
+        "};
+        let (parsed, unknown) =
+            parse_for_keys_with_maps(doc, &["name", "model_roles"], &["model_roles"])
+                .expect("parse flat map");
+
+        assert_eq!(parsed.get("name"), Some("writing"));
+        assert_eq!(
+            parsed.get_map("model_roles"),
+            Some(&BTreeMap::from([
+                ("flagship".to_owned(), "smart-model".to_owned()),
+                ("mini".to_owned(), "fast-model".to_owned()),
+            ]))
+        );
+        assert_eq!(parsed.get_map("missing"), None);
+        assert_eq!(unknown, vec!["ignored_map".to_owned()]);
+        assert_eq!(parsed.body, "Body text.\n");
+
+        let invalid_cases = [
+            (
+                "map on non-map known key",
+                indoc! {"
+                    ---
+                    name:
+                      a: b
+                    ---
+                "},
+            ),
+            (
+                "empty nested map key",
+                indoc! {r#"
+                    ---
+                    model_roles:
+                      "   ": fast
+                    ---
+                "#},
+            ),
+            (
+                "non-string nested map key",
+                indoc! {"
+                    ---
+                    model_roles:
+                      123: fast
+                    ---
+                "},
+            ),
+            (
+                "nested mapping inside map value",
+                indoc! {"
+                    ---
+                    model_roles:
+                      mini:
+                        inner: fast
+                    ---
+                "},
+            ),
+            (
+                "sequence inside map value",
+                indoc! {"
+                    ---
+                    model_roles:
+                      mini: [a, b]
+                    ---
+                "},
+            ),
+        ];
+
+        for (label, bad_doc) in invalid_cases {
+            assert!(
+                matches!(
+                    parse_for_keys_with_maps(bad_doc, &["name", "model_roles"], &["model_roles"]),
                     Err(FrontmatterError::Malformed(_))
                 ),
                 "case `{label}`"

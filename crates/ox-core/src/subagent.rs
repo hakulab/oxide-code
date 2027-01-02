@@ -31,6 +31,7 @@ use crate::message::ToolSpec;
 use crate::message::{ContentBlock, Message, Role};
 use crate::permissions::SessionMode;
 use crate::plugin::{PluginManager, PromptSectionsParams};
+use crate::prompt::{SystemPromptBuilder, render_template};
 use crate::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, SessionError, SessionStore, generate_session_id,
     with_session_store,
@@ -478,7 +479,17 @@ impl AgentSpawner {
                 pinned_context: spec.pinned_context.clone(),
             };
             let (sections, context_tags) = plugins.collect_prompt_sections(&params).await;
-            for section in sections {
+            let profile = spec
+                .profile
+                .as_deref()
+                .and_then(|name| self.profiles.get(name));
+            let mut section_builder = SystemPromptBuilder::new();
+            section_builder.extend_sections(sections);
+            if let Some(profile) = profile {
+                section_builder
+                    .filter_sections(profile.sections.as_deref(), &profile.exclude_sections);
+            }
+            for section in section_builder.sections() {
                 let body = section.content.trim();
                 let already_present = is_fork
                     && config
@@ -924,9 +935,12 @@ impl AgentSpawner {
         config.context_window = target.context_window;
         config.max_output_tokens = target.max_output_tokens;
         config.reasoning_effort = target.reasoning_effort;
+        let cwd = spec.cwd.to_string_lossy();
+        let vars = [("cwd", cwd.as_ref()), ("model", target.model.as_str())];
         config.system = spec
             .system_prompt
-            .clone()
+            .as_deref()
+            .map(|prompt| render_template(prompt, &vars))
             .or_else(|| is_fork.then(|| self.default_system.clone()).flatten());
         config.pinned_context.clone_from(&spec.pinned_context);
         config.max_turns = spec.max_turns.or(self.default_max_turns);

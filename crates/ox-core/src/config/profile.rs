@@ -1,6 +1,6 @@
 //! Unified named agent profile schema, Markdown / TOML parsing, and directory discovery.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
@@ -18,29 +18,36 @@ const KNOWN_FRONTMATTER_KEYS: &[&str] = &[
     "name",
     "description",
     "model",
+    "model_roles",
     "reasoning_effort",
     "skills",
     "tools",
+    "sections",
+    "exclude_sections",
     "read_only",
     "max_turns",
 ];
 
-const LIST_FRONTMATTER_KEYS: &[&str] = &["skills", "tools"];
+const LIST_FRONTMATTER_KEYS: &[&str] = &["skills", "tools", "sections", "exclude_sections"];
+const MAP_FRONTMATTER_KEYS: &[&str] = &["model_roles"];
 
 /// Unified named agent profile usable from CLI (`--profile`), subagents (`invoke_subagent`),
-/// and `host/complete`.
+/// TUI (`/profile`), and `host/complete`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentProfile {
-    /// Optional short description advertised in `invoke_subagent`.
+    /// Optional short description advertised in `invoke_subagent` and `/profile`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Optional model key in `[models]` or raw wire model identifier.
+    /// Optional model key in `[models]`, `@<role>` alias, or raw wire model identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Profile-local logical model role aliases (`role` -> model key or `@other_role`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_roles: BTreeMap<String, String>,
     /// Optional default reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// Optional system prompt applied to the agent run.
+    /// Optional system prompt applied to the agent run (supports `{{cwd}}` and `{{model}}`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     /// Skill names pinned at session start from the skill registry.
@@ -49,6 +56,13 @@ pub struct AgentProfile {
     /// Optional allowlist of tool names exposed to the agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// Optional allowlist of inherited system prompt section names (such as `"instructions"`,
+    /// `"skills"`, or plugin section names).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sections: Option<Vec<String>>,
+    /// Inherited system prompt section names excluded from the rendered prompt.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude_sections: Vec<String>,
     /// Keeps only tools declaring [`ToolSpec::read_only`](crate::message::ToolSpec::read_only) as
     /// `true` when `true`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -63,11 +77,16 @@ pub struct AgentProfile {
 struct AgentProfileTable {
     description: Option<String>,
     model: Option<String>,
+    #[serde(default)]
+    model_roles: BTreeMap<String, String>,
     reasoning_effort: Option<ReasoningEffort>,
     system_prompt: Option<String>,
     #[serde(default)]
     skills: Vec<String>,
     tools: Option<Vec<String>>,
+    sections: Option<Vec<String>>,
+    #[serde(default)]
+    exclude_sections: Vec<String>,
     #[serde(default)]
     read_only: bool,
     max_turns: Option<usize>,
@@ -110,13 +129,19 @@ impl<'de> Deserialize<'de> for AgentProfile {
                     return Err(de::Error::custom("max_turns must be at least 1"));
                 }
 
+                let model_roles =
+                    normalize_model_roles(table.model_roles).map_err(de::Error::custom)?;
+
                 Ok(AgentProfile {
                     description: normalize_optional_string(table.description),
                     model: normalize_optional_string(table.model),
+                    model_roles,
                     reasoning_effort: table.reasoning_effort,
                     system_prompt: normalize_optional_string(table.system_prompt),
                     skills: normalize_string_list(table.skills),
                     tools: table.tools.map(normalize_string_list),
+                    sections: table.sections.map(normalize_string_list),
+                    exclude_sections: normalize_string_list(table.exclude_sections),
                     read_only: table.read_only,
                     max_turns: table.max_turns,
                 })
@@ -125,6 +150,124 @@ impl<'de> Deserialize<'de> for AgentProfile {
 
         deserializer.deserialize_any(AgentProfileVisitor)
     }
+}
+
+/// Errors produced while resolving a `@<role>` logical model role alias.
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
+pub enum ModelRoleError {
+    /// Role reference was `@` without a role name.
+    #[error("model role alias `@` must include a role name")]
+    EmptyRole,
+
+    /// Role name was not found in the active profile or base configuration `model_roles`.
+    #[error("{}", format_unknown_model_role(role, available))]
+    UnknownRole {
+        /// Missing role name without the leading `@`.
+        role: String,
+        /// Sorted available role names across active profile and base configuration.
+        available: Vec<String>,
+    },
+
+    /// Role alias resolution formed a cycle (for example `@a -> @b -> @a`).
+    #[error("cyclic model role alias: {}", chain.join(" -> "))]
+    Cycle {
+        /// Ordered `@role` chain showing the cycle.
+        chain: Vec<String>,
+    },
+}
+
+fn format_unknown_model_role(role: &str, available: &[String]) -> String {
+    if available.is_empty() {
+        format!("unknown model role `@{role}` (no model_roles configured)")
+    } else {
+        let names = available
+            .iter()
+            .map(|name| format!("@{name}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("unknown model role `@{role}` (available roles: {names})")
+    }
+}
+
+/// Looks up a named [`AgentProfile`] in `profiles` after trimming `raw_name`, returning a
+/// formatted error listing available profiles when absent.
+pub fn lookup_profile<'a>(
+    profiles: &'a BTreeMap<String, AgentProfile>,
+    raw_name: &'a str,
+    source_label: &str,
+) -> Result<(&'a str, &'a AgentProfile), String> {
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return Err(format!("{source_label} must not be empty"));
+    }
+    if let Some(found) = profiles.get(name) {
+        return Ok((name, found));
+    }
+    if profiles.is_empty() {
+        return Err(format!(
+            "{source_label} `{name}` not found (no profiles configured)"
+        ));
+    }
+    let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
+    Err(format!(
+        "{source_label} `{name}` not found (available profiles: {})",
+        available.join(", ")
+    ))
+}
+
+/// Resolves a `@<role>` model alias across ordered `role_layers` (highest precedence first).
+///
+/// Strings that do not start with `@` are returned unchanged. Chained role aliases (`@a -> @b`)
+/// are followed until a non-role target is reached, returning [`ModelRoleError::Cycle`] on loops
+/// and [`ModelRoleError::UnknownRole`] on missing roles.
+pub fn resolve_model_role<'a>(
+    target: &'a str,
+    role_layers: &[&'a BTreeMap<String, String>],
+) -> Result<&'a str, ModelRoleError> {
+    let mut current = target.trim();
+    if !current.starts_with('@') {
+        return Ok(target);
+    }
+
+    let mut visited: Vec<&'a str> = Vec::new();
+    while let Some(raw_role) = current.strip_prefix('@') {
+        let role = raw_role.trim();
+        if role.is_empty() {
+            return Err(ModelRoleError::EmptyRole);
+        }
+        if let Some(cycle_start) = visited.iter().position(|&seen| seen == role) {
+            let mut chain: Vec<String> = visited[cycle_start..]
+                .iter()
+                .map(|name| format!("@{name}"))
+                .collect();
+            chain.push(format!("@{role}"));
+            return Err(ModelRoleError::Cycle { chain });
+        }
+        visited.push(role);
+
+        let next = role_layers
+            .iter()
+            .find_map(|layer| layer.get(role).map(String::as_str));
+        let Some(resolved) = next else {
+            let available: Vec<String> = role_layers
+                .iter()
+                .flat_map(|layer| layer.keys().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            return Err(ModelRoleError::UnknownRole {
+                role: role.to_owned(),
+                available,
+            });
+        };
+        let trimmed = resolved.trim();
+        if trimmed.is_empty() {
+            return Err(ModelRoleError::EmptyRole);
+        }
+        current = trimmed;
+    }
+
+    Ok(current)
 }
 
 /// Errors produced while reading or parsing an [`AgentProfile`] file.
@@ -182,17 +325,21 @@ pub fn parse_profile_content(
     path: &Path,
     content: &str,
 ) -> Result<(String, AgentProfile), ProfileError> {
-    let (parsed, unknown_keys) = frontmatter::parse_for_keys(content, KNOWN_FRONTMATTER_KEYS)
-        .map_err(|err| match err {
-            FrontmatterError::Missing => ProfileError::MissingFrontmatter {
-                path: path.to_path_buf(),
-            },
+    let (parsed, unknown_keys) = frontmatter::parse_for_keys_with_maps(
+        content,
+        KNOWN_FRONTMATTER_KEYS,
+        MAP_FRONTMATTER_KEYS,
+    )
+    .map_err(|err| match err {
+        FrontmatterError::Missing => ProfileError::MissingFrontmatter {
+            path: path.to_path_buf(),
+        },
 
-            FrontmatterError::Malformed(reason) => ProfileError::MalformedFrontmatter {
-                path: path.to_path_buf(),
-                reason,
-            },
-        })?;
+        FrontmatterError::Malformed(reason) => ProfileError::MalformedFrontmatter {
+            path: path.to_path_buf(),
+            reason,
+        },
+    })?;
 
     for key in &unknown_keys {
         tracing::debug!(
@@ -224,16 +371,16 @@ pub fn parse_profile_content(
 
     let description = optional_trimmed(&parsed, "description");
     let model = optional_trimmed(&parsed, "model");
+    let model_roles = parse_frontmatter_model_roles(path, &parsed)?;
 
-    let reasoning_effort = match optional_trimmed(&parsed, "reasoning_effort") {
-        Some(raw) => Some(ReasoningEffort::from_str(&raw).map_err(|reason| {
-            ProfileError::MalformedFrontmatter {
+    let reasoning_effort = optional_trimmed(&parsed, "reasoning_effort")
+        .map(|raw| {
+            ReasoningEffort::from_str(&raw).map_err(|reason| ProfileError::MalformedFrontmatter {
                 path: path.to_path_buf(),
                 reason,
-            }
-        })?),
-        None => None,
-    };
+            })
+        })
+        .transpose()?;
 
     let body = parsed.body.replace("\r\n", "\n");
     let trimmed_body = body.trim();
@@ -241,6 +388,10 @@ pub fn parse_profile_content(
 
     let skills = parsed.get_string_list("skills").unwrap_or_default();
     let tools = parsed.get_string_list("tools");
+    let sections = parsed.get_string_list("sections");
+    let exclude_sections = parsed
+        .get_string_list("exclude_sections")
+        .unwrap_or_default();
 
     let read_only = match optional_trimmed(&parsed, "read_only").as_deref() {
         None | Some("false") => false,
@@ -253,10 +404,55 @@ pub fn parse_profile_content(
         }
     };
 
-    let max_turns = match optional_trimmed(&parsed, "max_turns") {
-        Some(raw) => {
-            let parsed_turns = raw
-                .parse::<i64>()
+    let max_turns = parse_frontmatter_max_turns(path, &parsed)?;
+
+    Ok((
+        name,
+        AgentProfile {
+            description,
+            model,
+            model_roles,
+            reasoning_effort,
+            system_prompt,
+            skills,
+            tools,
+            sections,
+            exclude_sections,
+            read_only,
+            max_turns,
+        },
+    ))
+}
+
+fn parse_frontmatter_model_roles(
+    path: &Path,
+    parsed: &Frontmatter<'_>,
+) -> Result<BTreeMap<String, String>, ProfileError> {
+    if parsed.fields.contains_key("model_roles") || parsed.lists.contains_key("model_roles") {
+        return Err(ProfileError::MalformedFrontmatter {
+            path: path.to_path_buf(),
+            reason: "frontmatter key `model_roles` must be a YAML mapping".to_owned(),
+        });
+    }
+    parsed
+        .get_map("model_roles")
+        .cloned()
+        .map(normalize_model_roles)
+        .transpose()
+        .map_err(|reason| ProfileError::MalformedFrontmatter {
+            path: path.to_path_buf(),
+            reason,
+        })
+        .map(Option::unwrap_or_default)
+}
+
+fn parse_frontmatter_max_turns(
+    path: &Path,
+    parsed: &Frontmatter<'_>,
+) -> Result<Option<usize>, ProfileError> {
+    optional_trimmed(parsed, "max_turns")
+        .map(|raw| {
+            raw.parse::<i64>()
                 .ok()
                 .and_then(|v| usize::try_from(v).ok())
                 .filter(|&v| v >= 1)
@@ -266,25 +462,9 @@ pub fn parse_profile_content(
                         "invalid max_turns `{raw}`: expected an integer in 1..={}",
                         i64::MAX
                     ),
-                })?;
-            Some(parsed_turns)
-        }
-        None => None,
-    };
-
-    Ok((
-        name,
-        AgentProfile {
-            description,
-            model,
-            reasoning_effort,
-            system_prompt,
-            skills,
-            tools,
-            read_only,
-            max_turns,
-        },
-    ))
+                })
+        })
+        .transpose()
 }
 
 /// Discovers non-hidden `*.toml` and `*.md` profile files inside `dir`.
@@ -389,6 +569,34 @@ fn normalize_string_list(items: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn deserialize_model_roles<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, String>::deserialize(deserializer)?;
+    normalize_model_roles(raw).map_err(de::Error::custom)
+}
+
+fn normalize_model_roles(
+    roles: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut normalized = BTreeMap::new();
+    for (raw_key, raw_target) in roles {
+        let key = raw_key.trim().trim_start_matches('@').trim();
+        let target = raw_target.trim();
+        if key.is_empty() {
+            return Err("model_roles key must not be empty".to_owned());
+        }
+        if target.is_empty() {
+            return Err(format!("model_roles.{key} must not be empty"));
+        }
+        normalized.insert(key.to_owned(), target.to_owned());
+    }
+    Ok(normalized)
+}
+
 fn optional_trimmed(parsed: &Frontmatter<'_>, key: &str) -> Option<String> {
     parsed
         .get(key)
@@ -421,8 +629,14 @@ mod tests {
             system_prompt = "  Review carefully.  "
             skills = ["rust", " ", "security"]
             tools = ["read", " ", "grep"]
+            sections = ["instructions", " ", "skills"]
+            exclude_sections = ["mcp", " "]
             read_only = true
             max_turns = 6
+
+            [profiles.reviewer.model_roles]
+            mini = " provider/fast "
+            "@prose" = "provider/prose"
 
             [profiles.empty_tools]
             description = "   "
@@ -444,10 +658,16 @@ mod tests {
             Some(&AgentProfile {
                 description: Some("Read-only reviewer".to_owned()),
                 model: Some("smart".to_owned()),
+                model_roles: BTreeMap::from([
+                    ("mini".to_owned(), "provider/fast".to_owned()),
+                    ("prose".to_owned(), "provider/prose".to_owned()),
+                ]),
                 reasoning_effort: Some(ReasoningEffort::High),
                 system_prompt: Some("Review carefully.".to_owned()),
                 skills: vec!["rust".to_owned(), "security".to_owned()],
                 tools: Some(vec!["read".to_owned(), "grep".to_owned()]),
+                sections: Some(vec!["instructions".to_owned(), "skills".to_owned()]),
+                exclude_sections: vec!["mcp".to_owned()],
                 read_only: true,
                 max_turns: Some(6),
             })
@@ -816,5 +1036,130 @@ mod tests {
         );
 
         assert!(discover_profiles_in_dir(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn markdown_profile_parses_sections_exclude_sections_and_model_roles() {
+        let doc = indoc! {"
+            ---
+            name: writing
+            model: '@prose'
+            model_roles:
+              prose: writer-model
+              mini: fast-model
+            sections:
+              - skills
+            exclude_sections:
+              - instructions
+              - mcp
+            ---
+            Write clearly in {{cwd}} with {{model}}.
+        "};
+
+        let (name, parsed) =
+            parse_profile_content(Path::new("writing.md"), doc).expect("parse writing profile");
+
+        assert_eq!(name, "writing");
+        assert_eq!(parsed.model.as_deref(), Some("@prose"));
+        assert_eq!(
+            parsed.model_roles,
+            BTreeMap::from([
+                ("mini".to_owned(), "fast-model".to_owned()),
+                ("prose".to_owned(), "writer-model".to_owned()),
+            ])
+        );
+        assert_eq!(parsed.sections, Some(vec!["skills".to_owned()]));
+        assert_eq!(
+            parsed.exclude_sections,
+            vec!["instructions".to_owned(), "mcp".to_owned()]
+        );
+
+        let bad_roles = indoc! {"
+            ---
+            name: bad
+            model_roles: not-a-map
+            ---
+        "};
+        assert!(parse_profile_content(Path::new("bad.md"), bad_roles).is_err());
+    }
+
+    #[test]
+    fn resolve_model_role_precedence_chaining_and_errors() {
+        let base = BTreeMap::from([
+            ("mini".to_owned(), "provider/fast".to_owned()),
+            ("flagship".to_owned(), "provider/big".to_owned()),
+            ("alias".to_owned(), "@mini".to_owned()),
+            ("loop_a".to_owned(), "@loop_b".to_owned()),
+            ("loop_b".to_owned(), "@loop_a".to_owned()),
+            ("self_loop".to_owned(), "@self_loop".to_owned()),
+        ]);
+        let active = BTreeMap::from([("mini".to_owned(), "provider/profile-fast".to_owned())]);
+
+        assert_eq!(
+            resolve_model_role("plain-model", &[&active, &base]),
+            Ok("plain-model")
+        );
+        assert_eq!(
+            resolve_model_role("@mini", &[&active, &base]),
+            Ok("provider/profile-fast")
+        );
+        assert_eq!(
+            resolve_model_role("@flagship", &[&active, &base]),
+            Ok("provider/big")
+        );
+        assert_eq!(
+            resolve_model_role("@alias", &[&active, &base]),
+            Ok("provider/profile-fast")
+        );
+        assert_eq!(resolve_model_role("@alias", &[&base]), Ok("provider/fast"));
+        assert_eq!(
+            resolve_model_role("@", &[&active, &base]),
+            Err(ModelRoleError::EmptyRole)
+        );
+        assert!(matches!(
+            resolve_model_role("@missing", &[&active, &base]),
+            Err(ModelRoleError::UnknownRole { ref role, ref available })
+                if role == "missing" && available.contains(&"mini".to_owned())
+        ));
+        assert_eq!(
+            resolve_model_role("@loop_a", &[&base]),
+            Err(ModelRoleError::Cycle {
+                chain: vec![
+                    "@loop_a".to_owned(),
+                    "@loop_b".to_owned(),
+                    "@loop_a".to_owned(),
+                ],
+            })
+        );
+        assert_eq!(
+            resolve_model_role("@self_loop", &[&base]),
+            Err(ModelRoleError::Cycle {
+                chain: vec!["@self_loop".to_owned(), "@self_loop".to_owned()],
+            })
+        );
+
+        let normalized = Config::from_toml(indoc! {r#"
+            [model_roles]
+            " @mini " = " provider/fast "
+        "#})
+        .expect("parse normalized top-level model_roles");
+        assert_eq!(
+            normalized.model_roles,
+            BTreeMap::from([("mini".to_owned(), "provider/fast".to_owned())])
+        );
+        assert!(
+            Config::from_toml(indoc! {r#"
+                [model_roles]
+                mini = "   "
+            "#})
+            .is_err()
+        );
+        assert!(
+            Config::from_toml(indoc! {r#"
+                [model_roles]
+                "@" = "provider/fast"
+            "#})
+            .is_err()
+        );
     }
 }

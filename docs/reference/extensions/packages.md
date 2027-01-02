@@ -38,7 +38,7 @@ Package roots follow these rules:
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across bundled packages, explicit `package_roots`, and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
-- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `max_stop_blocks`, `max_parallel_tool_calls`, `session_mode`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, `acp`, or `daemon`. Setting any of these returns a configuration error.
+- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `default_profile`, `max_stop_blocks`, `max_parallel_tool_calls`, `session_mode`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, `acp`, or `daemon`. Setting any of these returns a configuration error.
 
 ## `package.toml` Manifest
 

@@ -15,7 +15,7 @@ use ox_core::agent::{
 };
 use ox_core::client::{ReasoningEffort, ResolvedAuthProvider};
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
-use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
+use ox_core::config::{AgentProfile, MODEL_SWITCHING_UNAVAILABLE_MESSAGE};
 use ox_core::context::compute_agent_context_metadata;
 use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
@@ -28,6 +28,7 @@ use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
     SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
 };
+use ox_core::tools::ToolRegistry;
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -35,14 +36,15 @@ use serde_json::Value;
 
 use super::actions::{
     copy_to_system_clipboard, ensure_agent_session, persist_agent_turn_messages,
-    rewind_agent_session, set_agent_reasoning_effort, switch_agent_model, switch_agent_session,
+    rewind_agent_session, set_agent_reasoning_effort, switch_agent_model, switch_agent_profile,
+    switch_agent_session,
 };
 use super::daemon_host::DaemonHostEvent;
 use super::state::BackgroundEvent;
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
 };
-use crate::app::App;
+use crate::app::{App, PROFILE_SWITCH_UNAVAILABLE_MESSAGE};
 use crate::clipboard::CopySummary;
 
 /// Opaque payload handed from [`PluginReloader::prepare`] to [`PluginReloader::apply`].
@@ -155,6 +157,20 @@ pub trait PluginReloader: Send + Sync {
         _refreshed_prompt_sections: Option<Vec<PromptSection>>,
     ) {
     }
+
+    /// Rewires workspace plugins, prompt sections, and tools onto `agent` for `profile_name`
+    /// (`None` clears back to base config).
+    ///
+    /// Returning `Ok(true)` indicates the reloader handled workspace rewiring, while `Ok(false)`
+    /// delegates to the default [`Agent`]-only fallback.
+    async fn rewire_for_profile(
+        &self,
+        _agent: &mut Agent,
+        _profile_name: Option<&str>,
+        _profile: Option<&AgentProfile>,
+    ) -> std::result::Result<bool, String> {
+        Ok(false)
+    }
 }
 
 pub(super) type CompactResult =
@@ -220,6 +236,21 @@ pub(super) type ForkSessionFuture<'a> =
 
 pub(super) type SwitchSessionFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(Vec<Message>, bool)>> + 'a>>;
+
+pub(super) type SwitchProfileFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<ProfileSwitchOutcome, String>> + 'a>>;
+
+/// Result of a runtime `/profile` switch applied to the active [`Agent`].
+pub struct ProfileSwitchOutcome {
+    /// Newly active profile name, or `None` when cleared to base configuration.
+    pub profile_name: Option<String>,
+    /// Resolved model target after applying profile or base config fallback.
+    pub target: ResolvedModelTarget,
+    /// Configured `[models.<key>]` for `target`, when applicable.
+    pub active_model_key: Option<String>,
+    /// Whether the switch invalidated the provider's prompt-prefix cache.
+    pub cache_invalidated: bool,
+}
 
 pub(super) struct ModelSwitchOutcome {
     pub(super) target: ResolvedModelTarget,
@@ -438,6 +469,14 @@ pub(super) trait RunnerHost<B: Backend> {
         Err(MODEL_SWITCHING_UNAVAILABLE_MESSAGE.to_owned())
     }
 
+    fn switch_profile<'a>(
+        &'a mut self,
+        _target: Option<&'a str>,
+        _has_history: bool,
+    ) -> SwitchProfileFuture<'a> {
+        Box::pin(async { Err(PROFILE_SWITCH_UNAVAILABLE_MESSAGE.to_owned()) })
+    }
+
     fn set_reasoning_effort(
         &mut self,
         requested: ReasoningEffort,
@@ -500,6 +539,7 @@ pub(super) trait RunnerHost<B: Backend> {
 
 pub(super) struct AgentHost {
     pub(super) agent: Agent,
+    pub(super) base_tools: Arc<ToolRegistry>,
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(super) model_resolver: Option<Arc<ConfigModelResolver>>,
     pub(super) plugin_reloader: Option<Arc<dyn PluginReloader>>,
@@ -756,6 +796,26 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             target,
             current_effort,
         )
+    }
+
+    fn switch_profile<'a>(
+        &'a mut self,
+        target: Option<&'a str>,
+        has_history: bool,
+    ) -> SwitchProfileFuture<'a> {
+        let reloader = self.plugin_reloader.clone();
+        let base_tools = Arc::clone(&self.base_tools);
+        Box::pin(async move {
+            switch_agent_profile(
+                &mut self.agent,
+                &base_tools,
+                self.model_resolver.as_deref(),
+                reloader.as_deref(),
+                target,
+                has_history,
+            )
+            .await
+        })
     }
 
     fn set_reasoning_effort(

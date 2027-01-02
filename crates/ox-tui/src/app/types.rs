@@ -546,6 +546,8 @@ pub enum AppAction {
     },
     CancelAuthLogin,
     SwitchModel(String),
+    /// Switch to the named profile, or clear back to base config when `None`.
+    SwitchProfile(Option<String>),
     SetReasoningEffort(ReasoningEffort),
     SetMaxParallelToolCalls(Option<usize>),
     SetSessionMode(SessionMode),
@@ -891,6 +893,9 @@ pub(super) enum OverlayKind {
     },
     ModelPicker {
         model_keys: Vec<String>,
+    },
+    ProfilePicker {
+        profile_names: Vec<Option<String>>,
     },
     EffortPicker {
         levels: Vec<ReasoningEffort>,

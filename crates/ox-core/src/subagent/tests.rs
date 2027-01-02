@@ -3602,6 +3602,7 @@ fn explorer_invoke_tool(
                 ]),
                 read_only: true,
                 max_turns: Some(5),
+                ..AgentProfile::default()
             },
         ),
         (

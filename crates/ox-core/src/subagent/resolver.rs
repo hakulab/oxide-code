@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 
 use super::SpawnError;
-use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing};
+use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing, ResolvedModelMetadata};
 use crate::client::{AuthPluginRegistry, ReasoningEffort, Wire, build_wire_with_auth};
-use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
+use crate::config::{AgentProfile, ModelConfig, ProviderConfig, resolve_model_role};
 
 const MAX_MATCHING_CONFIGURED_KEYS: usize = 5;
 const MAX_ERROR_AVAILABLE_KEYS: usize = 8;
@@ -126,10 +126,15 @@ struct DefaultTargetState {
 pub struct ConfigModelResolver {
     parent_wire: Arc<dyn Wire>,
     parent_provider: Option<String>,
+    base_target: ResolvedModelTarget,
+    base_model_key: Option<String>,
+    base_reasoning_effort: Option<ReasoningEffort>,
     default_target: RwLock<DefaultTargetState>,
     providers: BTreeMap<String, ProviderConfig>,
     models: BTreeMap<String, ModelConfig>,
     profiles: BTreeMap<String, AgentProfile>,
+    base_model_roles: BTreeMap<String, String>,
+    active_profile_model_roles: RwLock<BTreeMap<String, String>>,
     catalog: ModelCatalog,
     auth_registry: Option<AuthPluginRegistry>,
     wire_cache: Mutex<BTreeMap<String, Arc<dyn Wire>>>,
@@ -149,6 +154,9 @@ impl ConfigModelResolver {
         Self {
             parent_wire,
             parent_provider: parent_provider.clone(),
+            base_target: default_target.clone(),
+            base_model_key: None,
+            base_reasoning_effort: default_target.reasoning_effort,
             default_target: RwLock::new(DefaultTargetState {
                 target: default_target,
                 model_key: None,
@@ -157,12 +165,46 @@ impl ConfigModelResolver {
             providers,
             models,
             profiles,
+            base_model_roles: BTreeMap::new(),
+            active_profile_model_roles: RwLock::new(BTreeMap::new()),
             catalog,
             auth_registry: None,
             wire_cache: Mutex::new(BTreeMap::new()),
         }
     }
 
+    /// Attaches base configuration `model_roles` used to resolve `@<role>` aliases.
+    #[must_use]
+    pub fn with_model_roles(mut self, roles: BTreeMap<String, String>) -> Self {
+        self.base_model_roles = roles;
+        self
+    }
+
+    /// Attaches active top-level profile `model_roles` taking precedence over base `model_roles`.
+    #[must_use]
+    pub fn with_active_profile_model_roles(self, roles: BTreeMap<String, String>) -> Self {
+        *write_unpoisoned(&self.active_profile_model_roles) = roles;
+        self
+    }
+
+    /// Updates active top-level profile `model_roles` after a runtime `/profile` switch.
+    pub fn set_active_profile_model_roles(&self, roles: BTreeMap<String, String>) {
+        *write_unpoisoned(&self.active_profile_model_roles) = roles;
+    }
+
+    /// Records the base configuration default model key (or `@<role>` alias) and optional CLI
+    /// reasoning effort used as fallback when switching to a profile that omits `model` or
+    /// `reasoning_effort`, or when clearing the active profile (`/profile none`).
+    #[must_use]
+    pub fn with_base_model_fallback(
+        mut self,
+        base_model_key: Option<String>,
+        base_reasoning_effort: Option<ReasoningEffort>,
+    ) -> Self {
+        self.base_model_key = base_model_key;
+        self.base_reasoning_effort = base_reasoning_effort;
+        self
+    }
     /// Attaches an [`AuthPluginRegistry`] used when building wires for configured providers.
     #[must_use]
     pub fn with_auth_registry(mut self, registry: AuthPluginRegistry) -> Self {
@@ -258,6 +300,54 @@ impl ConfigModelResolver {
         &self.providers
     }
 
+    /// Returns configured `[profiles.<name>]` entries in deterministic alphabetical order.
+    #[must_use]
+    pub const fn profiles(&self) -> &BTreeMap<String, AgentProfile> {
+        &self.profiles
+    }
+
+    /// Resolves the model target and optional `[models.<key>]` for switching to `profile` (or
+    /// `None` for `/profile none`), falling back to base configuration when the profile omits
+    /// `model` or `reasoning_effort`.
+    ///
+    /// Does not mutate active profile model roles or default target on error.
+    pub fn resolve_for_profile_switch(
+        &self,
+        profile: Option<&AgentProfile>,
+    ) -> Result<(ResolvedModelTarget, Option<String>), SpawnError> {
+        let empty_roles = BTreeMap::new();
+        let profile_roles = profile.map_or(&empty_roles, |p| &p.model_roles);
+        let layers = [profile_roles, &self.base_model_roles];
+
+        let target = if let Some(raw_model) = profile.and_then(|p| p.model.as_deref()) {
+            let resolved_model = resolve_model_role(raw_model, &layers)?;
+            let effort = profile.and_then(|p| p.reasoning_effort);
+            self.resolve_model_or_raw(resolved_model, effort)?
+        } else if let Some(base_key) = self.base_model_key.as_deref() {
+            let resolved_model = resolve_model_role(base_key, &layers)?;
+            let effort = profile
+                .and_then(|p| p.reasoning_effort)
+                .or(self.base_reasoning_effort);
+            self.resolve_model_or_raw(resolved_model, effort)?
+        } else {
+            let mut fallback = self.base_target.clone();
+            let requested = profile
+                .and_then(|p| p.reasoning_effort)
+                .or(self.base_reasoning_effort);
+            let metadata = self
+                .catalog()
+                .resolve_metadata_for_id(&fallback.model, requested);
+            apply_resolved_metadata(&mut fallback, metadata);
+            fallback
+        };
+
+        let active_model_key = match &target.resolution {
+            ModelResolution::ConfiguredKey { key, .. } => Some(key.clone()),
+            _ => None,
+        };
+        Ok((target, active_model_key))
+    }
+
     /// Returns the currently active `[providers.<name>]` alias for the session, if known.
     #[must_use]
     pub fn active_provider_alias(&self) -> Option<String> {
@@ -270,11 +360,14 @@ impl ConfigModelResolver {
         self.auth_registry.as_ref()
     }
 
-    /// Returns the configured default reasoning effort for a `[models.<target>]` entry, if any.
+    /// Returns the configured default reasoning effort for a `[models.<target>]` entry (or
+    /// `@<role>` alias resolving to one), if any.
     #[must_use]
     pub fn configured_reasoning_effort(&self, target: &str) -> Option<ReasoningEffort> {
+        let active_roles = read_unpoisoned(&self.active_profile_model_roles);
+        let resolved = resolve_model_role(target, &[&active_roles, &self.base_model_roles]).ok()?;
         self.models
-            .get(target)
+            .get(resolved)
             .and_then(|model| model.reasoning_effort)
     }
 
@@ -443,12 +536,37 @@ impl ModelResolver for ConfigModelResolver {
                     .ok_or_else(|| SpawnError::UnknownProfile(profile_name.to_owned()))?;
                 let effective_effort = reasoning_effort.or(agent_profile.reasoning_effort);
                 match agent_profile.model.as_deref() {
-                    Some(target_key) => self.resolve_model_or_raw(target_key, effective_effort),
+                    Some(target_key) => {
+                        let active_roles = read_unpoisoned(&self.active_profile_model_roles);
+                        let resolved = resolve_model_role(
+                            target_key,
+                            &[
+                                &agent_profile.model_roles,
+                                &active_roles,
+                                &self.base_model_roles,
+                            ],
+                        )?;
+                        self.resolve_model_or_raw(resolved, effective_effort)
+                    }
                     None => Ok(self.resolve_inherited_target(effective_effort)),
                 }
             }
 
-            (_, Some(model_name)) => self.resolve_model_or_raw(model_name, reasoning_effort),
+            (profile_opt, Some(model_name)) => {
+                let active_roles = read_unpoisoned(&self.active_profile_model_roles);
+                let profile_roles = profile_opt
+                    .and_then(|name| self.profiles.get(name).map(|profile| &profile.model_roles));
+                let resolved = match profile_roles {
+                    Some(roles) => resolve_model_role(
+                        model_name,
+                        &[roles, &active_roles, &self.base_model_roles],
+                    )?,
+                    None => {
+                        resolve_model_role(model_name, &[&active_roles, &self.base_model_roles])?
+                    }
+                };
+                self.resolve_model_or_raw(resolved, reasoning_effort)
+            }
         }
     }
 
@@ -470,6 +588,15 @@ impl ModelResolver for ConfigModelResolver {
                 .or_else(|| guard.target.provider.clone()),
         })
     }
+}
+
+fn apply_resolved_metadata(target: &mut ResolvedModelTarget, metadata: ResolvedModelMetadata) {
+    target.display_name = metadata.display_name;
+    target.pricing = metadata.pricing;
+    target.context_window = metadata.context_window;
+    target.max_output_tokens = metadata.max_output_tokens;
+    target.reasoning_effort = metadata.reasoning_effort;
+    target.catalog_model = metadata.catalog_model;
 }
 
 pub(crate) fn log_raw_model_fallback(
@@ -568,7 +695,8 @@ mod tests {
     };
     use crate::catalog::{ModelCatalog, ModelPricing};
     use crate::client::{ReasoningEffort, Wire};
-    use crate::config::{ModelConfig, ProviderWire};
+    use crate::config::{AgentProfile, ModelConfig, ProviderWire};
+    use crate::subagent::SpawnError;
     use crate::subagent::tests::{test_model, test_target};
     use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
 
@@ -1041,5 +1169,113 @@ mod tests {
                 matching_configured_keys: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn resolver_expands_model_roles_and_profile_switch_fallbacks() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let providers = BTreeMap::from([(
+            "primary".to_owned(),
+            test_provider_config(ProviderWire::OpenAi),
+        )]);
+        let models = BTreeMap::from([
+            (
+                "fast".to_owned(),
+                ModelConfig {
+                    reasoning_effort: Some(ReasoningEffort::Low),
+                    ..test_model("primary", TEST_MODEL_ALT)
+                },
+            ),
+            (
+                "smart".to_owned(),
+                ModelConfig {
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    ..test_model("primary", TEST_MODEL)
+                },
+            ),
+        ]);
+        let profiles = BTreeMap::from([
+            (
+                "sub".to_owned(),
+                AgentProfile {
+                    model: Some("@mini".to_owned()),
+                    ..AgentProfile::default()
+                },
+            ),
+            (
+                "writing".to_owned(),
+                AgentProfile {
+                    model: Some("@prose".to_owned()),
+                    model_roles: BTreeMap::from([("prose".to_owned(), "fast".to_owned())]),
+                    reasoning_effort: Some(ReasoningEffort::Medium),
+                    ..AgentProfile::default()
+                },
+            ),
+            ("plain".to_owned(), AgentProfile::default()),
+            (
+                "broken".to_owned(),
+                AgentProfile {
+                    model: Some("@missing".to_owned()),
+                    ..AgentProfile::default()
+                },
+            ),
+        ]);
+        let resolver = ConfigModelResolver::new(
+            Arc::clone(&wire),
+            Some("primary".to_owned()),
+            test_target(&wire, TEST_MODEL, "openai", ModelResolution::Inherited),
+            providers,
+            models,
+            profiles,
+            ModelCatalog::default(),
+        )
+        .with_model_roles(BTreeMap::from([
+            ("mini".to_owned(), "fast".to_owned()),
+            ("flagship".to_owned(), "smart".to_owned()),
+        ]))
+        .with_base_model_fallback(Some("@flagship".to_owned()), None);
+
+        let sub_target = resolver
+            .resolve(Some("sub"), None, None)
+            .expect("subagent @mini resolves via base model_roles");
+        assert_eq!(sub_target.model, TEST_MODEL_ALT);
+
+        resolver.set_active_profile_model_roles(BTreeMap::from([(
+            "mini".to_owned(),
+            "smart".to_owned(),
+        )]));
+        let overridden = resolver
+            .resolve(Some("sub"), None, None)
+            .expect("active profile model_roles overrides base");
+        assert_eq!(overridden.model, TEST_MODEL);
+
+        let (writing_target, writing_key) = resolver
+            .resolve_for_profile_switch(resolver.profiles().get("writing"))
+            .expect("writing profile resolves @prose");
+        assert_eq!(writing_key.as_deref(), Some("fast"));
+        assert_eq!(writing_target.model, TEST_MODEL_ALT);
+        assert_eq!(
+            writing_target.reasoning_effort,
+            Some(ReasoningEffort::Medium)
+        );
+
+        let (plain_target, plain_key) = resolver
+            .resolve_for_profile_switch(resolver.profiles().get("plain"))
+            .expect("plain profile falls back to base default_model");
+        assert_eq!(plain_key.as_deref(), Some("smart"));
+        assert_eq!(plain_target.model, TEST_MODEL);
+        assert_eq!(plain_target.reasoning_effort, Some(ReasoningEffort::High));
+
+        let (none_target, none_key) = resolver
+            .resolve_for_profile_switch(None)
+            .expect("none clears back to base default_model");
+        assert_eq!(none_key.as_deref(), Some("smart"));
+        assert_eq!(none_target.model, TEST_MODEL);
+
+        let err = resolver
+            .resolve_for_profile_switch(resolver.profiles().get("broken"))
+            .err()
+            .expect("unknown role must fail");
+        assert!(matches!(err, SpawnError::ModelRole(_)));
     }
 }

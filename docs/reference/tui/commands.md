@@ -34,6 +34,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/palette`                                    | Open searchable command palette                                                                                                                                                                    |
 | `/peers`                                      | Open an inline info overlay listing active in-process [peers][Subagents] and other running `ox` sessions                                                                                           |
 | `/plugin [reload]`                            | Open the [plugin][Official Plugins] and child-service status overlay, or reread plugin settings and command hooks and restart plugins with `reload`                                                |
+| `/profile [name \| none]`                     | Switch the active [profile][profiles] or clear back to base configuration in standalone sessions (warns on prompt-prefix cache invalidation when history is non-empty)                             |
 | `/quit`                                       | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                                                                              |
 | `/recap`                                      | Generate a read-only session recap card without modifying history or invalidating the prompt cache (see [`[tui.recap]`][tui-recap])                                                                |
 | `/resume [id]`                                | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id`                                                  |
@@ -130,6 +131,7 @@ See [Overlays and Completion] for completion popup navigation keys.
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [Permissions]: ../core/permissions.md#session-modes
 [Plugin UI]: ../plugins/ui.md#fullscreen-plugin-view-shell
+[profiles]: ../core/configuration.md#profiles
 [Rewind Mode]: keybindings.md#rewind-mode
 [Sessions]: ../core/sessions.md
 [sessions-rewind]: ../core/sessions.md#rewind-semantics

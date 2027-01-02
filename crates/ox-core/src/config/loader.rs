@@ -643,15 +643,17 @@ fn load_root_fragments(
 fn merge_config_table(base: &mut toml::Table, overlay: toml::Table) {
     for (key, value) in overlay {
         match key.as_str() {
-            "providers" | "models" | "profiles" => match (base.get_mut(&key), value) {
-                (Some(toml::Value::Table(base_map)), toml::Value::Table(overlay_map)) => {
-                    base_map.extend(overlay_map);
+            "providers" | "models" | "profiles" | "model_roles" => {
+                match (base.get_mut(&key), value) {
+                    (Some(toml::Value::Table(base_map)), toml::Value::Table(overlay_map)) => {
+                        base_map.extend(overlay_map);
+                    }
+                    (_, value) => {
+                        base.insert(key, value);
+                    }
                 }
-                (_, value) => {
-                    base.insert(key, value);
-                }
-            },
-            "default_model" | "session_mode" | "theme" => {
+            }
+            "default_model" | "default_profile" | "session_mode" | "theme" => {
                 if value.as_str().is_some_and(|s| s.trim().is_empty()) {
                     continue;
                 }
@@ -739,6 +741,7 @@ fn reject_package_scalars(
     let attachments = table.get("attachments").and_then(toml::Value::as_table);
     let disallowed: &[(&'static str, bool)] = &[
         ("default_model", table.contains_key("default_model")),
+        ("default_profile", table.contains_key("default_profile")),
         ("max_stop_blocks", table.contains_key("max_stop_blocks")),
         (
             "max_parallel_tool_calls",

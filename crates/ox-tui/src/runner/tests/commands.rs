@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use crossterm::event::KeyCode;
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_core::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, CancellationToken, DetachHandle,
     SteeringReceiver,
@@ -1723,7 +1723,12 @@ async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
         .with_reasoning_effort(ReasoningEffort::Xhigh)
         .with_model_resolver(Arc::clone(&resolver))
         .with_active_model_key("primary");
-    let host = SwitchingHost { agent, resolver };
+    let base_tools = Arc::clone(agent.tools());
+    let host = SwitchingHost {
+        agent,
+        base_tools,
+        resolver,
+    };
     let backend = ratatui::backend::TestBackend::new(100, 30);
     let mut terminal = ratatui::Terminal::new(backend).expect("create test terminal");
 
@@ -2467,6 +2472,7 @@ fn test_model_config(
 
 struct SwitchingHost {
     agent: ox_core::agent::Agent,
+    base_tools: Arc<ToolRegistry>,
     resolver: Arc<ox_core::subagent::ConfigModelResolver>,
 }
 
@@ -2564,6 +2570,25 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
             target,
             current_effort,
         )
+    }
+
+    fn switch_profile<'a>(
+        &'a mut self,
+        target: Option<&'a str>,
+        has_history: bool,
+    ) -> super::super::host::SwitchProfileFuture<'a> {
+        let base_tools = Arc::clone(&self.base_tools);
+        Box::pin(async move {
+            super::super::actions::switch_agent_profile(
+                &mut self.agent,
+                &base_tools,
+                Some(&self.resolver),
+                None,
+                target,
+                has_history,
+            )
+            .await
+        })
     }
 
     fn set_reasoning_effort(
@@ -3092,4 +3117,217 @@ async fn handle_set_max_parallel_tool_calls_updates_app_and_emits_session_only_n
         *recorded.lock().expect("lock recorded"),
         vec![Some(4), None]
     );
+}
+
+#[tokio::test]
+async fn switch_profile_updates_agent_falls_back_to_base_and_warns_on_cache_invalidation() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (agent, resolver) = profile_switching_fixture(dir.path());
+    let base_tools = Arc::clone(agent.tools());
+
+    let mut terminal =
+        ratatui::Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+    let mut app = App::new(TEST_MODEL).with_model_resolver(Arc::clone(&resolver));
+    let mut host = SwitchingHost {
+        agent,
+        base_tools,
+        resolver,
+    };
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+
+    // Empty history: switching profile emits Info (no cache invalidation warning) and applies
+    // read_only tool filtering.
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(
+            &mut ctx,
+            AppAction::SwitchProfile(Some("writer".to_owned())),
+        )
+        .await
+        .expect("switch to writer");
+    }
+    assert_eq!(app.active_profile(), Some("writer"));
+    assert_eq!(host.agent.config().model, TEST_MODEL_ALT);
+    assert_eq!(
+        host.agent.config().reasoning_effort,
+        Some(ox_core::client::ReasoningEffort::Medium)
+    );
+    assert_eq!(host.agent.config().max_turns, Some(5));
+    assert_eq!(host.agent.config().pinned_context, vec!["prose".to_owned()]);
+    assert!(host.agent.tools().get("read_tool").is_some());
+    assert!(host.agent.tools().get("write_tool").is_none());
+    assert!(host.agent.config().system.as_deref().is_some_and(
+        |s| s.contains(TEST_MODEL_ALT) && s.contains(&dir.path().display().to_string())
+    ));
+    let info_notice = app
+        .notices()
+        .get(crate::app::PROFILE_SWITCH_NOTICE_KEY)
+        .expect("profile notice");
+    assert_eq!(info_notice.severity, NoticeSeverity::Info);
+
+    // Unknown profile and broken `@role` errors leave active state intact.
+    for bad in ["nonexistent", "broken"] {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(&mut ctx, AppAction::SwitchProfile(Some(bad.to_owned())))
+            .await
+            .expect("error handled gracefully");
+        assert_eq!(app.active_profile(), Some("writer"));
+        assert_eq!(host.agent.config().model, TEST_MODEL_ALT);
+        let err_notice = app
+            .notices()
+            .get(crate::app::PROFILE_SWITCH_NOTICE_KEY)
+            .expect("error notice");
+        assert_eq!(err_notice.severity, NoticeSeverity::Error);
+    }
+
+    // Non-empty history: switching to minimal falls back to base model / effort, restores base
+    // tools, clears pinned_context, and warns on cache invalidation.
+    app = app.with_messages(vec![ox_core::message::Message::user("hello")]);
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(
+            &mut ctx,
+            AppAction::SwitchProfile(Some("minimal".to_owned())),
+        )
+        .await
+        .expect("switch to minimal");
+    }
+    assert_eq!(app.active_profile(), Some("minimal"));
+    assert_eq!(host.agent.config().model, TEST_MODEL);
+    assert_eq!(
+        host.agent.config().reasoning_effort,
+        Some(ox_core::client::ReasoningEffort::High)
+    );
+    assert_eq!(host.agent.config().max_turns, None);
+    assert_eq!(host.agent.config().pinned_context, Vec::<String>::new());
+    assert!(host.agent.tools().get("write_tool").is_some());
+    let warn_notice = app
+        .notices()
+        .get(crate::app::PROFILE_SWITCH_NOTICE_KEY)
+        .expect("cache warning notice");
+    assert_eq!(warn_notice.severity, NoticeSeverity::Warn);
+    assert!(warn_notice.message.contains("cache invalidated"));
+
+    // `/profile none` clears profile, system prompt, and pinned_context back to base config.
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(&mut ctx, AppAction::SwitchProfile(None))
+            .await
+            .expect("clear profile");
+    }
+    assert_eq!(app.active_profile(), None);
+    assert_eq!(host.agent.config().agent_profile, None);
+    assert_eq!(host.agent.config().system, None);
+    assert_eq!(host.agent.config().pinned_context, Vec::<String>::new());
+    assert_eq!(host.agent.config().model, TEST_MODEL);
+}
+
+struct DummyTool {
+    name: &'static str,
+    read_only: bool,
+}
+
+#[async_trait::async_trait]
+impl ox_core::tools::Tool for DummyTool {
+    fn spec(&self) -> ox_core::message::ToolSpec {
+        ox_core::message::ToolSpec {
+            name: self.name.to_owned(),
+            description: self.name.to_owned(),
+            input_schema: serde_json::json!({}),
+            read_only: self.read_only,
+            parallel_safe: self.read_only,
+            deferred: false,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _args: serde_json::Value,
+    ) -> Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+        Ok(ox_core::tools::ToolOutput::ok("ok"))
+    }
+}
+
+fn profile_switching_fixture(cwd: &std::path::Path) -> (Agent, Arc<ConfigModelResolver>) {
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let cfg = ox_core::config::Config::from_toml(&formatdoc! {r#"
+        [providers.primary]
+        wire = "openai"
+        api_key = "test-key"
+
+        [models.base]
+        provider = "primary"
+        model = "{TEST_MODEL}"
+        reasoning_effort = "high"
+
+        [models.mini-model]
+        provider = "primary"
+        model = "{TEST_MODEL_ALT}"
+        reasoning_effort = "low"
+
+        [profiles.writer]
+        model = "@mini"
+        reasoning_effort = "medium"
+        system_prompt = "Write in {{{{cwd}}}} with {{{{model}}}}."
+        skills = ["prose"]
+        read_only = true
+        max_turns = 5
+
+        [profiles.writer.model_roles]
+        mini = "mini-model"
+
+        [profiles.minimal]
+        system_prompt = "Minimal prompt."
+
+        [profiles.broken]
+        model = "@unknown"
+    "#})
+    .expect("parse profile fixture config");
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: Some(ox_core::client::ReasoningEffort::High),
+        catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::ConfiguredKey {
+            key: "base".to_owned(),
+            provider_alias: "primary".to_owned(),
+        },
+    };
+    let resolver = Arc::new(
+        ConfigModelResolver::new(
+            Arc::clone(&wire),
+            Some("primary".to_owned()),
+            default_target,
+            cfg.providers,
+            cfg.models,
+            cfg.profiles,
+            ox_core::catalog::ModelCatalog::default(),
+        )
+        .with_base_model_fallback(Some("base".to_owned()), None),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DummyTool {
+        name: "read_tool",
+        read_only: true,
+    }));
+    registry.register(Arc::new(DummyTool {
+        name: "write_tool",
+        read_only: false,
+    }));
+    let agent = Agent::new(
+        wire,
+        Arc::new(registry),
+        ToolContext::new(cwd.to_path_buf()),
+        AgentConfig::new(TEST_MODEL),
+    );
+    (agent, resolver)
 }

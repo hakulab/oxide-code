@@ -28,12 +28,12 @@ Additional routing rules:
 
 Under `[daemon].enabled = "auto"`, passing any flag below falls back to standalone mode. When daemon mode is forced (`--daemon`, `ox run --detach`, or `[daemon].enabled = true` without `--no-daemon`), these flags are rejected:
 
-| Scope                               | Flags                                                             | Where to configure for daemon sessions                                                          |
-| ----------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Daemon startup only                 | `--config`, `--session-db`, `--no-session`                        | Pass to `ox daemon start` / `ox daemon restart`, or set `OX_CONFIG` for configuration           |
-| Daemon trust boundary               | `--trust`                                                         | Add the workspace to [`trusted.toml`][Project Trust], or run `ox daemon start --trust`          |
-| Standalone only (all client modes)  | `--profile`, `--base-url`, `--api-key`, `--system`, `--max-turns` | Configure in `config.toml`, or pass `--no-daemon` for one-off standalone overrides              |
-| Standalone only (`ox acp --daemon`) | `--cwd`, `--model`, `--reasoning-effort`, `--mode`                | Send via ACP (`session/new`, `session/set_mode`, `session/set_config_option`), or `--no-daemon` |
+| Scope                               | Flags                                                                             | Where to configure for daemon sessions                                                          |
+| ----------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Daemon startup only                 | `--config`, `--session-db`, `--no-session`                                        | Pass to `ox daemon start` / `ox daemon restart`, or set `OX_CONFIG` for configuration           |
+| Daemon trust boundary               | `--trust`                                                                         | Add the workspace to [`trusted.toml`][Project Trust], or run `ox daemon start --trust`          |
+| Standalone only (all client modes)  | `--profile`, `--no-profile`, `--base-url`, `--api-key`, `--system`, `--max-turns` | Configure in `config.toml`, or pass `--no-daemon` for one-off standalone overrides              |
+| Standalone only (`ox acp --daemon`) | `--cwd`, `--model`, `--reasoning-effort`, `--mode`                                | Send via ACP (`session/new`, `session/set_mode`, `session/set_config_option`), or `--no-daemon` |
 
 ## Socket Resolution and Logs
 

@@ -114,6 +114,12 @@ use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
 
 pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
+pub(crate) const PROFILE_SWITCH_NOTICE_KEY: &str = "session.profile";
+pub(crate) const PROFILE_SWITCH_BUSY_MESSAGE: &str = "Cannot switch profile while a turn is active";
+pub(crate) const PROFILE_SWITCH_DAEMON_UNAVAILABLE_MESSAGE: &str =
+    "Profile switching is unavailable in daemon mode";
+pub(crate) const PROFILE_SWITCH_UNAVAILABLE_MESSAGE: &str =
+    "Profile switching is unavailable in this session";
 pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
 pub(crate) const CONCURRENCY_SWITCH_NOTICE_KEY: &str = "session.concurrency";
 pub(crate) const AUTH_LOGIN_NOTICE_KEY: &str = "auth.login";
@@ -493,6 +499,12 @@ impl App {
     #[must_use]
     pub fn with_active_model_key(mut self, key: impl Into<String>) -> Self {
         self.active_session_mut().meta.active_model_key = Some(key.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_active_profile(mut self, name: impl Into<String>) -> Self {
+        self.active_session_mut().meta.active_profile = Some(name.into());
         self
     }
 
@@ -1155,6 +1167,15 @@ impl App {
     #[must_use]
     pub fn active_model_key(&self) -> Option<&str> {
         self.active_session().meta.active_model_key.as_deref()
+    }
+
+    #[must_use]
+    pub fn active_profile(&self) -> Option<&str> {
+        self.active_session().meta.active_profile.as_deref()
+    }
+
+    pub fn set_active_profile(&mut self, name: Option<String>) {
+        self.active_session_mut().meta.active_profile = name;
     }
 
     #[must_use]

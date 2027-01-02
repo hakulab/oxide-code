@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::compaction::estimate_text_tokens;
+use crate::message::ToolSpec;
 
 pub use ox_protocol::plugin::PromptSection;
 pub use ox_protocol::session::PromptTokenBreakdown;
@@ -85,6 +86,18 @@ impl SystemPromptBuilder {
             existing.content = section.content;
         } else {
             self.sections.push(section);
+        }
+    }
+
+    /// Inserts a [`PromptSection`] right after `after_name` (or at the front when `after_name` is
+    /// absent), replacing its content in place if a section with the same name already exists.
+    pub fn insert_section_after(&mut self, after_name: &str, section: PromptSection) {
+        if let Some(existing) = self.sections.iter_mut().find(|s| s.name == section.name) {
+            existing.content = section.content;
+        } else if let Some(idx) = self.sections.iter().position(|s| s.name == after_name) {
+            self.sections.insert(idx + 1, section);
+        } else {
+            self.sections.insert(0, section);
         }
     }
 
@@ -210,6 +223,21 @@ impl SystemPromptBuilder {
                 render_template(content, &render_vars),
             ));
             true
+        }
+    }
+
+    /// Filters registered sections using an optional `allowlist` and a `denylist`.
+    ///
+    /// When `allowlist` is `Some(names)`, only sections whose names appear in `names` are kept.
+    /// Any section whose name appears in `denylist` is then removed.
+    pub fn filter_sections(&mut self, allowlist: Option<&[String]>, denylist: &[String]) {
+        if let Some(allowed) = allowlist {
+            self.sections
+                .retain(|section| allowed.iter().any(|name| name == &section.name));
+        }
+        if !denylist.is_empty() {
+            self.sections
+                .retain(|section| !denylist.iter().any(|name| name == &section.name));
         }
     }
 
@@ -377,6 +405,20 @@ fn parse_placeholder(rest: &str) -> Option<(&str, usize)> {
         return None;
     }
     Some((name, close + 2))
+}
+
+/// Returns `true` when switching prompt configuration mid-conversation invalidates a provider's
+/// prompt-prefix cache (non-empty history combined with a changed rendered `system` prompt or
+/// effective `tools` set).
+#[must_use]
+pub fn prompt_prefix_cache_invalidated(
+    has_history: bool,
+    before_system: Option<&str>,
+    after_system: Option<&str>,
+    before_tools: &[ToolSpec],
+    after_tools: &[ToolSpec],
+) -> bool {
+    has_history && (before_system != after_system || before_tools != after_tools)
 }
 
 #[cfg(test)]

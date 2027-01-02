@@ -27,7 +27,8 @@ pub use self::loader::{
     VersionCompatibility, default_bundled_package_dirs, discover_bundled_package_dirs,
 };
 pub use self::profile::{
-    AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
+    AgentProfile, ModelRoleError, ProfileError, discover_profiles_in_dir, lookup_profile,
+    parse_profile_content, parse_profile_file, resolve_model_role,
 };
 pub(crate) use self::provider::unix_secs_to_system_time;
 pub use self::provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
@@ -225,6 +226,13 @@ pub struct Config {
     /// Named agent profiles defining optional model, prompt, skills, and tool constraints.
     #[serde(default)]
     pub profiles: BTreeMap<String, AgentProfile>,
+    /// Optional default profile name applied at startup unless overridden by `--profile` or
+    /// `--no-profile`.
+    pub default_profile: Option<String>,
+    /// Logical model role aliases (`role` -> model key or `@other_role`) resolved whenever a model
+    /// reference starts with `@`.
+    #[serde(default, deserialize_with = "profile::deserialize_model_roles")]
+    pub model_roles: BTreeMap<String, String>,
     /// Optional default model key into [`Config::models`].
     pub default_model: Option<String>,
     /// Optional maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks

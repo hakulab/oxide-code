@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ox_core::agent::SystemPromptRefresher;
 use ox_core::prompt::{
     AGENTS_FILENAME, PromptSection, PromptTokenBreakdown, SystemPromptBuilder, load_instructions,
+    render_template,
 };
 use ox_core::trust::TrustDecision;
 
@@ -16,6 +17,9 @@ pub(super) struct SystemPromptInputs {
     pub(super) model: Option<String>,
     pub(super) instruction_files: Vec<PathBuf>,
     pub(super) explicit_system: Option<String>,
+    pub(super) profile_system: Option<String>,
+    pub(super) allowed_sections: Option<Vec<String>>,
+    pub(super) excluded_sections: Vec<String>,
     pub(super) plugin_sections: Vec<PromptSection>,
     pub(super) prompt_dirs: Vec<PathBuf>,
 }
@@ -64,17 +68,17 @@ fn build_system_prompt_with_breakdown(
 
     builder.extend_sections(inputs.plugin_sections.iter().cloned());
 
+    let cwd = inputs.workdir.to_string_lossy();
+    let mut vars = vec![("cwd", cwd.as_ref())];
+    if let Some(model) = model {
+        vars.push(("model", model));
+    }
+
     let mut prompt_dirs = inputs.prompt_dirs.clone();
     if inputs.trust == TrustDecision::Allowed {
         prompt_dirs.push(inputs.workdir.join(".ox").join("prompts"));
     }
     if !prompt_dirs.is_empty() {
-        let cwd = inputs.workdir.to_string_lossy();
-        let mut vars = vec![("cwd", cwd.as_ref())];
-        if let Some(model) = model {
-            vars.push(("model", model));
-        }
-
         let mut seen_prompt_dirs = BTreeSet::new();
         for dir in prompt_dirs {
             let canonical = match std::fs::canonicalize(&dir) {
@@ -100,6 +104,32 @@ fn build_system_prompt_with_breakdown(
                     "failed to apply prompt override from directory"
                 );
             }
+        }
+    }
+
+    builder.filter_sections(
+        inputs.allowed_sections.as_deref(),
+        &inputs.excluded_sections,
+    );
+
+    let explicit_trimmed = inputs
+        .explicit_system
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(explicit) = explicit_trimmed {
+        if builder.get_section("instructions").is_none() {
+            builder.insert_section_after("instructions", PromptSection::new("system", explicit));
+        }
+    } else if let Some(profile_system) = inputs.profile_system.as_deref() {
+        let trimmed = profile_system.trim();
+        if !trimmed.is_empty() {
+            let rendered_profile = render_template(trimmed, &vars);
+            builder.insert_section_after(
+                "instructions",
+                PromptSection::new("profile", rendered_profile),
+            );
         }
     }
 
@@ -144,6 +174,9 @@ mod tests {
                 model: Some(TEST_MODEL.to_owned()),
                 instruction_files: Vec::new(),
                 explicit_system: Some("Base instructions".to_owned()),
+                profile_system: None,
+                allowed_sections: None,
+                excluded_sections: Vec::new(),
                 plugin_sections: vec![skills_section],
                 prompt_dirs: Vec::new(),
             });
@@ -179,6 +212,9 @@ mod tests {
                 model: Some(TEST_MODEL.to_owned()),
                 instruction_files: Vec::new(),
                 explicit_system: Some("Base instructions".to_owned()),
+                profile_system: None,
+                allowed_sections: None,
+                excluded_sections: Vec::new(),
                 plugin_sections: Vec::new(),
                 prompt_dirs: Vec::new(),
             },
@@ -200,6 +236,9 @@ mod tests {
                 model: Some(TEST_MODEL.to_owned()),
                 instruction_files: Vec::new(),
                 explicit_system: Some("   \n\t ".to_owned()),
+                profile_system: None,
+                allowed_sections: None,
+                excluded_sections: Vec::new(),
                 plugin_sections: Vec::new(),
                 prompt_dirs: Vec::new(),
             },
@@ -228,6 +267,9 @@ mod tests {
             model: Some(TEST_MODEL.to_owned()),
             instruction_files: Vec::new(),
             explicit_system: None,
+            profile_system: None,
+            allowed_sections: None,
+            excluded_sections: Vec::new(),
             plugin_sections: plugin_sections.clone(),
             prompt_dirs: Vec::new(),
         };
@@ -395,8 +437,70 @@ mod tests {
             model: Some(TEST_MODEL.to_owned()),
             instruction_files,
             explicit_system: Some("CLI_SYSTEM".to_owned()),
+            profile_system: None,
+            allowed_sections: None,
+            excluded_sections: Vec::new(),
             plugin_sections: Vec::new(),
             prompt_dirs,
         }
+    }
+
+    #[test]
+    fn build_system_prompt_applies_profile_section_filters_and_templates() {
+        let dir = TempDir::new().expect("create temp workspace");
+        std::fs::write(dir.path().join("AGENTS.md"), "Workspace coding rules.").unwrap();
+
+        let (prompt, _, refresher) = build_system_prompt_and_refresher(SystemPromptInputs {
+            workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
+            model: Some(TEST_MODEL.to_owned()),
+            instruction_files: Vec::new(),
+            explicit_system: None,
+            profile_system: Some("Writing profile in {{cwd}} using {{model}}.".to_owned()),
+            allowed_sections: Some(vec!["skills".to_owned(), "mcp".to_owned()]),
+            excluded_sections: vec!["mcp".to_owned()],
+            plugin_sections: vec![
+                PromptSection::new("skills", "SKILLS_BODY"),
+                PromptSection::new("mcp", "MCP_BODY"),
+            ],
+            prompt_dirs: Vec::new(),
+        });
+        let prompt = prompt.expect("non-empty prompt");
+        assert!(prompt.contains(&format!(
+            "Writing profile in {} using {TEST_MODEL}.",
+            dir.path().display()
+        )));
+        assert!(prompt.contains("SKILLS_BODY"));
+        assert!(!prompt.contains("Workspace coding rules."));
+        assert!(!prompt.contains("MCP_BODY"));
+
+        let (switched_prompt, _) = refresher(TEST_MODEL_ALT);
+        let switched_prompt = switched_prompt.expect("refreshed prompt");
+        assert!(switched_prompt.contains(&format!(
+            "Writing profile in {} using {TEST_MODEL_ALT}.",
+            dir.path().display()
+        )));
+
+        // Explicit CLI `--system` overrides `profile_system` and survives when `instructions` is
+        // excluded by the active profile.
+        let (cli_overridden, _) = build_system_prompt_with_breakdown(
+            &SystemPromptInputs {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Allowed,
+                model: Some(TEST_MODEL.to_owned()),
+                instruction_files: Vec::new(),
+                explicit_system: Some("Explicit CLI system.".to_owned()),
+                profile_system: Some("Ignored profile prompt.".to_owned()),
+                allowed_sections: None,
+                excluded_sections: vec!["instructions".to_owned()],
+                plugin_sections: Vec::new(),
+                prompt_dirs: Vec::new(),
+            },
+            Some(TEST_MODEL),
+        );
+        let cli_overridden = cli_overridden.expect("explicit CLI system preserved");
+        assert!(cli_overridden.contains("Explicit CLI system."));
+        assert!(!cli_overridden.contains("Workspace coding rules."));
+        assert!(!cli_overridden.contains("Ignored profile prompt."));
     }
 }
