@@ -1,6 +1,5 @@
 ---
 source: crates/ox-tui/src/render/ui/tests/overlays.rs
-assertion_line: 146
 expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_filter\", empty_filter),])"
 ---
 === default ===
@@ -16,12 +15,12 @@ Type a prompt below and press Enter to begin (/help for commands).
 │                                                                                        │
 │ ⌕  Type to filter...                                                                   │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
-│ ›  /archive       Archive the current session and start a new session  [Commands]      │
+│ ›  /archive       Archive the current session and start a new session                  │
 │    /btw           Ask an ephemeral read-only side question without changing history    │
-│    /clear         Clear the transcript and start a new session  [Commands]             │
-│    /clear-screen  Hide earlier turns while keeping history  [Commands]                 │
-│    /compact       Compact conversation history ([focus])  [Commands]                   │
-│    /concurrency   Show or set max parallel tool calls  [Commands]                      │
+│    /clear         Clear the transcript and start a new session                         │
+│    /clear-screen  Hide earlier turns while keeping history                             │
+│    /compact       Compact conversation history ([focus])                               │
+│    /concurrency   Show or set max parallel tool calls                                  │
 │                                                                                        │
 ╰ ↑/↓ select · Enter confirm · Esc cancel ─────────────────────────────────────── ↓ 1/78 ╯
 

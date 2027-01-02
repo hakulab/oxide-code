@@ -327,16 +327,13 @@ impl App {
             };
             items.push(
                 SelectItem::new(format!("{prefix}{name}"))
-                    .with_description(spec.description.clone())
-                    .with_group("Commands"),
+                    .with_description(spec.description.clone()),
             );
             targets.push(target);
         }
 
         for &action in CommandId::ALL {
-            let mut item = SelectItem::new(action.name())
-                .with_description(action.description())
-                .with_group("Actions");
+            let mut item = SelectItem::new(action.name()).with_description(action.description());
             if let Some(shortcut) = self.format_key_sequences(action) {
                 item = item.with_shortcut(shortcut);
             }

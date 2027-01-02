@@ -775,10 +775,6 @@ fn filter_select_items_indexed<'a>(
                         .shortcut
                         .as_deref()
                         .is_some_and(|s| s.to_lowercase().contains(&needle))
-                    || item
-                        .group
-                        .as_deref()
-                        .is_some_and(|g| g.to_lowercase().contains(&needle))
                 {
                     return true;
                 }
