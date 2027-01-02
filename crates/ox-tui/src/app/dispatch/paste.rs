@@ -107,6 +107,7 @@ impl App {
                     session.activity.record_typing(now);
                 }
                 session.composer.reset_history_browsing();
+                session.composer.recompute_local_ghost();
                 None
             } else {
                 match session

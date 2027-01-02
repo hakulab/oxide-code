@@ -166,6 +166,17 @@ impl App {
             }
         }
 
+        if self.active_session().composer.has_active_ghost()
+            && matches!(
+                (key.code, key.modifiers),
+                (KeyCode::Tab | KeyCode::Right, KeyModifiers::NONE)
+            )
+        {
+            self.clear_pending_chord_at(now);
+            self.accept_ghost_suggestion(now);
+            return None;
+        }
+
         if let ChordDispatch::Handled(action) = self.dispatch_chord_or_prefix(key, prior_quit, now)
         {
             return action;
@@ -496,6 +507,14 @@ impl App {
         }
     }
 
+    fn accept_ghost_suggestion(&mut self, now: Instant) {
+        let session = self.active_session_mut();
+        if session.composer.accept_ghost_suffix() {
+            session.activity.record_typing(now);
+            self.refresh_trigger();
+        }
+    }
+
     fn insert_plain_char(&mut self, key: KeyEvent, now: Instant) {
         if let Some(ch) = plain_char(key) {
             let session = self.active_session_mut();
@@ -503,6 +522,7 @@ impl App {
             session.composer.reset_history_browsing();
             session.activity.record_typing(now);
             self.refresh_trigger();
+            self.active_session_mut().composer.recompute_local_ghost();
         }
     }
 
@@ -630,6 +650,9 @@ impl App {
                 self.active_session_mut().composer.clear_all();
                 return DismissOutcome::Consumed(None);
             }
+            if self.active_session_mut().composer.dismiss_ghost() {
+                return DismissOutcome::Consumed(None);
+            }
             _ = self.dismiss_active_hint();
             return DismissOutcome::Consumed(None);
         }
@@ -651,6 +674,9 @@ impl App {
             .is_some_and(|prefix| prefix.body.is_empty())
         {
             self.active_session_mut().composer.clear_all();
+            return DismissOutcome::Consumed(None);
+        }
+        if self.active_session_mut().composer.dismiss_ghost() {
             return DismissOutcome::Consumed(None);
         }
         if self.is_busy()

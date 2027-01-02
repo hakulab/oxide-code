@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use super::actions::{cancel_active_recap, spawn_plugin_load};
 use super::daemon_host::DaemonHostEvent;
-use super::events::{request_today_cost_refresh, spawn_diff_refresh_if_open};
+use super::events::{PromptSuggestTracker, request_today_cost_refresh, spawn_diff_refresh_if_open};
 use super::host::{CompactPrepared, PluginReloadOutcome, PreparedPlugins, RunnerHost};
 use super::statusline::StatuslineRefresher;
 use crate::app::{App, PluginLoadKind};
@@ -397,6 +397,10 @@ pub(super) enum BackgroundEvent {
     Compact(Box<CompactOutcome>),
     Recap(RecapOutcome),
     TodayCost(TodayCostOutcome),
+    PromptSuggest {
+        draft_seq: u64,
+        suggestion: Option<String>,
+    },
     DaemonSessionsLoaded(Vec<ox_daemon::DaemonSessionInfo>),
 }
 
@@ -454,6 +458,7 @@ pub(super) struct LoopState {
     pub(super) pending_injected_shells: Vec<ShellCommandOutcome>,
     pub(super) refresher: StatuslineRefresher,
     pub(super) today_cost: TodayCostTracker,
+    pub(super) prompt_suggest: PromptSuggestTracker,
     pub(super) background_tx: mpsc::UnboundedSender<BackgroundEvent>,
     pub(super) background_rx: mpsc::UnboundedReceiver<BackgroundEvent>,
     pub(super) plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
@@ -516,6 +521,7 @@ impl LoopState {
             pending_injected_shells: Vec::new(),
             refresher: StatuslineRefresher::new(),
             today_cost: TodayCostTracker::default(),
+            prompt_suggest: PromptSuggestTracker::default(),
             background_tx,
             background_rx,
             plugin_hint_rx: app.take_plugin_hint_receiver(),

@@ -14,7 +14,7 @@ use crate::app::{App, FocusTarget, NormalFocus, SessionTarget, TaskState};
 use crate::input::tokens::InlineTokenSpan;
 use crate::input::trigger::{ShellPrefix, parse_shell_prefix};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
+use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
 use crate::style::theme::RenderCtx;
 
@@ -24,9 +24,11 @@ pub(super) struct PromptedInput<'a> {
     pub(super) raw_cursor: usize,
     pub(super) prompt: &'a str,
     pub(super) placeholder: &'a str,
+    pub(super) ghost_suffix: Option<&'a str>,
     pub(super) inline_tokens: &'a [InlineTokenSpan],
     pub(super) prompt_style: Style,
     pub(super) focused: bool,
+    pub(super) ascii: bool,
 }
 
 struct CursorLayout<'a> {
@@ -103,20 +105,47 @@ pub(super) fn render_prompted_input(
         0
     };
 
+    let styles = PromptInputStyles::from_theme(ctx, spec.prompt_style);
     let raw_lines = build_prompted_input_lines(
         spec.input,
         spec.prompt,
         &continuation_pad,
         spec.placeholder,
         spec.inline_tokens,
-        PromptInputStyles::from_theme(ctx, spec.prompt_style),
+        styles,
     );
     let wrapped = wrap_lines(&raw_lines, usize::from(area.width));
-    let visible: Vec<Line<'static>> = wrapped
+    let mut visible: Vec<Line<'static>> = wrapped
         .into_iter()
         .skip(scroll_y)
         .take(usize::from(area.height))
         .collect();
+    if spec.focused
+        && !spec.input.is_empty()
+        && spec.raw_cursor == spec.input.len()
+        && let Some(ghost) = spec.ghost_suffix
+        && !ghost.is_empty()
+        && area.width > 0
+        && area.height > 0
+    {
+        let remaining = usize::from(area.width).saturating_sub(cursor_col);
+        if remaining > 0 {
+            let truncated = truncate_to_width(ghost, remaining, spec.ascii);
+            if !truncated.is_empty()
+                && let Some(last_line) = visible.last_mut()
+            {
+                let pad = cursor_col.saturating_sub(last_line.width());
+                if pad > 0 {
+                    last_line
+                        .spans
+                        .push(Span::styled(" ".repeat(pad), styles.body));
+                }
+                last_line
+                    .spans
+                    .push(Span::styled(truncated, styles.placeholder));
+            }
+        }
+    }
     frame.render_widget(Paragraph::new(visible), area);
 
     if spec.focused && area.width > 0 && area.height > 0 {
@@ -285,15 +314,22 @@ pub(super) fn render_input(
             })
             .collect()
     };
+    let ghost_suffix = if composer_focused && app.active_trigger().is_none() {
+        app.ghost_suffix()
+    } else {
+        None
+    };
     render_prompted_input(
         PromptedInput {
             input: chrome.input.body,
             raw_cursor: app.cursor().saturating_sub(body_offset),
             prompt: &chrome.input.prompt,
             placeholder: &chrome.placeholder,
+            ghost_suffix,
             inline_tokens: &inline_tokens,
             prompt_style: chrome.prompt_style,
             focused: composer_focused,
+            ascii,
         },
         ctx,
         frame,

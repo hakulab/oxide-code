@@ -21,13 +21,14 @@ use crate::plugin::{
     PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig,
     PluginDiagnostic, PluginDiagnosticStatus, PluginHint, PluginHookResult, PluginHookSubscription,
     PluginManifest, PluginNoticeSeverity, PluginServiceState, PluginServiceStatus, PromptSection,
-    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
-    ProviderWireHints, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
-    ServiceRestartResult, SessionContextSnapshot, SessionMode, StatsSummaryParams,
-    StatsSummaryResult, StatsWindow, TaskCancelParams, TaskCancelResult, TaskDetachParams,
-    TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource,
-    WireContentBlock, WireMessage, WireRole, negotiate_protocol,
+    PromptSectionsParams, PromptSectionsResult, PromptSuggestParams, PromptSuggestResult,
+    PromptWaitKind, ProtocolVersionMismatch, ProviderWireHints, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    SessionContextSnapshot, SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow,
+    TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState,
+    TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams,
+    ToolCallResult, ToolDefinition, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
+    negotiate_protocol,
 };
 use crate::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use crate::tui::{
@@ -180,6 +181,14 @@ fn v1_wire_types_tolerate_unknown_fields() {
         "PluginManifest",
         json!({ "name": "demo", "version": "0.1.0" }),
     );
+    assert_tolerates_unknown::<PromptSuggestParams>(
+        "PromptSuggestParams",
+        json!({ "draft": "cargo ", "cursor": 6 }),
+    );
+    assert_tolerates_unknown::<PromptSuggestResult>(
+        "PromptSuggestResult",
+        json!({ "suggestion": "test" }),
+    );
     assert_tolerates_unknown::<StatusLineInput>(
         "StatusLineInput",
         json!({ "model": { "id": "test-model" }, "context": { "used_tokens": 0 } }),
@@ -261,6 +270,8 @@ fn insert_plugin_schemas(schemas: &mut BTreeMap<String, Value>) {
     insert_schema::<PromptSection>(schemas, "PromptSection");
     insert_schema::<PromptSectionsParams>(schemas, "PromptSectionsParams");
     insert_schema::<PromptSectionsResult>(schemas, "PromptSectionsResult");
+    insert_schema::<PromptSuggestParams>(schemas, "PromptSuggestParams");
+    insert_schema::<PromptSuggestResult>(schemas, "PromptSuggestResult");
     insert_schema::<PromptWaitKind>(schemas, "PromptWaitKind");
     insert_schema::<ProviderWireHints>(schemas, "ProviderWireHints");
     insert_schema::<ReasoningEffort>(schemas, "ReasoningEffort");

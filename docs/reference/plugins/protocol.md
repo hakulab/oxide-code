@@ -117,7 +117,8 @@ Response:
       "permission_classifier": false,
       "stats_summary": false,
       "standing_hooks": false,
-      "provider_auth": false
+      "provider_auth": false,
+      "prompt_suggest": false
     },
     "tools": [
       {
@@ -240,6 +241,7 @@ On version mismatch, `ox` terminates the child process and reports an incompatib
 | `stats_summary`           | Supports querying aggregated usage and spend via `stats/summary`                          |
 | `standing_hooks`          | Maintains standing hooks and reports liveness via `host/standing_state`                   |
 | `provider_auth`           | Resolves dynamic provider credentials and handles interactive login via `auth/*` RPCs     |
+| `prompt_suggest`          | Provides non-blocking inline composer ghost-text suggestions via `prompt/suggest`         |
 
 ### `shutdown`
 
@@ -289,6 +291,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 | [`command/invoke`][command-invoke]         | Execute a slash command with runtime `context` and optional `view`                          |
 | [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with the event hook payload                                 |
 | [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                                             |
+| [`prompt/suggest`][prompt-suggest]         | Return an optional single-line inline composer ghost-text suggestion for the active draft   |
 | [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks                                  |
 | [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction                              |
 | [`task/cancel`][task-cancel]               | Cancel an active plugin background task by plugin-local `task_id`                           |
@@ -399,6 +402,7 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [Plugin Callbacks]: callbacks.md
 [Plugin Methods]: methods.md
 [prompt-sections]: methods.md#promptsections
+[prompt-suggest]: methods.md#promptsuggest
 [service-restart]: methods.md#servicerestart
 [stats-summary]: methods.md#statssummary
 [Subagents]: ../extensions/subagents.md#depth-enforcement-and-tool-filtering

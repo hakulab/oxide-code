@@ -40,16 +40,16 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 
 ### Cursor Movement
 
-| Key                          | Action Name         | Description                                  |
-| ---------------------------- | ------------------- | -------------------------------------------- |
-| `Left`                       | `move-cursor-left`  | Move cursor left by one character            |
-| `Right`                      | `move-cursor-right` | Move cursor right by one character           |
-| `Ctrl+Left`, `Alt+Left`      | `move-word-left`    | Move cursor left by one word                 |
-| `Ctrl+Right`, `Alt+Right`    | `move-word-right`   | Move cursor right by one word                |
-| `Home`, `Ctrl+A`, `Cmd+Left` | `move-line-start`   | Move cursor to the start of the current line |
-| `End`, `Ctrl+E`, `Cmd+Right` | `move-line-end`     | Move cursor to the end of the current line   |
-| `Ctrl+Home`, `Cmd+Up`        | `move-cursor-home`  | Move cursor to the start of the input buffer |
-| `Ctrl+End`, `Cmd+Down`       | `move-cursor-end`   | Move cursor to the end of the input buffer   |
+| Key                          | Action Name         | Description                                                                                                            |
+| ---------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `Left`                       | `move-cursor-left`  | Move cursor left by one character                                                                                      |
+| `Right`                      | `move-cursor-right` | Move cursor right by one character, or accept inline ghost-text when at the end of input with no completion popup open |
+| `Ctrl+Left`, `Alt+Left`      | `move-word-left`    | Move cursor left by one word                                                                                           |
+| `Ctrl+Right`, `Alt+Right`    | `move-word-right`   | Move cursor right by one word                                                                                          |
+| `Home`, `Ctrl+A`, `Cmd+Left` | `move-line-start`   | Move cursor to the start of the current line                                                                           |
+| `End`, `Ctrl+E`, `Cmd+Right` | `move-line-end`     | Move cursor to the end of the current line                                                                             |
+| `Ctrl+Home`, `Cmd+Up`        | `move-cursor-home`  | Move cursor to the start of the input buffer                                                                           |
+| `Ctrl+End`, `Cmd+Down`       | `move-cursor-end`   | Move cursor to the end of the input buffer                                                                             |
 
 ### Editing, Undo, and Clipboard
 
@@ -74,6 +74,8 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 | `Up`, `Ctrl+P`            | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in persistent history   |
 | `Down`, `Ctrl+N`          | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
 | `Ctrl+R`                  | `reverse-search`  | Open interactive reverse search over persistent prompt history (`Tab` toggles current project / all projects)                                                        |
+| `Tab`                     | _(contextual)_    | Accept the highlighted completion popup candidate when a popup is open, or accept inline ghost-text when at the end of input with no popup open                      |
+| `Esc`                     | `dismiss-overlay` | Dismiss an active overlay, completion popup, or inline ghost-text suggestion                                                                                         |
 | `Enter`                   | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
 | `Ctrl+Enter`, `Alt+Enter` | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering], or promote queued user messages immediately when the composer is empty               |
 | `Shift+Enter`, `Ctrl+J`   | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |

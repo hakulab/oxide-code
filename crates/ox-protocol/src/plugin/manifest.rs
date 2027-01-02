@@ -144,6 +144,9 @@ pub struct PluginCapabilities {
     /// Whether the plugin implements provider authentication (`auth/*`) RPCs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provider_auth: bool,
+    /// Whether the plugin implements inline composer suggestions via `prompt/suggest`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_suggest: bool,
 }
 
 impl PluginCapabilities {
@@ -159,6 +162,7 @@ impl PluginCapabilities {
             && !self.stats_summary
             && !self.standing_hooks
             && !self.provider_auth
+            && !self.prompt_suggest
     }
 }
 

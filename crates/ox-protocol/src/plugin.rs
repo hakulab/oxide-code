@@ -58,6 +58,9 @@ pub use self::tasks::{
     TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
 };
 
+/// Host request method sent to query inline composer ghost-text suggestions.
+pub const METHOD_PROMPT_SUGGEST: &str = "prompt/suggest";
+
 /// Wire-neutral reasoning effort level requested from a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -437,6 +440,31 @@ pub struct PromptSectionsResult {
     /// Context tags preloaded into the session by the returned prompt sections.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_tags: Vec<String>,
+}
+
+/// Parameters sent to a plugin when requesting inline composer ghost-text via `prompt/suggest`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PromptSuggestParams {
+    /// Current composer draft text.
+    pub draft: String,
+    /// Cursor byte offset within `draft`.
+    pub cursor: usize,
+    /// Optional working directory for the active session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// Optional active session identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Result returned by a plugin in response to `prompt/suggest`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PromptSuggestResult {
+    /// Optional single-line suffix or full draft completion for the composer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }
 
 /// Parameters sent to a plugin when converting an attachment via `attachment/convert`.

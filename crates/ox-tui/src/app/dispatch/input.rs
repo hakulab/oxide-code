@@ -75,21 +75,7 @@ impl App {
                 }
             }
             CommandId::KillToLineStart | CommandId::KillToLineEnd => {
-                let should_trigger_hint = {
-                    let session = self.active_session_mut();
-                    let was_multiline = session.composer.input.as_str().contains('\n');
-                    let before_len = session.composer.input.as_str().len();
-                    if apply_text_input_command(&mut session.composer.input, command) {
-                        session.composer.reset_history_browsing();
-                        session.activity.record_typing(now);
-                    }
-                    was_multiline
-                        && session.composer.input.as_str().len() < before_len
-                        && !session.composer.is_empty()
-                };
-                if should_trigger_hint {
-                    self.trigger_partial_line_kill_hint();
-                }
+                self.execute_line_kill_at(command, now);
             }
             CommandId::HistoryPrev => {
                 if self.active_session().composer.is_empty() {
@@ -114,23 +100,52 @@ impl App {
                 }
             }
             CommandId::ReverseSearch => self.open_reverse_search(),
-            other => {
-                let mutated = {
-                    let session = self.active_session_mut();
-                    let mutated = apply_text_input_command(&mut session.composer.input, other);
-                    if mutated {
-                        session.composer.reset_history_browsing();
-                        session.activity.record_typing(now);
-                    }
-                    mutated
-                };
-                if !mutated && matches!(other, CommandId::MoveCursorHome | CommandId::MoveLineStart)
-                {
-                    self.clamp_cursor_to_shell_body();
-                }
-            }
+            other => self.execute_fallback_input_command_at(other, now),
         }
         None
+    }
+
+    fn execute_line_kill_at(&mut self, command: CommandId, now: Instant) {
+        let should_trigger_hint = {
+            let session = self.active_session_mut();
+            let was_multiline = session.composer.input.as_str().contains('\n');
+            let before_len = session.composer.input.as_str().len();
+            if apply_text_input_command(&mut session.composer.input, command) {
+                session.composer.reset_history_browsing();
+                session.composer.recompute_local_ghost();
+                session.activity.record_typing(now);
+            }
+            was_multiline
+                && session.composer.input.as_str().len() < before_len
+                && !session.composer.is_empty()
+        };
+        if should_trigger_hint {
+            self.trigger_partial_line_kill_hint();
+        }
+    }
+
+    fn execute_fallback_input_command_at(&mut self, command: CommandId, now: Instant) {
+        let mutated = {
+            let session = self.active_session_mut();
+            let before_cursor = session.composer.input.cursor();
+            let mutated = apply_text_input_command(&mut session.composer.input, command);
+            if mutated {
+                session.composer.reset_history_browsing();
+                session.activity.record_typing(now);
+            }
+            if mutated || session.composer.input.cursor() != before_cursor {
+                session.composer.recompute_local_ghost();
+            }
+            mutated
+        };
+        if !mutated
+            && matches!(
+                command,
+                CommandId::MoveCursorHome | CommandId::MoveLineStart
+            )
+        {
+            self.clamp_cursor_to_shell_body();
+        }
     }
 
     fn clamp_cursor_to_shell_body(&mut self) {
@@ -140,6 +155,7 @@ impl App {
             && composer.input.cursor() < prefix.body_offset
         {
             composer.input.set_cursor(prefix.body_offset);
+            composer.recompute_local_ghost();
         }
     }
 

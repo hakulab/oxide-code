@@ -769,6 +769,90 @@ async fn refresh_dynamic_prompt_sections_returns_none_on_rpc_error() {
 }
 
 #[tokio::test]
+async fn prompt_suggest_skips_rpc_when_capability_disabled() {
+    let rpc_count = Arc::new(AtomicU64::new(0));
+    let rpc_count_ref = Arc::clone(&rpc_count);
+    let mut manifest = test_manifest("no-suggest");
+    manifest.capabilities.prompt_suggest = false;
+    let client = ScriptedPlugin::new(manifest)
+        .on_request(METHOD_PROMPT_SUGGEST, move |_| {
+            rpc_count_ref.fetch_add(1, Ordering::Relaxed);
+            ScriptedReply::Result(json!({ "suggestion": "unexpected" }))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let params = PromptSuggestParams {
+        draft: "cargo ".into(),
+        cursor: 6,
+        cwd: None,
+        session_id: None,
+    };
+    let result = client.prompt_suggest(&params).await.unwrap();
+
+    assert_eq!(result, None);
+    assert_eq!(rpc_count.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn prompt_suggest_returns_suggestion_handles_method_not_found_and_propagates_errors() {
+    let mut ok_manifest = test_manifest("suggest-ok");
+    ok_manifest.capabilities.prompt_suggest = true;
+    let ok_client = ScriptedPlugin::new(ok_manifest)
+        .on_request(METHOD_PROMPT_SUGGEST, |params| {
+            if params.get("draft").and_then(Value::as_str) == Some("cargo ")
+                && params.get("cursor").and_then(Value::as_u64) == Some(6)
+                && params.get("cwd").and_then(Value::as_str) == Some("/home/u/src/app")
+                && params.get("session_id").and_then(Value::as_str) == Some("session-42")
+            {
+                ScriptedReply::Result(json!({ "suggestion": "test --workspace" }))
+            } else {
+                ScriptedReply::Error(RpcError::invalid_params("unexpected params"))
+            }
+        })
+        .connect()
+        .await
+        .unwrap();
+    let params = PromptSuggestParams {
+        draft: "cargo ".into(),
+        cursor: 6,
+        cwd: Some(PathBuf::from("/home/u/src/app")),
+        session_id: Some("session-42".into()),
+    };
+
+    assert_eq!(
+        ok_client.prompt_suggest(&params).await.unwrap(),
+        Some("test --workspace".into())
+    );
+
+    let mut missing_manifest = test_manifest("suggest-missing");
+    missing_manifest.capabilities.prompt_suggest = true;
+    let missing_client = ScriptedPlugin::new(missing_manifest)
+        .on_request(METHOD_PROMPT_SUGGEST, |_| {
+            ScriptedReply::Error(RpcError::method_not_found(METHOD_PROMPT_SUGGEST))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    assert_eq!(missing_client.prompt_suggest(&params).await.unwrap(), None);
+
+    let mut err_manifest = test_manifest("suggest-err");
+    err_manifest.capabilities.prompt_suggest = true;
+    let err_client = ScriptedPlugin::new(err_manifest)
+        .on_request(METHOD_PROMPT_SUGGEST, |_| {
+            ScriptedReply::Error(RpcError::new(-32603, "internal error"))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let err = err_client.prompt_suggest(&params).await.unwrap_err();
+    assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
+}
+
+#[tokio::test]
 async fn compaction_rpc_and_find_compactor() {
     let mut compactor_manifest = test_manifest("compactor");
     compactor_manifest.compaction = true;

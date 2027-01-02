@@ -14,6 +14,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 | [`command/invoke`][command-invoke]         | Execute a slash command with runtime `context` and optional `view`        |
 | [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with the event hook payload               |
 | [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                           |
+| [`prompt/suggest`][prompt-suggest]         | Return an optional inline composer ghost-text suggestion for the draft    |
 | [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral content blocks        |
 | [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction            |
 | [`task/cancel`][task-cancel]               | Request cancellation of an active plugin-managed background task          |
@@ -316,6 +317,42 @@ Response:
   }
 }
 ```
+
+## `prompt/suggest`
+
+Optional request that returns an inline single-line ghost-text suggestion for the interactive TUI composer. Plugins advertise support by setting `"prompt_suggest": true` in their manifest `capabilities`. When no loaded plugin advertises `prompt_suggest`, the host issues no `prompt/suggest` requests.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "method": "prompt/suggest",
+  "params": {
+    "draft": "cargo ",
+    "cursor": 6,
+    // Optional (omitted when unset)
+    "cwd": "/workspace",
+    "session_id": "session-1"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "result": {
+    // Optional suffix or full draft completion (omitted or null for no suggestion)
+    "suggestion": "test --workspace"
+  }
+}
+```
+
+If a plugin returns a full draft starting with `draft`, the TUI strips the `draft` prefix before rendering. Suggestions are truncated before the first newline, stripped of control characters, and discarded when the composer draft or cursor changes before the response arrives. Returning `-32601` (`method not found`) is treated as no suggestion.
 
 ## `attachment/convert`
 
@@ -763,6 +800,7 @@ Response:
 [plugin-ui-views]: ui.md#fullscreen-plugin-view-shell
 [Project Trust]: ../core/trust.md
 [prompt-sections]: #promptsections
+[prompt-suggest]: #promptsuggest
 [service-restart]: #servicerestart
 [Sessions]: ../core/sessions.md#storage-and-session-lifecycle
 [stats-summary]: #statssummary
