@@ -78,10 +78,9 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
-    LiveSessionBadge, LocalNotice, NormalFocus, PendingPluginUiRequest, PendingSubmit,
-    PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState, RewindMode,
-    RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
-    UserMessage, UserMessagePart,
+    LocalNotice, NormalFocus, PendingPluginUiRequest, PendingSubmit, PluginRestartStatus,
+    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId,
+    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart,
 };
 #[cfg(test)]
 pub use self::types::{
@@ -89,8 +88,8 @@ pub use self::types::{
     PERMISSION_TYPING_RECENCY, QUIT_CONFIRM_WINDOW,
 };
 pub(crate) use self::types::{
-    CachedEntryViewerLines, DaemonModelOption, EntryViewerCacheKey, PendingCompact, PluginLoadKind,
-    ViewerLinesCache,
+    CachedEntryViewerLines, DaemonModelOption, EntryViewerCacheKey, LiveSessionBadge,
+    PendingCompact, PluginLoadKind, ViewerLinesCache,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::{CommandRegistry, DaemonCommandSpec};
@@ -808,7 +807,7 @@ impl App {
     ) {
         let message = match persist_setting {
             Some((config_key, value)) => {
-                format!("{summary} (session only, set {config_key} = \"{value}\" in config.toml)")
+                format!(r#"{summary} (session only, set {config_key} = "{value}" in config.toml)"#)
             }
             None => format!("{summary} (session only)"),
         };

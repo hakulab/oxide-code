@@ -247,14 +247,14 @@ fn register_allows_custom_commands_and_overlays() {
     registry.register("pick", "Open a selector overlay", |args| {
         CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
             args,
-            vec!["one".into(), "two".into()],
+            ["one", "two"],
         )))
     });
 
     assert_eq!(
         registry.dispatch_stateless("/pick Choose"),
         Some(CommandEffect::Local(LocalEffect::OpenOverlay(
-            Overlay::select("Choose", vec!["one".into(), "two".into()])
+            Overlay::select("Choose", ["one", "two"])
         )))
     );
     assert!(registry.specs().iter().any(|spec| spec.name == "pick"));
@@ -266,7 +266,7 @@ fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
     registry.register("pick", "Open a selector overlay", |args| {
         CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
             args,
-            vec!["one".into(), "two".into()],
+            ["one", "two"],
         )))
     });
     registry.register_alias("p", "pick");
@@ -281,7 +281,7 @@ fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
     assert_eq!(
         registry.dispatch_stateless("/p Choose"),
         Some(CommandEffect::Local(LocalEffect::OpenOverlay(
-            Overlay::select("Choose", vec!["one".into(), "two".into()])
+            Overlay::select("Choose", ["one", "two"])
         )))
     );
 

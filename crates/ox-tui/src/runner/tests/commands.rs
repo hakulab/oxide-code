@@ -1798,7 +1798,7 @@ async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
     assert!(model_notice.message.contains("xhigh -> medium"));
     assert!(
         model_notice.message.contains("session only")
-            && model_notice.message.contains("default_model = \"alt\"")
+            && model_notice.message.contains(r#"default_model = "alt""#)
             && model_notice.message.contains("config.toml"),
         "{}",
         model_notice.message
@@ -1812,7 +1812,7 @@ async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
         effort_notice.message.contains("session only")
             && effort_notice
                 .message
-                .contains("models.alt.reasoning_effort = \"medium\"")
+                .contains(r#"models.alt.reasoning_effort = "medium""#)
             && effort_notice.message.contains("config.toml"),
         "{}",
         effort_notice.message

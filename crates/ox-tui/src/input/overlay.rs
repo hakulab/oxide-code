@@ -343,137 +343,134 @@ pub enum OverlayOutcome {
 }
 
 impl Overlay {
-    pub fn select(title: impl Into<String>, items: Vec<String>) -> Self {
-        Self::select_with_selected(title, items, 0)
-    }
-
-    pub fn select_items(title: impl Into<String>, items: Vec<SelectItem>) -> Self {
-        Self::select_with_options(title, items, None, false)
-    }
-
-    pub fn select_with_options(
+    #[must_use]
+    pub fn select(
         title: impl Into<String>,
-        items: Vec<SelectItem>,
-        placeholder: Option<String>,
-        allow_custom: bool,
+        items: impl IntoIterator<Item = impl Into<SelectItem>>,
     ) -> Self {
         Self::Select {
             title: title.into(),
-            list: FilterableList::new(items),
+            list: FilterableList::new(items.into_iter().map(Into::into).collect()),
             details: Vec::new(),
             filterable: true,
-            allow_custom,
-            placeholder,
-        }
-    }
-
-    pub fn select_with_selected(
-        title: impl Into<String>,
-        items: Vec<String>,
-        selected: usize,
-    ) -> Self {
-        Self::select_with_details(title, items, selected, Vec::new())
-    }
-
-    pub fn select_with_details(
-        title: impl Into<String>,
-        items: Vec<String>,
-        selected: usize,
-        details: Vec<String>,
-    ) -> Self {
-        Self::select_inner(title, items, selected, details, true)
-    }
-
-    pub fn select_non_filterable(
-        title: impl Into<String>,
-        items: Vec<String>,
-        selected: usize,
-        details: Vec<String>,
-    ) -> Self {
-        Self::select_inner(title, items, selected, details, false)
-    }
-
-    fn select_inner(
-        title: impl Into<String>,
-        items: Vec<String>,
-        selected: usize,
-        details: Vec<String>,
-        filterable: bool,
-    ) -> Self {
-        let mut list = FilterableList::new(items.into_iter().map(SelectItem::from).collect());
-        if !list.items.is_empty() {
-            list.selected = selected.min(list.items.len() - 1);
-        }
-        Self::Select {
-            title: title.into(),
-            list,
-            details,
-            filterable,
             allow_custom: false,
             placeholder: None,
         }
     }
 
-    /// Defaults to `Yes` (`true`).
-    pub fn confirm(title: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::confirm_with_default(title, message, true)
+    #[must_use]
+    pub fn with_selected(mut self, selected: usize) -> Self {
+        if let Self::Select { list, .. } = &mut self {
+            if !list.items.is_empty() {
+                list.selected = selected.min(list.items.len() - 1);
+            }
+        } else {
+            debug_assert!(false, "Overlay::with_selected requires Overlay::Select");
+        }
+        self
     }
 
-    pub fn confirm_with_default(
-        title: impl Into<String>,
-        message: impl Into<String>,
-        default_selected: bool,
-    ) -> Self {
+    #[must_use]
+    pub fn with_details(mut self, details: Vec<String>) -> Self {
+        if let Self::Select { details: slot, .. } = &mut self {
+            *slot = details;
+        } else {
+            debug_assert!(false, "Overlay::with_details requires Overlay::Select");
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn non_filterable(mut self) -> Self {
+        if let Self::Select { filterable, .. } = &mut self {
+            *filterable = false;
+        } else {
+            debug_assert!(false, "Overlay::non_filterable requires Overlay::Select");
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_placeholder(mut self, placeholder: Option<String>) -> Self {
+        if let Self::Select {
+            placeholder: slot, ..
+        } = &mut self
+        {
+            *slot = placeholder;
+        } else {
+            debug_assert!(false, "Overlay::with_placeholder requires Overlay::Select");
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_allow_custom(mut self, allow_custom: bool) -> Self {
+        if let Self::Select {
+            allow_custom: slot, ..
+        } = &mut self
+        {
+            *slot = allow_custom;
+        } else {
+            debug_assert!(false, "Overlay::with_allow_custom requires Overlay::Select");
+        }
+        self
+    }
+
+    /// Defaults to `Yes` (`true`).
+    #[must_use]
+    pub fn confirm(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Confirm {
             title: title.into(),
             message: message.into(),
-            selected: default_selected,
+            selected: true,
             confirm_label: "[Yes]".into(),
             cancel_label: "[No]".into(),
             scroll: TopScrollState::new(),
         }
     }
 
-    pub fn confirm_with_labels(
-        title: impl Into<String>,
-        message: impl Into<String>,
-        default_selected: bool,
+    #[must_use]
+    pub fn with_default(mut self, default_selected: bool) -> Self {
+        if let Self::Confirm { selected, .. } = &mut self {
+            *selected = default_selected;
+        } else {
+            debug_assert!(false, "Overlay::with_default requires Overlay::Confirm");
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_labels(
+        mut self,
         confirm_label: impl Into<String>,
         cancel_label: impl Into<String>,
     ) -> Self {
-        Self::Confirm {
-            title: title.into(),
-            message: message.into(),
-            selected: default_selected,
-            confirm_label: confirm_label.into(),
-            cancel_label: cancel_label.into(),
-            scroll: TopScrollState::new(),
+        if let Self::Confirm {
+            confirm_label: confirm_slot,
+            cancel_label: cancel_slot,
+            ..
+        } = &mut self
+        {
+            *confirm_slot = confirm_label.into();
+            *cancel_slot = cancel_label.into();
+        } else {
+            debug_assert!(false, "Overlay::with_labels requires Overlay::Confirm");
         }
+        self
     }
 
     /// Defaults to `PermissionChoice::AllowOnce`.
+    #[must_use]
     pub fn permission(
         title: impl Into<String>,
         message: impl Into<String>,
         allow_session: bool,
         session_rule: Option<String>,
     ) -> Self {
-        Self::permission_with_arguments(title, message, None, allow_session, session_rule)
-    }
-
-    /// Defaults to `PermissionChoice::AllowOnce` and renders `arguments` as literal inline code
-    /// separately from Markdown `message`.
-    pub fn permission_with_arguments(
-        title: impl Into<String>,
-        message: impl Into<String>,
-        arguments: Option<String>,
-        allow_session: bool,
-        session_rule: Option<String>,
-    ) -> Self {
         Self::Permission {
             title: title.into(),
             message: message.into(),
-            arguments,
+            arguments: None,
             allow_session,
             session_rule,
             selected: PermissionChoice::AllowOnce,
@@ -481,6 +478,24 @@ impl Overlay {
         }
     }
 
+    /// Renders `arguments` as literal inline code separately from Markdown `message`.
+    #[must_use]
+    pub fn with_arguments(mut self, arguments: Option<String>) -> Self {
+        if let Self::Permission {
+            arguments: slot, ..
+        } = &mut self
+        {
+            *slot = arguments;
+        } else {
+            debug_assert!(
+                false,
+                "Overlay::with_arguments requires Overlay::Permission"
+            );
+        }
+        self
+    }
+
+    #[must_use]
     pub fn input(title: impl Into<String>) -> Self {
         Self::Input {
             title: title.into(),
@@ -489,6 +504,7 @@ impl Overlay {
         }
     }
 
+    #[must_use]
     pub fn help(
         title: impl Into<String>,
         entries: Vec<HelpEntry>,
@@ -510,6 +526,7 @@ impl Overlay {
         }
     }
 
+    #[must_use]
     pub fn info(title: impl Into<String>, body: impl Into<String>, streaming: bool) -> Self {
         Self::Info {
             title: title.into(),
@@ -1194,14 +1211,8 @@ mod tests {
 
     #[test]
     fn select_filters_navigates_and_picks_item() {
-        let mut overlay = Overlay::select(
-            "Choose model",
-            vec![
-                TEST_MODEL.into(),
-                "alpha-model".into(),
-                TEST_MODEL_ALT.into(),
-            ],
-        );
+        let mut overlay =
+            Overlay::select("Choose model", [TEST_MODEL, "alpha-model", TEST_MODEL_ALT]);
 
         assert_eq!(overlay.filtered_items().len(), 3);
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
@@ -1488,10 +1499,7 @@ mod tests {
 
     #[test]
     fn select_cycles_on_ctrl_r_and_ignores_unbound_alt() {
-        let mut overlay = Overlay::select(
-            "History",
-            vec!["alpha".into(), "beta".into(), "gamma".into()],
-        );
+        let mut overlay = Overlay::select("History", ["alpha", "beta", "gamma"]);
 
         overlay.handle_key(alt('x'));
         assert_eq!(overlay.filtered_items(), vec!["alpha", "beta", "gamma"]);
@@ -1523,12 +1531,7 @@ mod tests {
     fn select_supports_cursor_editing_and_ctrl_navigation() {
         let mut overlay = Overlay::select(
             "Choose item",
-            vec![
-                "alpha-one".into(),
-                "alpha-two".into(),
-                "beta-one".into(),
-                "café-two".into(),
-            ],
+            ["alpha-one", "alpha-two", "beta-one", "café-two"],
         );
 
         assert_eq!(overlay.handle_key(ctrl('n')), None);
@@ -1599,7 +1602,7 @@ mod tests {
                 .with_group("Actions"),
         ];
 
-        let mut overlay = Overlay::select_items("Command Palette", items.clone());
+        let mut overlay = Overlay::select("Command Palette", items.clone());
         assert_eq!(overlay.filtered_select_items().len(), 3);
 
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
@@ -1630,12 +1633,9 @@ mod tests {
             Some(OverlayOutcome::Dismissed)
         );
 
-        let mut custom = Overlay::select_with_options(
-            "Pick or type",
-            items,
-            Some("Filter or enter custom...".into()),
-            true,
-        );
+        let mut custom = Overlay::select("Pick or type", items)
+            .with_placeholder(Some("Filter or enter custom...".into()))
+            .with_allow_custom(true);
         for ch in "brand-new".chars() {
             custom.handle_key(key(ch));
         }
@@ -1657,7 +1657,7 @@ mod tests {
         ];
 
         for query in ["/stats", "/sta", "stats", "sts", "ox-plugin-stats"] {
-            let mut overlay = Overlay::select_items("Command Palette", items.clone());
+            let mut overlay = Overlay::select("Command Palette", items.clone());
             for ch in query.chars() {
                 overlay.handle_key(key(ch));
             }
@@ -1781,24 +1781,19 @@ mod tests {
             ),
             (
                 "select_non_filterable",
-                Overlay::select_non_filterable(
-                    "Session Mode",
-                    vec!["Manual".into(), "Plan".into()],
-                    0,
-                    Vec::new(),
-                ),
+                Overlay::select("Session Mode", ["Manual", "Plan"]).non_filterable(),
                 DismissPolicy::EscOrQ,
                 true,
             ),
             (
                 "select_filterable",
-                Overlay::select("Model", vec!["alpha".into(), "beta".into()]),
+                Overlay::select("Model", ["alpha", "beta"]),
                 DismissPolicy::EscOnly,
                 false,
             ),
             (
                 "select_structured",
-                Overlay::select_items("Palette", Vec::new()),
+                Overlay::select("Palette", Vec::<SelectItem>::new()),
                 DismissPolicy::EscOnly,
                 false,
             ),
@@ -1850,12 +1845,9 @@ mod tests {
 
     #[test]
     fn non_filterable_select_handles_navigation_bounds_and_empty_items() {
-        let mut mode_picker = Overlay::select_non_filterable(
-            "Session Mode",
-            vec!["Manual".into(), "Plan".into(), "Auto".into()],
-            99,
-            Vec::new(),
-        );
+        let mut mode_picker = Overlay::select("Session Mode", ["Manual", "Plan", "Auto"])
+            .with_selected(99)
+            .non_filterable();
         assert_eq!(mode_picker.handle_key(key('z')), None);
         assert_eq!(mode_picker.filtered_items(), vec!["Manual", "Plan", "Auto"]);
         // Initial out-of-bounds `selected = 99` clamps to index 2 ("Auto"), and moving down clamps.
@@ -1888,7 +1880,9 @@ mod tests {
             })
         );
 
-        let mut empty_picker = Overlay::select_non_filterable("Empty", Vec::new(), 3, Vec::new());
+        let mut empty_picker = Overlay::select("Empty", Vec::<String>::new())
+            .with_selected(3)
+            .non_filterable();
         assert_eq!(empty_picker.handle_key(key('j')), None);
         assert_eq!(empty_picker.handle_key(key('k')), None);
         assert_eq!(empty_picker.handle_key(key(KeyCode::Enter)), None);

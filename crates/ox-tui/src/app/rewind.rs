@@ -186,7 +186,9 @@ impl App {
         let file_word = crate::pluralize(file_count, "file", "files");
         let title = format!("Rewind ({file_count} {file_word} modified)");
         self.open_overlay_with_kind(
-            Overlay::select_non_filterable(title, items, 0, details),
+            Overlay::select(title, items)
+                .with_details(details)
+                .non_filterable(),
             OverlayKind::RewindModeSelect {
                 turn_index,
                 prefill,
@@ -240,7 +242,9 @@ impl App {
         let file_word = crate::pluralize(conflict_count, "file", "files");
         let title = format!("External edits detected ({conflict_count} {file_word})");
         self.open_overlay_with_kind(
-            Overlay::select_non_filterable(title, items, 0, details),
+            Overlay::select(title, items)
+                .with_details(details)
+                .non_filterable(),
             OverlayKind::RewindConflictConfirm {
                 turn_index,
                 prefill,

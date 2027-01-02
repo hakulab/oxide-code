@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
@@ -2458,7 +2459,13 @@ fn buffered_citations_flush_at_turn_end_without_corrupting_midstream_text_and_ma
         messages: final_messages.clone(),
     });
 
-    let expected_assistant = "First part. Second part.\n\nSources:\n- [Doc A](https://example.test/a)\n- [Doc B](https://example.test/b)";
+    let expected_assistant = indoc! {"
+        First part. Second part.
+
+        Sources:
+        - [Doc A](https://example.test/a)
+        - [Doc B](https://example.test/b)"
+    };
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::Assistant(expected_assistant.into()))

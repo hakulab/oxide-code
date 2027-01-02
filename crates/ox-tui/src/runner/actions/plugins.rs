@@ -517,7 +517,7 @@ pub(in crate::runner) async fn apply_plugin_load_outcome<B, H>(
     reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
 
     if let Some(pending) = pending_submit
-        && !app.is_busy()
+        && !app.root_is_busy()
     {
         let messages = app.submit_user_blocks_with_display(
             pending.content,

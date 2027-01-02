@@ -11,13 +11,14 @@ use futures_util::stream;
 use ox_core::agent::{
     Agent, AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, SteeringReceiver,
 };
-use ox_core::client::StopReason;
+use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     METHOD_SERVICE_RESTART, NoopHostCallback, PluginCapabilities, PluginClient, PluginManifest,
     RpcError, ServiceRestartResult,
 };
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL};
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use ratatui::Terminal;
@@ -26,13 +27,13 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::actions::{
-    apply_service_restart_outcome, apply_single_plugin_task_outcome,
+    apply_plugin_load_outcome, apply_service_restart_outcome, apply_single_plugin_task_outcome,
     reconcile_session_mode_after_plugin_load, spawn_service_restart, spawn_single_plugin_reload,
 };
 use super::super::{
-    BackgroundEvent, PluginReloadOutcome, PluginReloader, PreparedPlugins, ServiceRestartOutcome,
-    ServiceRestartTaskOutcome, SinglePluginPayload, SinglePluginReloadOutcome,
-    SinglePluginTaskOutcome, run_loop,
+    ActiveTurn, BackgroundEvent, PluginLoadOutcome, PluginReloadOutcome, PluginReloader,
+    PreparedPluginPayload, PreparedPlugins, ServiceRestartOutcome, ServiceRestartTaskOutcome,
+    SinglePluginPayload, SinglePluginReloadOutcome, SinglePluginTaskOutcome, run_loop,
 };
 use super::{
     RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost, wait_for_frame, wait_for_frame_containing,
@@ -1048,6 +1049,62 @@ async fn service_restart_refreshes_dynamic_prompt_sections() {
         .expect("refreshed dynamic prompt sections must be forwarded");
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].content, "Refreshed MCP prompt after restart");
+}
+
+#[tokio::test]
+async fn apply_plugin_load_outcome_dispatches_queued_root_prompt_while_busy_subagent_focused() {
+    let mut app = App::new(TEST_MODEL);
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-1".into(),
+        description: "audit".into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: Usage::default(),
+        lifecycle: SpawnLifecycle::Persistent,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("sub-1".into()),
+    }));
+    app.begin_plugin_load(PluginLoadKind::Startup);
+    app.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "queued for root".into(),
+            citations: Vec::new(),
+        }],
+        Vec::new(),
+        None,
+    );
+    assert!(app.focus_subagent("worker-1"));
+    assert!(app.is_busy());
+    assert!(!app.root_is_busy());
+
+    let started = Arc::new(Mutex::new(Vec::<Vec<Message>>::new()));
+    let started_cb = Arc::clone(&started);
+    let mut host = TestHost::<TestBackend> {
+        start_turn: Box::new(move |messages, _steering, _cancel| {
+            started_cb.lock().expect("lock").push(messages);
+            Box::pin(stream::pending())
+        }),
+        ..TestHost::default()
+    };
+    let mut active_turn = ActiveTurn::default();
+    let outcome = PluginLoadOutcome {
+        kind: PluginLoadKind::Startup,
+        payload: PreparedPluginPayload::InPlace(PluginReloadOutcome {
+            plugins: Vec::new(),
+            failed: Vec::new(),
+        }),
+    };
+
+    apply_plugin_load_outcome(&mut app, outcome, &mut active_turn, &mut host).await;
+
+    let recorded = started.lock().expect("lock");
+    assert_eq!(recorded.len(), 1, "queued root prompt must dispatch");
+    assert_eq!(recorded[0], vec![Message::user("queued for root")]);
+    assert!(active_turn.stream.is_some());
+    assert!(app.root_is_busy());
 }
 
 async fn wait_for_prepare(started_rx: &mut mpsc::UnboundedReceiver<bool>) -> bool {

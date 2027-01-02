@@ -675,7 +675,7 @@ fn list_position_indicator_handles_empty_fit_and_overflow_bounds() {
 #[test]
 fn single_item_select_omits_vertical_nav_hint() {
     let app = App::new(TEST_MODEL);
-    let overlay = Overlay::select("Single", vec!["only-choice".into()]);
+    let overlay = Overlay::select("Single", ["only-choice"]);
     let theme = Theme::default();
     let ctx = RenderCtx {
         width: 60,
@@ -812,7 +812,7 @@ fn select_overlay_hints_adapt_for_empty_structured_custom_and_placeholder_states
         expanded: false,
     };
 
-    let empty_select = Overlay::select("Pick", Vec::new());
+    let empty_select = Overlay::select("Pick", Vec::<String>::new());
     let select_h = overlay_height(&app, &empty_select, ctx, 12, false);
     let select_text = draw_overlay_text(&app, &empty_select, ctx, 60, select_h);
     assert!(
@@ -820,7 +820,7 @@ fn select_overlay_hints_adapt_for_empty_structured_custom_and_placeholder_states
         "empty Select overlay must omit Enter confirm:\n{select_text}"
     );
 
-    let empty_palette = Overlay::select_items("Command Palette", Vec::new());
+    let empty_palette = Overlay::select("Command Palette", Vec::<SelectItem>::new());
     let palette_h = overlay_height(&app, &empty_palette, ctx, 12, false);
     let palette_text = draw_overlay_text(&app, &empty_palette, ctx, 60, palette_h);
     assert!(
@@ -828,7 +828,7 @@ fn select_overlay_hints_adapt_for_empty_structured_custom_and_placeholder_states
         "empty structured Select overlay must omit Enter hint:\n{palette_text}"
     );
 
-    let structured_select = Overlay::select_items(
+    let structured_select = Overlay::select(
         "Command Palette",
         vec![SelectItem::new("/btw").with_description("Ask side question")],
     );
@@ -839,12 +839,12 @@ fn select_overlay_hints_adapt_for_empty_structured_custom_and_placeholder_states
         "non-empty structured Select entry must show Enter confirm:\n{structured_text}"
     );
 
-    let mut custom_select = Overlay::select_with_options(
+    let mut custom_select = Overlay::select(
         "Custom Picker",
         vec![SelectItem::new("Alpha").with_group("Choices")],
-        Some("Filter or type custom...".into()),
-        true,
-    );
+    )
+    .with_placeholder(Some("Filter or type custom...".into()))
+    .with_allow_custom(true);
     let custom_empty_h = overlay_height(&app, &custom_select, ctx, 12, false);
     let custom_empty_text = draw_overlay_text(&app, &custom_select, ctx, 60, custom_empty_h);
     assert!(
@@ -865,8 +865,7 @@ fn select_overlay_hints_adapt_for_empty_structured_custom_and_placeholder_states
         "allow_custom with unmatched query must show Enter submit:\n{custom_typed_text}"
     );
 
-    let mut no_custom =
-        Overlay::select_with_options("Strict Picker", vec![SelectItem::new("Alpha")], None, false);
+    let mut no_custom = Overlay::select("Strict Picker", vec![SelectItem::new("Alpha")]);
     for ch in "zzz".chars() {
         _ = no_custom.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     }
@@ -881,7 +880,7 @@ fn select_overlay_hints_adapt_for_empty_structured_custom_and_placeholder_states
         "allow_custom: false must omit Enter submit:\n{strict_text}"
     );
 
-    let generic_select = Overlay::select("Pick item", vec!["one".into()]);
+    let generic_select = Overlay::select("Pick item", ["one"]);
     let generic_h = overlay_height(&app, &generic_select, ctx, 12, false);
     let generic_text = draw_overlay_text(&app, &generic_select, ctx, 60, generic_h);
     assert!(
@@ -913,7 +912,7 @@ fn short_viewport_searchable_list_keeps_selected_item_visible_and_omits_rows_whe
         expanded: false,
     };
     let items: Vec<String> = (0..10).map(|i| format!("choice-{i:02}")).collect();
-    let overlay = Overlay::select_with_selected("Pick", items, 8);
+    let overlay = Overlay::select("Pick", items).with_selected(8);
 
     // Height 6: 2 border rows + 2 search header rows + 2 item rows.
     let (short_text, short_hits) = draw_overlay(&app, &overlay, ctx, 50, 6);

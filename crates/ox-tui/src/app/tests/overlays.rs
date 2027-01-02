@@ -62,7 +62,7 @@ fn handle_key_routes_slash_commands_and_overlays() {
     app.commands_mut().register("pick", "Pick an option", |_| {
         CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
             "Options",
-            vec!["alpha".into(), "beta".into()],
+            ["alpha", "beta"],
         )))
     });
     type_text(&mut app, "/pick");
@@ -73,7 +73,7 @@ fn handle_key_routes_slash_commands_and_overlays() {
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
 
-    app.open_overlay(Overlay::select("Pick", vec!["one".into(), "two".into()]));
+    app.open_overlay(Overlay::select("Pick", ["one", "two"]));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.overlay().is_none());
@@ -1123,7 +1123,7 @@ fn permission_typing_guard_queue_promotion_and_non_leak() {
         .register("pick", "Pick an option", |_| {
             CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
                 "Options",
-                vec!["one".into()],
+                ["one"],
             )))
         });
     cleared.type_str("/pick");
@@ -1327,7 +1327,7 @@ fn theme_picker_live_previews_reverts_on_esc_and_applies_session_only_on_enter()
     assert!(notice.message.contains("ocean"), "{}", notice.message);
     assert!(
         notice.message.contains("session only")
-            && notice.message.contains("theme = \"ocean\"")
+            && notice.message.contains(r#"theme = "ocean""#)
             && notice.message.contains("config.toml"),
         "{}",
         notice.message
@@ -2039,6 +2039,91 @@ fn host_list_commands_returns_live_commands_and_allowlisted_actions() {
             .actions
             .iter()
             .any(|act| act.id == CommandId::Quit.name() || act.id == CommandId::OpenPalette.name())
+    );
+}
+
+#[test]
+fn open_overlay_closes_fullscreen_so_permission_prompts_are_not_stalled() {
+    let mut app = test_app();
+    let view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
+        "title": "Stats",
+        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
+    }))
+    .expect("valid view");
+    app.open_plugin_view(
+        "stats".into(),
+        "stats".into(),
+        view,
+        String::new(),
+        (80, 24),
+    );
+    assert!(app.fullscreen().is_some());
+
+    app.open_overlay(Overlay::info("Plugin output", "done", false));
+
+    assert!(app.fullscreen().is_none());
+    assert!(app.overlay().is_some());
+
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "ls" }),
+        None,
+        reply_tx,
+    ));
+    assert!(app.active_permission_prompt().is_none());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.has_active_permission_overlay());
+    assert!(app.active_permission_prompt().is_some());
+}
+
+#[test]
+fn open_overlay_while_fullscreen_has_queued_permission_preserves_queue_until_dismiss() {
+    let mut app = test_app();
+    let view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
+        "title": "Stats",
+        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
+    }))
+    .expect("valid view");
+    app.open_plugin_view(
+        "stats".into(),
+        "stats".into(),
+        view,
+        String::new(),
+        (80, 24),
+    );
+    let (reply_tx, mut reply_rx) = tokio::sync::oneshot::channel();
+    app.permissions
+        .queued
+        .push_back(PendingPermissionRequest::new(
+            "bash",
+            json!({ "command": "ls" }),
+            None,
+            reply_tx,
+        ));
+
+    app.open_overlay(Overlay::info("Plugin output", "done", false));
+
+    assert!(app.fullscreen().is_none());
+    assert!(app.overlay().is_some());
+    assert!(
+        app.active_permission_prompt().is_none(),
+        "closing fullscreen inside replace_overlay must not promote a queued permission beneath the new overlay"
+    );
+    assert!(
+        app.pending_permission_for(&crate::app::SessionTarget::Root)
+            .is_some(),
+        "queued permission must remain pending until the new overlay is dismissed"
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.has_active_permission_overlay());
+    assert!(app.active_permission_prompt().is_some());
+    assert_eq!(app.handle_key(key('y')), None);
+    assert_eq!(
+        reply_rx.try_recv().expect("permission decision"),
+        ox_core::hooks::PermissionDecision::Allow
     );
 }
 

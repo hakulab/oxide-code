@@ -116,30 +116,36 @@ async fn prompt_suggest_upgrades_local_ghost_and_discards_stale_or_cross_session
 
 #[tokio::test]
 async fn prompt_suggest_preserves_local_ghost_on_rpc_error_and_none() {
-    let plugin = connect_suggest_plugin("err-plugin", true, |_| {
-        ScriptedReply::Error(RpcError::new(-32603, "backend unavailable"))
-    })
-    .await;
+    for (label, is_error) in [("rpc error", true), ("null suggestion", false)] {
+        let plugin = connect_suggest_plugin("err-plugin", true, move |_| {
+            if is_error {
+                ScriptedReply::Error(RpcError::new(-32603, "backend unavailable"))
+            } else {
+                ScriptedReply::Result(json!({ "suggestion": null }))
+            }
+        })
+        .await;
 
-    let mut app = test_app().with_plugins(vec![plugin]);
-    app.push_history_entry("cargo check --all");
-    let mut host: TestHost<'_, TestBackend> = TestHost::default();
-    let mut state = LoopState::new((80, 24), &mut app, &host);
+        let mut app = test_app().with_plugins(vec![plugin]);
+        app.push_history_entry("cargo check --all");
+        let mut host: TestHost<'_, TestBackend> = TestHost::default();
+        let mut state = LoopState::new((80, 24), &mut app, &host);
 
-    for ch in "cargo ".chars() {
-        app.handle_key(key(ch));
+        for ch in "cargo ".chars() {
+            app.handle_key(key(ch));
+        }
+        assert_eq!(app.ghost_suffix(), Some("check --all"), "{label}");
+
+        state.prompt_suggest.sync(&app);
+        flush_prompt_suggest_debounce(&app, &mut state);
+        let event = tokio::time::timeout(Duration::from_secs(2), state.background_rx.recv())
+            .await
+            .expect("prompt/suggest fallback before timeout")
+            .expect("background event");
+        handle_background_event(event, &mut app, &mut state, &mut host).await;
+
+        assert_eq!(app.ghost_suffix(), Some("check --all"), "{label}");
     }
-    assert_eq!(app.ghost_suffix(), Some("check --all"));
-
-    state.prompt_suggest.sync(&app);
-    flush_prompt_suggest_debounce(&app, &mut state);
-    let event = tokio::time::timeout(Duration::from_secs(2), state.background_rx.recv())
-        .await
-        .expect("prompt/suggest error fallback before timeout")
-        .expect("background event");
-    handle_background_event(event, &mut app, &mut state, &mut host).await;
-
-    assert_eq!(app.ghost_suffix(), Some("check --all"));
 }
 
 #[tokio::test]
