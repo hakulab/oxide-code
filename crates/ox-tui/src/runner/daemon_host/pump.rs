@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result};
+use anyhow::Context as _;
 use ox_core::agent::AgentEvent;
 use ox_daemon::{
     DAEMON_DETACH_METHOD, DaemonDetachParams, DaemonFrame, SESSION_CLOSE_METHOD,
@@ -104,7 +104,6 @@ pub(super) struct DaemonPump {
     replay: StartupReplay,
     active_turn_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_btw_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
-    active_btw_rpc_ids: HashMap<String, u64>,
     active_side_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_side_session_id: Option<String>,
     side_session_id: Option<String>,
@@ -145,7 +144,6 @@ impl DaemonPump {
             replay: init.replay,
             active_turn_streams: HashMap::new(),
             active_btw_streams: HashMap::new(),
-            active_btw_rpc_ids: HashMap::new(),
             active_side_streams: HashMap::new(),
             active_side_session_id: None,
             side_session_id: None,
@@ -337,39 +335,18 @@ impl DaemonPump {
         params: Value,
         kind: PendingRpcKind,
     ) -> bool {
-        self.send_rpc_with_id_or_disconnect(None, method, params, kind)
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.send_rpc_with_id_or_disconnect(id, method, params, kind)
             .await
     }
 
     async fn send_rpc_with_id_or_disconnect(
         &mut self,
-        id: Option<u64>,
-        method: &str,
-        params: Value,
-        kind: PendingRpcKind,
-    ) -> bool {
-        let rpc_id = id.unwrap_or_else(|| self.next_id.fetch_add(1, Ordering::Relaxed));
-        match self.send_rpc_with_id(rpc_id, method, params, kind).await {
-            Ok(_) => true,
-            Err(err) => {
-                self.notify_disconnect(&err.to_string());
-                false
-            }
-        }
-    }
-
-    async fn send_rpc(&mut self, method: &str, params: Value, kind: PendingRpcKind) -> Result<u64> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.send_rpc_with_id(id, method, params, kind).await
-    }
-
-    async fn send_rpc_with_id(
-        &mut self,
         id: u64,
         method: &str,
         params: Value,
         kind: PendingRpcKind,
-    ) -> Result<u64> {
+    ) -> bool {
         let req = RpcRequest::new(Value::Number(id.into()), method, params);
         self.pending_rpcs.insert(id, kind);
         if let Err(err) = write_message(&mut self.writer, &req)
@@ -377,9 +354,10 @@ impl DaemonPump {
             .context("failed to write request to daemon")
         {
             _ = self.pending_rpcs.remove(&id);
-            return Err(err);
+            self.notify_disconnect(&err.to_string());
+            return false;
         }
-        Ok(id)
+        true
     }
 
     async fn send_notification_or_disconnect(&mut self, method: &str, params: Value) -> bool {

@@ -1,6 +1,7 @@
 //! Outbound daemon command dispatch for [`super::DaemonPump`].
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use ox_core::agent::AgentEvent;
 use ox_daemon::{
@@ -50,15 +51,15 @@ impl DaemonPump {
                     .await
             }
             DaemonCommand::StartBtw {
+                rpc_id,
                 session_id,
                 prompt,
                 btw_id,
                 event_tx,
             } => {
-                self.cmd_start_btw(session_id, prompt, btw_id, event_tx)
+                self.cmd_start_btw(rpc_id, session_id, prompt, btw_id, event_tx)
                     .await
             }
-            DaemonCommand::CancelBtw { btw_id } => self.cmd_cancel_btw(&btw_id).await,
             DaemonCommand::StartSideTurn {
                 session_id,
                 source_session_id,
@@ -117,7 +118,8 @@ impl DaemonPump {
             Some(reply_tx) => PendingRpcKind::Reply(reply_tx),
             None => PendingRpcKind::FireAndForget,
         };
-        self.send_rpc_with_id_or_disconnect(id, method, params, kind)
+        let rpc_id = id.unwrap_or_else(|| self.next_id.fetch_add(1, Ordering::Relaxed));
+        self.send_rpc_with_id_or_disconnect(rpc_id, method, params, kind)
             .await
     }
 
@@ -125,7 +127,11 @@ impl DaemonPump {
         if !self.pending_rpcs.contains_key(&rpc_id) {
             return true;
         }
-        self.cancel_rpc(Some(rpc_id)).await
+        self.send_notification_or_disconnect(
+            ACP_CANCEL_REQUEST_METHOD,
+            json!({ "requestId": rpc_id }),
+        )
+        .await
     }
 
     async fn cmd_start_prompt(
@@ -210,6 +216,7 @@ impl DaemonPump {
 
     async fn cmd_start_btw(
         &mut self,
+        rpc_id: u64,
         session_id: String,
         prompt: String,
         btw_id: String,
@@ -223,39 +230,11 @@ impl DaemonPump {
         }) else {
             return true;
         };
-        match self
-            .send_rpc(
-                SESSION_BTW_METHOD,
-                params,
-                PendingRpcKind::Btw {
-                    btw_id: btw_id.clone(),
-                },
-            )
-            .await
-        {
-            Ok(rpc_id) => {
-                self.active_btw_rpc_ids.insert(btw_id, rpc_id);
-                true
-            }
-            Err(err) => {
-                self.notify_disconnect(&err.to_string());
-                false
-            }
-        }
-    }
-
-    async fn cmd_cancel_btw(&mut self, btw_id: &str) -> bool {
-        let rpc_id = self.active_btw_rpc_ids.remove(btw_id);
-        self.cancel_rpc(rpc_id).await
-    }
-
-    async fn cancel_rpc(&mut self, rpc_id: Option<u64>) -> bool {
-        let Some(rpc_id) = rpc_id else {
-            return true;
-        };
-        self.send_notification_or_disconnect(
-            ACP_CANCEL_REQUEST_METHOD,
-            json!({ "requestId": rpc_id }),
+        self.send_rpc_with_id_or_disconnect(
+            rpc_id,
+            SESSION_BTW_METHOD,
+            params,
+            PendingRpcKind::Btw { btw_id },
         )
         .await
     }

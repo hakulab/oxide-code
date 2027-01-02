@@ -193,7 +193,7 @@ pub(super) enum DaemonHostEvent {
 }
 
 /// Steering sub-action dispatched through [`DaemonCommand::Steer`].
-pub(super) enum DaemonSteeringAction {
+enum DaemonSteeringAction {
     Send {
         message: SteeringMessage,
         mode: SteeringMode,
@@ -203,7 +203,7 @@ pub(super) enum DaemonSteeringAction {
 }
 
 /// Commands sent from [`DaemonRunnerHost`] to the dedicated socket-pump task.
-pub(super) enum DaemonCommand {
+enum DaemonCommand {
     Rpc {
         id: Option<u64>,
         method: &'static str,
@@ -235,13 +235,11 @@ pub(super) enum DaemonCommand {
         value: Value,
     },
     StartBtw {
+        rpc_id: u64,
         session_id: String,
         prompt: String,
         btw_id: String,
         event_tx: mpsc::UnboundedSender<AgentEvent>,
-    },
-    CancelBtw {
-        btw_id: String,
     },
     StartSideTurn {
         session_id: Option<String>,
@@ -414,25 +412,36 @@ impl DaemonRunnerHost {
         })
     }
 
-    fn current_session_id(&self) -> Option<String> {
-        lock_unpoisoned(&self.session_id).clone()
-    }
-
-    async fn call_rpc<P: Serialize, R: DeserializeOwned>(
-        &self,
-        method: &'static str,
-        params: P,
-    ) -> std::result::Result<R, String> {
-        call_rpc_on(&self.cmd_tx, method, params).await
-    }
-
-    fn send_rpc_fire_and_forget(&self, method: &'static str, params: Value) {
-        _ = self.cmd_tx.send(DaemonCommand::Rpc {
-            id: None,
-            method,
-            params,
-            reply_tx: None,
-        });
+    /// Waits briefly for the background pump to flush detach or close + `shutdown` and returns
+    /// the resulting [`DaemonTuiExit`].
+    pub(super) async fn finish(mut self) -> DaemonTuiExit {
+        if !self.detached.load(Ordering::Acquire) && !self.disconnected.load(Ordering::Acquire) {
+            _ = self.detach_inner();
+        }
+        let exit_ack = self.exit_ack_rx.take();
+        let exit = match exit_ack {
+            Some(PendingExitAck::Detach(ack_rx)) => {
+                _ = tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await;
+                let disconnected = self.disconnected.load(Ordering::Acquire);
+                DaemonTuiExit {
+                    detached_session_id: (!disconnected)
+                        .then_some(self.detached_session_id)
+                        .flatten(),
+                    detached_other_clients: 0,
+                }
+            }
+            Some(PendingExitAck::Quit(ack_rx)) => {
+                match tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await {
+                    Ok(Ok(exit)) if !self.disconnected.load(Ordering::Acquire) => exit,
+                    _ => DaemonTuiExit::default(),
+                }
+            }
+            None => DaemonTuiExit::default(),
+        };
+        if let Some(task) = self.pump_task.take() {
+            task.abort();
+        }
+        exit
     }
 
     fn detach_inner(&mut self) -> bool {
@@ -482,36 +491,25 @@ impl DaemonRunnerHost {
         true
     }
 
-    /// Waits briefly for the background pump to flush detach or close + `shutdown` and returns
-    /// the resulting [`DaemonTuiExit`].
-    pub(super) async fn finish(mut self) -> DaemonTuiExit {
-        if !self.detached.load(Ordering::Acquire) && !self.disconnected.load(Ordering::Acquire) {
-            _ = self.detach_inner();
-        }
-        let exit_ack = self.exit_ack_rx.take();
-        let exit = match exit_ack {
-            Some(PendingExitAck::Detach(ack_rx)) => {
-                _ = tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await;
-                let disconnected = self.disconnected.load(Ordering::Acquire);
-                DaemonTuiExit {
-                    detached_session_id: (!disconnected)
-                        .then_some(self.detached_session_id)
-                        .flatten(),
-                    detached_other_clients: 0,
-                }
-            }
-            Some(PendingExitAck::Quit(ack_rx)) => {
-                match tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await {
-                    Ok(Ok(exit)) if !self.disconnected.load(Ordering::Acquire) => exit,
-                    _ => DaemonTuiExit::default(),
-                }
-            }
-            None => DaemonTuiExit::default(),
-        };
-        if let Some(task) = self.pump_task.take() {
-            task.abort();
-        }
-        exit
+    fn current_session_id(&self) -> Option<String> {
+        lock_unpoisoned(&self.session_id).clone()
+    }
+
+    async fn call_rpc<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: P,
+    ) -> std::result::Result<R, String> {
+        call_rpc_on(&self.cmd_tx, method, params).await
+    }
+
+    fn send_rpc_fire_and_forget(&self, method: &'static str, params: Value) {
+        _ = self.cmd_tx.send(DaemonCommand::Rpc {
+            id: None,
+            method,
+            params,
+            reply_tx: None,
+        });
     }
 }
 
@@ -823,12 +821,14 @@ where
         };
         let btw_num = self.btw_counter.fetch_add(1, Ordering::Relaxed);
         let btw_id = format!("btw-{btw_num}");
+        let rpc_id = self.next_rpc_id.fetch_add(1, Ordering::Relaxed);
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         self.cmd_tx
             .send(DaemonCommand::StartBtw {
+                rpc_id,
                 session_id,
                 prompt,
-                btw_id: btw_id.clone(),
+                btw_id,
                 event_tx,
             })
             .map_err(|_| "daemon connection closed".to_owned())?;
@@ -838,7 +838,7 @@ where
         tokio::spawn(async move {
             cancel.cancelled().await;
             if !detached_flag.load(Ordering::Acquire) {
-                _ = cancel_cmd.send(DaemonCommand::CancelBtw { btw_id });
+                _ = cancel_cmd.send(DaemonCommand::CancelRpc { rpc_id });
             }
         });
 
@@ -1203,7 +1203,14 @@ async fn call_rpc_on<P: Serialize, R: DeserializeOwned>(
     serde_json::from_value(value).map_err(|err| format!("failed to decode daemon response: {err}"))
 }
 
-pub(super) fn encode_content_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
+fn encode_last_user_prompt(messages: &[Message]) -> Vec<Value> {
+    let Some(last_user) = messages.iter().rev().find(|m| m.role == Role::User) else {
+        return Vec::new();
+    };
+    encode_content_blocks(&last_user.content)
+}
+
+fn encode_content_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
     let acp_blocks: Vec<AcpPromptBlock> = blocks
         .iter()
         .filter_map(|block| match block {
@@ -1223,13 +1230,6 @@ pub(super) fn encode_content_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
         })
         .collect();
     encode_prompt_blocks(&acp_blocks)
-}
-
-fn encode_last_user_prompt(messages: &[Message]) -> Vec<Value> {
-    let Some(last_user) = messages.iter().rev().find(|m| m.role == Role::User) else {
-        return Vec::new();
-    };
-    encode_content_blocks(&last_user.content)
 }
 
 fn unbounded_receiver_stream(
