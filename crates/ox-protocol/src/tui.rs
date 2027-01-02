@@ -400,6 +400,13 @@ pub struct ViewTab {
     /// ANSI SGR-encoded lines rendered for the host viewport.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<String>,
+    /// Optional clickable regions in 0-based tab-local cell coordinates.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::deserialize_tolerant_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub regions: Vec<SurfaceHitRegion>,
 }
 
 /// Wire payload for a fullscreen plugin view returned in `PluginCommandOutput::view`.
@@ -427,6 +434,13 @@ pub struct PluginViewPayload {
     /// Raw ANSI-rendered lines (minimal single-tab shorthand).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lines: Option<Vec<String>>,
+    /// Optional clickable regions for the single-tab shorthand in 0-based body-local cell coordinates.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::deserialize_tolerant_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub regions: Vec<SurfaceHitRegion>,
 }
 
 /// Model metadata passed in [`StatusLineInput`].
@@ -602,6 +616,19 @@ pub enum HitRegionAction {
         /// Slash command string to invoke.
         command: String,
     },
+    /// Re-invoke the owning plugin command with new arguments.
+    Reinvoke {
+        /// Raw command argument string passed to `command/invoke`.
+        args: String,
+    },
+    /// Display a lightweight local inspection notice without an RPC round-trip.
+    Inspect {
+        /// Optional short title prefix for the inspection notice.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Single-line inspection detail content.
+        content: String,
+    },
 }
 
 /// Clickable region within a plugin-rendered surface, in 0-based surface-local cell coordinates.
@@ -657,8 +684,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        HitRegionAction, StatusLineOutput, SurfaceHitRegion, ThemeStyle, WireColor,
-        parse_wire_color,
+        HitRegionAction, PluginViewPayload, StatusLineOutput, SurfaceHitRegion, ThemeStyle,
+        ViewTab, WireColor, parse_wire_color,
     };
 
     #[test]
@@ -803,6 +830,165 @@ mod tests {
                 "regions": "not-an-array"
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn plugin_view_omitted_regions_default_and_omit_on_serialize() {
+        let legacy_short: PluginViewPayload = serde_json::from_value(json!({
+            "title": "Legacy",
+            "lines": ["row 0"]
+        }))
+        .expect("deserialize single-tab payload without regions");
+        assert_eq!(legacy_short.regions, Vec::new());
+        assert_eq!(
+            serde_json::to_value(&legacy_short).expect("serialize legacy single-tab"),
+            json!({
+                "title": "Legacy",
+                "lines": ["row 0"]
+            })
+        );
+
+        let legacy_tab: ViewTab = serde_json::from_value(json!({
+            "label": "Overview",
+            "lines": ["row 0"]
+        }))
+        .expect("deserialize tab without regions");
+        assert_eq!(legacy_tab.regions, Vec::new());
+        assert_eq!(
+            serde_json::to_value(&legacy_tab).expect("serialize legacy tab"),
+            json!({
+                "label": "Overview",
+                "lines": ["row 0"]
+            })
+        );
+    }
+
+    #[test]
+    fn plugin_view_hit_regions_roundtrip_and_tolerate_unknown_actions() {
+        let with_regions: PluginViewPayload = serde_json::from_value(json!({
+            "title": "Stats",
+            "tabs": [
+                {
+                    "id": "overview",
+                    "label": "Overview",
+                    "lines": ["header", "day cell"],
+                    "regions": [
+                        {
+                            "row": 0,
+                            "col": 0,
+                            "width": 6,
+                            "action": { "type": "reinvoke", "args": "30d --sort cost" }
+                        },
+                        {
+                            "row": 1,
+                            "col": 4,
+                            "width": 1,
+                            "action": {
+                                "type": "inspect",
+                                "title": "2026-04-15",
+                                "content": "12.4k tokens · $0.42"
+                            }
+                        },
+                        {
+                            "row": 1,
+                            "col": 6,
+                            "width": 2,
+                            "action": {
+                                "type": "inspect",
+                                "content": "No title detail"
+                            }
+                        },
+                        {
+                            "row": 0,
+                            "col": 10,
+                            "width": 4,
+                            "action": { "type": "future_action", "foo": "bar" }
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("deserialize view with regions and unknown action");
+
+        let tab_regions = &with_regions.tabs.as_ref().expect("tabs")[0].regions;
+        assert_eq!(
+            tab_regions,
+            &vec![
+                SurfaceHitRegion {
+                    row: 0,
+                    col: 0,
+                    width: 6,
+                    height: 1,
+                    action: HitRegionAction::Reinvoke {
+                        args: "30d --sort cost".to_owned(),
+                    },
+                },
+                SurfaceHitRegion {
+                    row: 1,
+                    col: 4,
+                    width: 1,
+                    height: 1,
+                    action: HitRegionAction::Inspect {
+                        title: Some("2026-04-15".to_owned()),
+                        content: "12.4k tokens · $0.42".to_owned(),
+                    },
+                },
+                SurfaceHitRegion {
+                    row: 1,
+                    col: 6,
+                    width: 2,
+                    height: 1,
+                    action: HitRegionAction::Inspect {
+                        title: None,
+                        content: "No title detail".to_owned(),
+                    },
+                },
+            ]
+        );
+
+        let serialized = serde_json::to_value(&with_regions).expect("serialize view with regions");
+        assert!(
+            serialized["tabs"][0]["regions"][2]["action"]
+                .get("title")
+                .is_none()
+        );
+        let roundtrip: PluginViewPayload =
+            serde_json::from_value(serialized).expect("roundtrip view with regions");
+        assert_eq!(roundtrip, with_regions);
+    }
+
+    #[test]
+    fn plugin_view_single_tab_shorthand_regions_tolerate_unknown_actions() {
+        let short_with_regions: PluginViewPayload = serde_json::from_value(json!({
+            "lines": ["click me"],
+            "regions": [
+                {
+                    "row": 0,
+                    "col": 0,
+                    "width": 8,
+                    "action": { "type": "slash_command", "command": "/context" }
+                },
+                {
+                    "row": 0,
+                    "col": 0,
+                    "width": 1,
+                    "action": { "type": "unknown_future_variant" }
+                }
+            ]
+        }))
+        .expect("deserialize single-tab shorthand with regions");
+        assert_eq!(
+            short_with_regions.regions,
+            vec![SurfaceHitRegion {
+                row: 0,
+                col: 0,
+                width: 8,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            }]
         );
     }
 }

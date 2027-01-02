@@ -1,5 +1,5 @@
 use ox_protocol::plugin::SessionContextSnapshot;
-use ox_protocol::tui::{GlyphsInput, ThemeStyle};
+use ox_protocol::tui::{GlyphsInput, HitRegionAction, ThemeStyle};
 use ox_tui_ansi::render_widget_to_ansi;
 use ratatui::style::{Color, Modifier};
 use ratatui::widgets::Paragraph;
@@ -11,11 +11,11 @@ use super::theme::{
     ASCII_GLYPHS, Breakpoint, DrawCtx, RenderContext, StatsTheme, UNICODE_GLYPHS,
     resolve_theme_style,
 };
-use super::{StatsView, build_stats_view};
+use super::{StatsSort, StatsView, build_stats_view, build_stats_view_with_sort};
 use crate::db::{
-    ActivityRhythm, AgentProfileUsageSummary, DailyActivity, HourlyActivity, ModelUsageSummary,
-    ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport, SubagentBucket,
-    SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity,
+    ActivityRhythm, AgentProfileUsageSummary, DailyActivity, DailyTrendPoint, HourlyActivity,
+    ModelUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
+    SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity,
 };
 
 #[test]
@@ -1341,4 +1341,175 @@ fn render_context_tab(snapshot: &SessionContextSnapshot) -> String {
         ),
         6,
     )
+}
+
+fn slice_cols(line: &str, col: u16, width: u16) -> String {
+    let start = usize::from(col);
+    let end = start.saturating_add(usize::from(width));
+    let mut cur = 0usize;
+    let mut out = String::new();
+    for ch in line.chars() {
+        let ch_w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if cur >= start && cur < end {
+            out.push(ch);
+        }
+        cur = cur.saturating_add(ch_w);
+        if cur >= end {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn build_stats_view_emits_aligned_heatmap_inspect_regions() {
+    let mut report = sample_report();
+    let target_date = report.heatmap.last().expect("heatmap day").date.clone();
+    report.daily_trends = vec![DailyTrendPoint {
+        date: target_date.clone(),
+        turns: 6,
+        error_turns: 0,
+        sessions: 2,
+        input_tokens: 10_000,
+        output_tokens: 5_000,
+        cache_read_tokens: 2_000,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_micros: Some(420_000),
+        cache_hit_pct: Some(16.7),
+        avg_duration_ms: Some(1_200.0),
+    }];
+    let ctx = RenderContext {
+        width: 110,
+        glyphs: GlyphsInput {
+            ascii: true,
+            ..GlyphsInput::default()
+        },
+        ..RenderContext::default()
+    };
+
+    let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
+    let overview = &view.tabs.as_deref().expect("stats tabs")[0];
+    assert!(
+        !overview.regions.is_empty(),
+        "overview should emit heatmap day inspect regions"
+    );
+    let mut saw_trend_day = false;
+    for region in &overview.regions {
+        assert_eq!(region.width, 1);
+        assert_eq!(region.height, 1);
+        let plain = strip_ansi(&overview.lines[usize::from(region.row)]);
+        let glyph = slice_cols(&plain, region.col, region.width);
+        assert!(
+            ASCII_GLYPHS.heatmap_levels.contains(&glyph.as_str()),
+            "region at ({}, {}) hit `{glyph}` instead of heatmap glyph in `{plain}`",
+            region.row,
+            region.col
+        );
+        match &region.action {
+            HitRegionAction::Inspect {
+                title: Some(date),
+                content,
+            } if *date == target_date => {
+                saw_trend_day = true;
+                assert!(content.contains("17.0K tokens"), "content: {content}");
+                assert!(content.contains("$0.4200"), "content: {content}");
+                assert!(content.contains("2 sessions"), "content: {content}");
+                assert!(content.contains("6 turns"), "content: {content}");
+            }
+            HitRegionAction::Inspect {
+                title: Some(_),
+                content,
+            } => {
+                assert_ne!(content, "");
+            }
+            other => panic!("unexpected overview region action: {other:?}"),
+        }
+    }
+    assert!(saw_trend_day, "expected Inspect region for {target_date}");
+}
+
+#[test]
+fn build_stats_view_emits_aligned_table_sort_regions_and_sorts_rows() {
+    let mut report = sample_report();
+    let mut second_model = report.usage.by_model[0].clone();
+    second_model.model = "alpha-model".to_owned();
+    second_model.input_tokens = 1_000;
+    second_model.output_tokens = 500;
+    second_model.cache_read_tokens = 0;
+    second_model.cache_write_tokens = 0;
+    second_model.cost_micros = Some(5_000_000);
+    report.usage.by_model.push(second_model);
+    let ctx = RenderContext {
+        width: 110,
+        glyphs: GlyphsInput {
+            ascii: true,
+            ..GlyphsInput::default()
+        },
+        ..RenderContext::default()
+    };
+
+    let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
+    let tabs = view.tabs.as_deref().expect("stats tabs");
+    for (tab_idx, expected_headers) in [
+        (
+            1,
+            vec![
+                ("Model", "30d --sort name"),
+                ("Turns", "30d --sort turns"),
+                ("In", "30d --sort in"),
+                ("Out", "30d --sort out"),
+                ("Cache %", "30d --sort cache"),
+                ("TPS", "30d --sort tps"),
+                ("Est. Cost", "30d --sort cost"),
+            ],
+        ),
+        (
+            5,
+            vec![
+                ("Tool", "30d --sort name"),
+                ("Calls", "30d --sort calls"),
+                ("Share", "30d --sort calls"),
+                ("Err %", "30d --sort errors"),
+                ("Avg Time", "30d --sort duration"),
+                ("Avg Out", "30d --sort output"),
+            ],
+        ),
+    ] {
+        let tab = &tabs[tab_idx];
+        assert_eq!(tab.regions.len(), expected_headers.len(), "tab {tab_idx}");
+        for (region, (expected_label, expected_args)) in tab.regions.iter().zip(&expected_headers) {
+            let plain = strip_ansi(&tab.lines[usize::from(region.row)]);
+            let cell = slice_cols(&plain, region.col, region.width);
+            assert_eq!(
+                cell.trim(),
+                *expected_label,
+                "tab {tab_idx} region at ({}, {}, w={}) did not match header in `{plain}`",
+                region.row,
+                region.col,
+                region.width
+            );
+            assert_eq!(
+                region.action,
+                HitRegionAction::Reinvoke {
+                    args: (*expected_args).to_owned(),
+                }
+            );
+        }
+    }
+
+    let sorted_view = build_stats_view_with_sort(
+        StatsRange::Month,
+        &report,
+        None,
+        &ctx,
+        Some(StatsSort::Name),
+    );
+    let models_plain = tab_plain(&sorted_view, 1);
+    let alpha_pos = models_plain.find("alpha-model").expect("alpha-model");
+    let test_pos = models_plain.find("test-model").expect("test-model");
+    assert!(
+        alpha_pos < test_pos,
+        "models sorted by name should place alpha-model before test-model:\n{models_plain}"
+    );
 }

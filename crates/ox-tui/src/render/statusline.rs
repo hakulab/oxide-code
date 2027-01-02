@@ -280,6 +280,7 @@ pub(crate) fn parse_statusline_regions(
                 HitRegionAction::SlashCommand { command } => {
                     HitTarget::StatuslineCommand(StatuslineSlashCommand::parse(command)?)
                 }
+                HitRegionAction::Reinvoke { .. } | HitRegionAction::Inspect { .. } => return None,
             };
             Some(StatuslineHitRegion {
                 local_area: Rect::new(region.col, region.row, region.width, region.height),

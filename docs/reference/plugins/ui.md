@@ -75,9 +75,9 @@ Plugins can also return clickable `file://` links to self-contained offline HTML
 
 The shell accepts these payload forms:
 
-1. **Multi-tab view**: `title`, a non-empty `tabs` array (`{ label, lines, id?, scope_label?, filterable? }[]`), and optional `subtitle`, `filters` (`{ id, label, args }[]`), `active_filter`, and `footer`. When a tab omits `id`, the host assigns `tab-<index>`.
+1. **Multi-tab view**: `title`, a non-empty `tabs` array (`{ label, lines, id?, scope_label?, filterable?, regions? }[]`), and optional `subtitle`, `filters` (`{ id, label, args }[]`), `active_filter`, and `footer`. When a tab omits `id`, the host assigns `tab-<index>`.
 
-2. **Single-tab shorthand**: `{ lines: [...], title?, subtitle?, filters?, active_filter?, footer? }`. The host wraps `lines` into a single tab and renders the header without a tab strip:
+2. **Single-tab shorthand**: `{ lines: [...], title?, subtitle?, filters?, active_filter?, footer?, regions? }`. The host wraps `lines` into a single tab and renders the header without a tab strip:
 
    - `id`: `"main"`
    - `label`: defaults to `title`, or `"View"` when omitted
@@ -141,12 +141,22 @@ Layout constraints by shell region:
 
 - **Header**: Displays clickable filter pills on filterable tabs, or `scope_label` / `subtitle` on non-filterable tabs.
 - **Dividers**: Omitted when terminal height is under 5 rows.
-- **Body**: Adds 1-column horizontal padding on each side.
-- **Footer**: Appends optional custom `footer` text and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height.
+- **Body**: Adds 1-column horizontal padding on each side and clips optional body hit `regions` against the active vertical scroll offset while preserving drag-to-select copy and wheel scrolling.
+- **Footer**: Appends optional custom `footer` text and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height, temporarily displaying local `inspect` notices until the next click or keypress.
 
-See [Plugin View][keybindings-plugin-view] and [Mouse][keybindings-mouse] for keyboard and mouse controls (tab switching, filter cycling, scrolling, copying, refreshing, and closing).
+See [Plugin View][keybindings-plugin-view] and [Mouse][keybindings-mouse] for keyboard and mouse controls (tab switching, filter cycling, body hit regions, scrolling, copying, refreshing, and closing).
 
 Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected filter's `args` (or the last command arguments when no filter is active). When the same plugin and command update the view in place, the shell scrolls to the top. It keeps the selected tab's position, falling back to the last tab if necessary.
+
+### Body Hit Regions
+
+Tabs (and the single-tab shorthand) may include an optional `regions` array of clickable rectangles in 0-based body-local cell coordinates (`{ row, col, width, height?, action }`, where `height` defaults to `1`). Unknown action types are skipped during deserialization for forward compatibility.
+
+| Action `type`   | Fields                      | Host behavior                                                                                                               |
+| --------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `reinvoke`      | `args`                      | Re-invokes the owning plugin command with sanitized `args` (same security posture as `ViewFilter.args`)                     |
+| `inspect`       | `content`, optional `title` | Displays a sanitized local inspection notice in the fullscreen footer without an RPC round-trip                             |
+| `slash_command` | `command`                   | Closes the view and dispatches an allowlisted slash command (`/context`, `/diff`, `/effort`, `/model`, `/resume`, `/stats`) |
 
 ### Debounced Resize Refresh
 
@@ -158,14 +168,16 @@ The TUI ignores resize responses after the view closes or a newer resize refresh
 
 Before caching a `view` payload, the TUI strips embedded `\r` and `\n` characters from body lines, sanitizes single-line chrome labels (collapsing control characters and whitespace, appending `"..."` when truncated), and enforces these hard caps:
 
-| Limit         | Cap      | Scope                                                                           |
-| ------------- | -------- | ------------------------------------------------------------------------------- |
-| Tabs          | `8`      | Maximum tabs retained per view                                                  |
-| Filters       | `8`      | Maximum top-level filter presets retained per view                              |
-| Lines per tab | `2000`   | Maximum ANSI lines retained per tab                                             |
-| Line size     | `4096`   | Maximum UTF-8 bytes retained per raw ANSI line (sliced at a char boundary)      |
-| Total size    | `524288` | Maximum cumulative UTF-8 bytes (`512 KiB`) across all lines in a view           |
-| Label length  | `120`    | Maximum Unicode scalar values for titles, subtitles, footers, tabs, and filters |
+| Limit         | Cap      | Scope                                                                                                    |
+| ------------- | -------- | -------------------------------------------------------------------------------------------------------- |
+| Tabs          | `8`      | Maximum tabs retained per view                                                                           |
+| Filters       | `8`      | Maximum top-level filter presets retained per view                                                       |
+| Lines per tab | `2000`   | Maximum ANSI lines retained per tab                                                                      |
+| Line size     | `4096`   | Maximum UTF-8 bytes retained per raw ANSI line (sliced at a char boundary)                               |
+| Total size    | `524288` | Maximum cumulative UTF-8 bytes (`512 KiB`) across all lines in a view                                    |
+| Label length  | `120`    | Maximum Unicode scalar values for titles, subtitles, footers, tabs, and filters                          |
+| Hit regions   | `256`    | Maximum clickable body hit regions retained per tab (zero-size and out-of-bounds rectangles are dropped) |
+| Inspect text  | `240`    | Maximum Unicode scalar values for sanitized `inspect` action content                                     |
 
 ## Semantic Tool Display Blocks
 

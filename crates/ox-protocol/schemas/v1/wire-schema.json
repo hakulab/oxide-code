@@ -1612,6 +1612,40 @@
         },
         "required": ["type", "command"],
         "type": "object"
+      },
+      {
+        "description": "Re-invoke the owning plugin command with new arguments.",
+        "properties": {
+          "args": {
+            "description": "Raw command argument string passed to `command/invoke`.",
+            "type": "string"
+          },
+          "type": {
+            "const": "reinvoke",
+            "type": "string"
+          }
+        },
+        "required": ["type", "args"],
+        "type": "object"
+      },
+      {
+        "description": "Display a lightweight local inspection notice without an RPC round-trip.",
+        "properties": {
+          "content": {
+            "description": "Single-line inspection detail content.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Optional short title prefix for the inspection notice.",
+            "type": ["string", "null"]
+          },
+          "type": {
+            "const": "inspect",
+            "type": "string"
+          }
+        },
+        "required": ["type", "content"],
+        "type": "object"
       }
     ],
     "title": "HitRegionAction"
@@ -5141,6 +5175,100 @@
   },
   "PluginViewPayload": {
     "$defs": {
+      "HitRegionAction": {
+        "description": "Action triggered when clicking a [`SurfaceHitRegion`].",
+        "oneOf": [
+          {
+            "description": "Invoke a slash command (for example `\"/context\"`).",
+            "properties": {
+              "command": {
+                "description": "Slash command string to invoke.",
+                "type": "string"
+              },
+              "type": {
+                "const": "slash_command",
+                "type": "string"
+              }
+            },
+            "required": ["type", "command"],
+            "type": "object"
+          },
+          {
+            "description": "Re-invoke the owning plugin command with new arguments.",
+            "properties": {
+              "args": {
+                "description": "Raw command argument string passed to `command/invoke`.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reinvoke",
+                "type": "string"
+              }
+            },
+            "required": ["type", "args"],
+            "type": "object"
+          },
+          {
+            "description": "Display a lightweight local inspection notice without an RPC round-trip.",
+            "properties": {
+              "content": {
+                "description": "Single-line inspection detail content.",
+                "type": "string"
+              },
+              "title": {
+                "description": "Optional short title prefix for the inspection notice.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "inspect",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
+            "type": "object"
+          }
+        ]
+      },
+      "SurfaceHitRegion": {
+        "description": "Clickable region within a plugin-rendered surface, in 0-based surface-local cell coordinates.",
+        "properties": {
+          "action": {
+            "$ref": "#/$defs/HitRegionAction",
+            "description": "Action triggered when the region is clicked."
+          },
+          "col": {
+            "description": "0-based display column offset within the rendered surface.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "default": 1,
+            "description": "Height in rows (defaults to `1`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "row": {
+            "description": "0-based row offset within the rendered surface.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "description": "Width in display columns.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["row", "col", "width", "action"],
+        "type": "object"
+      },
       "ViewFilter": {
         "description": "Interactive filter preset shown in a plugin view header.",
         "properties": {
@@ -5183,6 +5311,13 @@
             },
             "type": "array"
           },
+          "regions": {
+            "description": "Optional clickable regions in 0-based tab-local cell coordinates.",
+            "items": {
+              "$ref": "#/$defs/SurfaceHitRegion"
+            },
+            "type": "array"
+          },
           "scope_label": {
             "description": "Optional secondary scope label (for example `\"Last 7 days\"` or `\"Current session\"`).",
             "type": ["string", "null"]
@@ -5216,6 +5351,13 @@
           "type": "string"
         },
         "type": ["array", "null"]
+      },
+      "regions": {
+        "description": "Optional clickable regions for the single-tab shorthand in 0-based body-local cell coordinates.",
+        "items": {
+          "$ref": "#/$defs/SurfaceHitRegion"
+        },
+        "type": "array"
       },
       "subtitle": {
         "description": "Optional secondary subtitle displayed alongside the title.",
@@ -7033,6 +7175,40 @@
             },
             "required": ["type", "command"],
             "type": "object"
+          },
+          {
+            "description": "Re-invoke the owning plugin command with new arguments.",
+            "properties": {
+              "args": {
+                "description": "Raw command argument string passed to `command/invoke`.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reinvoke",
+                "type": "string"
+              }
+            },
+            "required": ["type", "args"],
+            "type": "object"
+          },
+          {
+            "description": "Display a lightweight local inspection notice without an RPC round-trip.",
+            "properties": {
+              "content": {
+                "description": "Single-line inspection detail content.",
+                "type": "string"
+              },
+              "title": {
+                "description": "Optional short title prefix for the inspection notice.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "inspect",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
+            "type": "object"
           }
         ]
       },
@@ -7117,6 +7293,40 @@
               }
             },
             "required": ["type", "command"],
+            "type": "object"
+          },
+          {
+            "description": "Re-invoke the owning plugin command with new arguments.",
+            "properties": {
+              "args": {
+                "description": "Raw command argument string passed to `command/invoke`.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reinvoke",
+                "type": "string"
+              }
+            },
+            "required": ["type", "args"],
+            "type": "object"
+          },
+          {
+            "description": "Display a lightweight local inspection notice without an RPC round-trip.",
+            "properties": {
+              "content": {
+                "description": "Single-line inspection detail content.",
+                "type": "string"
+              },
+              "title": {
+                "description": "Optional short title prefix for the inspection notice.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "inspect",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
             "type": "object"
           }
         ]
@@ -8025,6 +8235,102 @@
     "type": "object"
   },
   "ViewTab": {
+    "$defs": {
+      "HitRegionAction": {
+        "description": "Action triggered when clicking a [`SurfaceHitRegion`].",
+        "oneOf": [
+          {
+            "description": "Invoke a slash command (for example `\"/context\"`).",
+            "properties": {
+              "command": {
+                "description": "Slash command string to invoke.",
+                "type": "string"
+              },
+              "type": {
+                "const": "slash_command",
+                "type": "string"
+              }
+            },
+            "required": ["type", "command"],
+            "type": "object"
+          },
+          {
+            "description": "Re-invoke the owning plugin command with new arguments.",
+            "properties": {
+              "args": {
+                "description": "Raw command argument string passed to `command/invoke`.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reinvoke",
+                "type": "string"
+              }
+            },
+            "required": ["type", "args"],
+            "type": "object"
+          },
+          {
+            "description": "Display a lightweight local inspection notice without an RPC round-trip.",
+            "properties": {
+              "content": {
+                "description": "Single-line inspection detail content.",
+                "type": "string"
+              },
+              "title": {
+                "description": "Optional short title prefix for the inspection notice.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "inspect",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
+            "type": "object"
+          }
+        ]
+      },
+      "SurfaceHitRegion": {
+        "description": "Clickable region within a plugin-rendered surface, in 0-based surface-local cell coordinates.",
+        "properties": {
+          "action": {
+            "$ref": "#/$defs/HitRegionAction",
+            "description": "Action triggered when the region is clicked."
+          },
+          "col": {
+            "description": "0-based display column offset within the rendered surface.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "default": 1,
+            "description": "Height in rows (defaults to `1`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "row": {
+            "description": "0-based row offset within the rendered surface.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "description": "Width in display columns.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["row", "col", "width", "action"],
+        "type": "object"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Single pre-rendered tab inside a [`PluginViewPayload`].",
     "properties": {
@@ -8044,6 +8350,13 @@
         "description": "ANSI SGR-encoded lines rendered for the host viewport.",
         "items": {
           "type": "string"
+        },
+        "type": "array"
+      },
+      "regions": {
+        "description": "Optional clickable regions in 0-based tab-local cell coordinates.",
+        "items": {
+          "$ref": "#/$defs/SurfaceHitRegion"
         },
         "type": "array"
       },

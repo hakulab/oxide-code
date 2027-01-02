@@ -1104,7 +1104,9 @@ fn default_pill_layout_emits_all_six_allowlisted_hit_regions() {
         .regions
         .iter()
         .map(|region| {
-            let HitRegionAction::SlashCommand { command } = &region.action;
+            let HitRegionAction::SlashCommand { command } = &region.action else {
+                panic!("expected slash_command hit region, got {:?}", region.action);
+            };
             (
                 command.as_str(),
                 slice_display_cols(&plain, region.col, region.width),

@@ -120,7 +120,7 @@ impl PluginViewState {
         self.requested_viewport.unwrap_or(self.rendered_viewport) != viewport
     }
 
-    fn invoke_action(&self, args: String) -> AppAction {
+    pub(crate) fn invoke_action(&self, args: String) -> AppAction {
         AppAction::InvokePluginCommand {
             plugin: self.plugin_name.clone(),
             command: self.command_name.clone(),

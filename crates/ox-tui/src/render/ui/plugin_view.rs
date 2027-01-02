@@ -389,7 +389,11 @@ fn render_body(
     }
     hits.push_selectable(inner);
 
-    let lines: &[Line<'static>] = state.active_tab().map_or(&[], |tab| tab.lines.as_slice());
+    let Some(tab) = state.active_tab() else {
+        _ = state.scroll.record_viewport(area.height, 0);
+        return None;
+    };
+    let lines = tab.lines.as_slice();
 
     if lines.is_empty() {
         _ = state.scroll.record_viewport(area.height, 0);
@@ -403,7 +407,27 @@ fn render_body(
         return None;
     }
 
-    render_scrolled_lines(lines, &state.scroll, frame, inner)
+    let summary = render_scrolled_lines(lines, &state.scroll, frame, inner);
+    let scroll_offset = state.scroll.offset();
+    let visible_end = scroll_offset.saturating_add(inner.height);
+    for (idx, region) in tab.regions.iter().enumerate() {
+        let vis_top = region.row.max(scroll_offset);
+        let vis_bot = region.row.saturating_add(region.height).min(visible_end);
+        if vis_top < vis_bot {
+            hits.push_local(
+                inner,
+                Rect::new(
+                    region.col,
+                    vis_top - scroll_offset,
+                    region.width,
+                    vis_bot - vis_top,
+                ),
+                HitTarget::PluginViewBodyRegion(idx),
+            );
+        }
+    }
+
+    summary
 }
 
 fn render_footer(

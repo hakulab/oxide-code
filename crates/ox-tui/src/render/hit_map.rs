@@ -130,6 +130,7 @@ pub(crate) enum HitTarget {
     RewindAction(RewindFooterAction),
     PluginViewTab(usize),
     PluginViewFilter(usize),
+    PluginViewBodyRegion(usize),
     PluginViewAction(PluginViewFooterAction),
     TaskPreviewAction(TaskPreviewFooterAction),
     EntryViewerAction(EntryViewerFooterAction),

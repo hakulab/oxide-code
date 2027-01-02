@@ -4,6 +4,7 @@ use std::mem;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ox_protocol::tui::HitRegionAction;
 use ratatui::layout::Position;
 
 use super::diff_pane::DIFF_HSCROLL_STEP;
@@ -14,10 +15,12 @@ use super::{
 };
 use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::notices::{DEFAULT_TOAST_DURATION, NoticeSeverity};
 use crate::render::hit_map::{
     EntryViewerFooterAction, HitTarget, PluginViewFooterAction, ResumeFooterAction,
-    RewindFooterAction, TaskPreviewFooterAction, WelcomeAction,
+    RewindFooterAction, StatuslineSlashCommand, TaskPreviewFooterAction, WelcomeAction,
 };
+use crate::render::plugin_view_types::format_inspect_notice;
 use crate::render::selection::{SelectionRange, clamp_to_rect, extract_selected_text};
 
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
@@ -421,6 +424,44 @@ impl App {
                             return None;
                         };
                         state.select_filter_action(idx)
+                    }
+
+                    Some(HitTarget::PluginViewBodyRegion(idx)) => {
+                        let action = match self.fullscreen.as_ref() {
+                            Some(FullscreenMode::PluginView(state)) => state
+                                .active_tab()
+                                .and_then(|tab| tab.regions.get(idx))
+                                .map(|region| region.action.clone()),
+                            _ => None,
+                        };
+                        match action {
+                            Some(HitRegionAction::Reinvoke { args }) => {
+                                let Some(FullscreenMode::PluginView(state)) =
+                                    self.fullscreen.as_ref()
+                                else {
+                                    return None;
+                                };
+                                Some(state.invoke_action(args))
+                            }
+                            Some(HitRegionAction::SlashCommand { command }) => {
+                                let cmd = StatuslineSlashCommand::parse(&command)?;
+                                _ = self.take_fullscreen();
+                                self.dispatch_slash_input(cmd.command_name())
+                            }
+                            Some(HitRegionAction::Inspect { title, content }) => {
+                                if let Some(message) =
+                                    format_inspect_notice(title.as_deref(), &content)
+                                {
+                                    self.set_fullscreen_notice(
+                                        NoticeSeverity::Info,
+                                        message,
+                                        DEFAULT_TOAST_DURATION,
+                                    );
+                                }
+                                None
+                            }
+                            None => None,
+                        }
                     }
 
                     Some(HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter)) => {

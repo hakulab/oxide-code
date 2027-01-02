@@ -29,7 +29,7 @@ use crate::export::{
 use crate::html::render_html_report;
 use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path};
 use crate::report::{format_full_markdown, format_usage_markdown};
-use crate::view::{RenderContext, build_stats_view};
+use crate::view::{RenderContext, StatsSort, build_stats_view_with_sort};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
@@ -45,6 +45,7 @@ enum ParsedStatsCommand {
     View {
         range: StatsRange,
         plain: bool,
+        sort: Option<StatsSort>,
     },
     Report {
         range: StatsRange,
@@ -213,18 +214,19 @@ async fn handle_command_invoke<L: ReportLauncher>(
     })?;
 
     match parsed {
-        ParsedStatsCommand::View { range, plain } => {
+        ParsedStatsCommand::View { range, plain, sort } => {
             let content = format_usage_markdown(range, &report.usage);
             let description = format!("Usage summary ({})", range.label());
             let view = if plain {
                 None
             } else {
                 let render_ctx = RenderContext::from_value(invoke.context.render.as_ref());
-                let stats_view = build_stats_view(
+                let stats_view = build_stats_view_with_sort(
                     range,
                     &report,
                     invoke.context.session_context.as_ref(),
                     &render_ctx,
+                    sort,
                 );
                 Some(serde_json::to_value(&stats_view).map_err(|err| {
                     RpcError::internal_error(format!("failed to serialize stats view: {err}"))
@@ -315,6 +317,13 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
             if token.eq_ignore_ascii_case("--plain") {
                 return Err("--plain is not supported with /stats report".to_owned());
             }
+            if token.eq_ignore_ascii_case("--sort")
+                || token
+                    .split_once('=')
+                    .is_some_and(|(flag, _)| flag.eq_ignore_ascii_case("--sort"))
+            {
+                return Err("--sort is not supported with /stats report".to_owned());
+            }
             if let Some(value) = extract_format_value(token, &mut tokens)? {
                 if format.is_some() {
                     return Err("--format may only be specified once".to_owned());
@@ -344,10 +353,18 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
 
     let mut range: Option<StatsRange> = None;
     let mut plain = false;
+    let mut sort: Option<StatsSort> = None;
 
-    for token in tokens {
+    while let Some(token) = tokens.next() {
         if token.eq_ignore_ascii_case("--plain") {
             plain = true;
+            continue;
+        }
+        if let Some(value) = extract_sort_value(token, &mut tokens)? {
+            if sort.is_some() {
+                return Err("--sort may only be specified once".to_owned());
+            }
+            sort = Some(StatsSort::parse(value)?);
             continue;
         }
         if token.eq_ignore_ascii_case("--open") {
@@ -368,7 +385,7 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
         }
         if range.is_some() {
             return Err(format!(
-                "unexpected extra argument {token:?}: expected at most one range and optional --plain"
+                "unexpected extra argument {token:?}: expected at most one range and optional --sort / --plain"
             ));
         }
         range = Some(StatsRange::parse(token)?);
@@ -377,7 +394,26 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
     Ok(ParsedStatsCommand::View {
         range: range.unwrap_or(StatsRange::Month),
         plain,
+        sort,
     })
+}
+
+fn extract_sort_value<'a>(
+    token: &'a str,
+    tokens: &mut impl Iterator<Item = &'a str>,
+) -> std::result::Result<Option<&'a str>, String> {
+    if token.eq_ignore_ascii_case("--sort") {
+        let value = tokens.next().ok_or_else(|| {
+            "--sort requires a column key (for example: cost, turns, name)".to_owned()
+        })?;
+        return Ok(Some(value));
+    }
+    if let Some((flag, value)) = token.split_once('=')
+        && flag.eq_ignore_ascii_case("--sort")
+    {
+        return Ok(Some(value));
+    }
+    Ok(None)
 }
 
 fn extract_format_value<'a>(

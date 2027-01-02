@@ -246,7 +246,7 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Mouse Interaction
 
-[`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, scrolling, clicking controls, and drag-to-select copy work across TUI surfaces, and you can toggle capture per session via `/mouse` (see [Commands]) or `toggle-mouse-capture` (see [Keybindings]). See [Mouse][keybindings-mouse] for the full interaction table, drag-selection rules, and `Shift` / `Option` native text-selection bypass.
+[`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, scrolling, clicking controls (including plugin-declared body hit regions in fullscreen plugin views), and drag-to-select copy work across TUI surfaces, and you can toggle capture per session via `/mouse` (see [Commands]) or `toggle-mouse-capture` (see [Keybindings]). See [Mouse][keybindings-mouse] for the full interaction table, drag-selection rules, and `Shift` / `Option` native text-selection bypass.
 
 ## Notices and Startup
 
