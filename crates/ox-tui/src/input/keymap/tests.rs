@@ -230,7 +230,11 @@ fn default_keymap_resolves_multi_key_sequences_and_prefixes() {
             &[KeyChord::ctrl('g')],
             KeyMatch::Exact(CommandId::OpenEditor),
         ),
-        (&[KeyChord::ctrl('x'), KeyChord::ctrl('a')], KeyMatch::None),
+        (
+            &[KeyChord::ctrl('x'), KeyChord::ctrl('a')],
+            KeyMatch::Exact(CommandId::ToggleAgentsPane),
+        ),
+        (&[KeyChord::ctrl('x'), KeyChord::ctrl('z')], KeyMatch::None),
     ];
 
     for (seq, expected) in cases {

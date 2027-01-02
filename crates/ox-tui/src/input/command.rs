@@ -16,7 +16,7 @@ use ox_core::commands::{
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 
-use crate::app::TranscriptEntry;
+use crate::app::{DockSlot, PaneKind, TranscriptEntry};
 use crate::input::overlay::Overlay;
 use crate::render::markdown::CodeBlockSnippet;
 
@@ -43,6 +43,21 @@ pub enum DiffPaneCmd {
     Toggle,
     Close,
     Refresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutToggleTarget {
+    Slot(DockSlot),
+    Pane(PaneKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutCmd {
+    Show,
+    Reset,
+    Dock { pane: PaneKind, slot: DockSlot },
+    Toggle(LayoutToggleTarget),
+    Size { slot: DockSlot, percent: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +126,7 @@ pub enum CommandEffect {
     Fork(Option<usize>),
     SideChat(SideChatCmd),
     DiffPane(DiffPaneCmd),
+    Layout(LayoutCmd),
     MouseCapture(MouseCaptureCmd),
     OpenDoctor,
     Login {

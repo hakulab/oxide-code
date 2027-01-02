@@ -11,14 +11,15 @@ use ox_core::session::SessionError;
 
 use crate::app::{
     ARCHIVED_ANCESTOR_UNARCHIVE_WARN, AUTH_LOGIN_NOTICE_KEY, App, AppAction,
-    BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
-    MODEL_SWITCH_NOTICE_KEY, OverlayKind, PROFILE_SWITCH_BUSY_MESSAGE,
-    PROFILE_SWITCH_DAEMON_UNAVAILABLE_MESSAGE, PROFILE_SWITCH_NOTICE_KEY,
-    PROFILE_SWITCH_UNAVAILABLE_MESSAGE, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
+    BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface, DockSlot, EFFORT_SWITCH_NOTICE_KEY,
+    MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind,
+    PROFILE_SWITCH_BUSY_MESSAGE, PROFILE_SWITCH_DAEMON_UNAVAILABLE_MESSAGE,
+    PROFILE_SWITCH_NOTICE_KEY, PROFILE_SWITCH_UNAVAILABLE_MESSAGE, PaneKind,
+    SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
-    CommandContext, CommandEffect, ConcurrencyCmd, DiffPaneCmd, HistoryCmd, LocalEffect,
-    MouseCaptureCmd, PluginCmd, SideChatCmd,
+    CommandContext, CommandEffect, ConcurrencyCmd, DiffPaneCmd, HistoryCmd, LayoutCmd,
+    LayoutToggleTarget, LocalEffect, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
 use crate::input::keymap::CommandId;
 use crate::input::overlay::Overlay;
@@ -188,6 +189,8 @@ impl App {
             CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
 
             CommandEffect::DiffPane(cmd) => self.apply_diff_pane_command(cmd),
+
+            CommandEffect::Layout(cmd) => self.apply_layout_command(cmd),
 
             CommandEffect::MouseCapture(cmd) => Some(self.apply_mouse_capture_command(cmd)),
 
@@ -484,11 +487,95 @@ impl App {
                 None
             }
             DiffPaneCmd::Refresh => {
-                if self.diff_pane.visible {
+                if self.is_diff_pane_open() {
                     Some(self.request_diff_refresh(true))
                 } else {
                     Some(self.open_diff_pane(true))
                 }
+            }
+        }
+    }
+
+    fn apply_layout_command(&mut self, cmd: LayoutCmd) -> Option<AppAction> {
+        match cmd {
+            LayoutCmd::Show => {
+                let mut lines = Vec::with_capacity(DockSlot::ALL.len());
+                for slot in DockSlot::ALL {
+                    let s = self.dock.slot(slot);
+                    let pct = s.ratio_percent();
+                    let state = if s.open { "open" } else { "closed" };
+                    let tabs = if s.tabs.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        s.tabs
+                            .iter()
+                            .map(|&pane| {
+                                let name = pane.as_str();
+                                if s.active == Some(pane) {
+                                    format!("[{name}]")
+                                } else {
+                                    name.to_owned()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    let slot_name = slot.as_str();
+                    lines.push(format!("{slot_name}: {state} ({pct}%, tabs: {tabs})"));
+                }
+                let summary = lines.join(" | ");
+                self.push_system_message(format!("Layout: {summary}"));
+                None
+            }
+            LayoutCmd::Reset => {
+                self.reset_dock_layout();
+                self.push_notice("layout", NoticeSeverity::Info, "Layout reset to defaults.");
+                None
+            }
+            LayoutCmd::Dock { pane, slot } => {
+                self.dock.move_pane(pane, slot);
+                self.set_normal_focus(NormalFocus::Dock(slot));
+                self.flush_ui_state();
+                self.ensure_pane_loaded(pane)
+            }
+            LayoutCmd::Toggle(LayoutToggleTarget::Slot(slot)) => {
+                let fallback = [PaneKind::Agents, PaneKind::Diff]
+                    .into_iter()
+                    .find(|pane| pane.default_slot(&self.tui_config.layout) == slot);
+                let opened = self.dock.toggle_slot(slot, fallback);
+                if !opened && self.normal_focus == NormalFocus::Dock(slot) {
+                    self.set_normal_focus(NormalFocus::Primary);
+                }
+                self.flush_ui_state();
+                if opened {
+                    self.dock
+                        .slot(slot)
+                        .active
+                        .and_then(|pane| self.ensure_pane_loaded(pane))
+                } else {
+                    None
+                }
+            }
+            LayoutCmd::Toggle(LayoutToggleTarget::Pane(pane)) => match pane {
+                PaneKind::Agents => {
+                    self.toggle_agents_pane();
+                    None
+                }
+                PaneKind::SideChat => self.toggle_side_chat(),
+                PaneKind::Diff => self.toggle_diff_pane(),
+            },
+            LayoutCmd::Size { slot, percent } => {
+                let target_ratio = f32::from(percent) / 100.0;
+                _ = self.dock.set_ratio(slot, target_ratio);
+                let effective_pct = self.dock.slot(slot).ratio_percent();
+                let slot_label = slot.label();
+                self.flush_ui_state();
+                self.push_notice(
+                    "layout",
+                    NoticeSeverity::Info,
+                    format!("{slot_label} dock resized to {effective_pct}%."),
+                );
+                None
             }
         }
     }
@@ -873,6 +960,15 @@ fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
                 | LocalEffect::History(_)
                 | LocalEffect::OpenOverlay(_)
                 | LocalEffect::SystemMessage(_)
+        ),
+        CommandEffect::Layout(cmd) => !matches!(
+            cmd,
+            LayoutCmd::Dock {
+                pane: PaneKind::SideChat | PaneKind::Diff,
+                ..
+            } | LayoutCmd::Toggle(LayoutToggleTarget::Pane(
+                PaneKind::SideChat | PaneKind::Diff
+            ))
         ),
         CommandEffect::Quit
         | CommandEffect::ClearScreen(_)

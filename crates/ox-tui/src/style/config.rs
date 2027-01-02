@@ -246,13 +246,214 @@ impl From<Vec<String>> for GlyphFrames {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub const DEFAULT_SIDE_BREAKPOINT: u16 = 100;
+pub const DEFAULT_MIN_PRIMARY_COLS: u16 = 52;
+pub const SIDE_DOCK_MIN_RATIO: f32 = 0.15;
+pub const SIDE_DOCK_MAX_RATIO: f32 = 0.55;
+pub const BOTTOM_DOCK_MIN_RATIO: f32 = 0.15;
+pub const BOTTOM_DOCK_MAX_RATIO: f32 = 0.50;
+pub const DEFAULT_LEFT_DOCK_RATIO: f32 = 0.24;
+pub const DEFAULT_RIGHT_DOCK_RATIO: f32 = 0.36;
+pub const DEFAULT_BOTTOM_DOCK_RATIO: f32 = 0.28;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSlot {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl DockSlot {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Bottom];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Bottom => "Bottom",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_horizontal_split(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    #[must_use]
+    pub const fn min_ratio(self) -> f32 {
+        match self {
+            Self::Left | Self::Right => SIDE_DOCK_MIN_RATIO,
+            Self::Bottom => BOTTOM_DOCK_MIN_RATIO,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_ratio(self) -> f32 {
+        match self {
+            Self::Left | Self::Right => SIDE_DOCK_MAX_RATIO,
+            Self::Bottom => BOTTOM_DOCK_MAX_RATIO,
+        }
+    }
+
+    #[must_use]
+    pub const fn default_ratio(self) -> f32 {
+        match self {
+            Self::Left => DEFAULT_LEFT_DOCK_RATIO,
+            Self::Right => DEFAULT_RIGHT_DOCK_RATIO,
+            Self::Bottom => DEFAULT_BOTTOM_DOCK_RATIO,
+        }
+    }
+
+    #[must_use]
+    pub fn clamp_ratio(self, ratio: f32) -> f32 {
+        if !ratio.is_finite() {
+            return self.default_ratio();
+        }
+        ratio.clamp(self.min_ratio(), self.max_ratio())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiDockSlotConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    pub ratio: f32,
+}
+
+const fn default_left_dock_config() -> TuiDockSlotConfig {
+    TuiDockSlotConfig {
+        open: false,
+        ratio: DEFAULT_LEFT_DOCK_RATIO,
+    }
+}
+
+const fn default_right_dock_config() -> TuiDockSlotConfig {
+    TuiDockSlotConfig {
+        open: false,
+        ratio: DEFAULT_RIGHT_DOCK_RATIO,
+    }
+}
+
+const fn default_bottom_dock_config() -> TuiDockSlotConfig {
+    TuiDockSlotConfig {
+        open: false,
+        ratio: DEFAULT_BOTTOM_DOCK_RATIO,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiDocksConfig {
+    #[serde(default = "default_left_dock_config")]
+    pub left: TuiDockSlotConfig,
+    #[serde(default = "default_right_dock_config")]
+    pub right: TuiDockSlotConfig,
+    #[serde(default = "default_bottom_dock_config")]
+    pub bottom: TuiDockSlotConfig,
+}
+
+impl Default for TuiDocksConfig {
+    fn default() -> Self {
+        Self {
+            left: default_left_dock_config(),
+            right: default_right_dock_config(),
+            bottom: default_bottom_dock_config(),
+        }
+    }
+}
+
+impl TuiDocksConfig {
+    #[must_use]
+    pub const fn slot(&self, slot: DockSlot) -> TuiDockSlotConfig {
+        match slot {
+            DockSlot::Left => self.left,
+            DockSlot::Right => self.right,
+            DockSlot::Bottom => self.bottom,
+        }
+    }
+}
+
+const fn default_agents_slot() -> DockSlot {
+    DockSlot::Left
+}
+
+const fn default_side_chat_slot() -> DockSlot {
+    DockSlot::Right
+}
+
+const fn default_diff_slot() -> DockSlot {
+    DockSlot::Right
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiPanePlacementConfig {
+    #[serde(default = "default_agents_slot")]
+    pub agents: DockSlot,
+    #[serde(default = "default_side_chat_slot")]
+    pub side_chat: DockSlot,
+    #[serde(default = "default_diff_slot")]
+    pub diff: DockSlot,
+}
+
+impl Default for TuiPanePlacementConfig {
+    fn default() -> Self {
+        Self {
+            agents: default_agents_slot(),
+            side_chat: default_side_chat_slot(),
+            diff: default_diff_slot(),
+        }
+    }
+}
+
+const fn default_side_breakpoint() -> u16 {
+    DEFAULT_SIDE_BREAKPOINT
+}
+
+const fn default_min_primary_cols() -> u16 {
+    DEFAULT_MIN_PRIMARY_COLS
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiLayoutConfig {
     pub slots: Vec<LayoutSlot>,
-    /// Open the `/diff` side pane by default on wide terminals.
+    /// Open the `/diff` side pane by default on wide terminals when no `ui-state.toml` override
+    /// exists.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub diff_pane: bool,
+    /// Terminal column breakpoint below which open side docks responsively demote to the bottom
+    /// dock.
+    #[serde(default = "default_side_breakpoint")]
+    pub side_breakpoint: u16,
+    #[serde(default = "default_min_primary_cols")]
+    pub min_primary_cols: u16,
+    #[serde(default)]
+    pub docks: TuiDocksConfig,
+    #[serde(default)]
+    pub panes: TuiPanePlacementConfig,
 }
 
 impl Default for TuiLayoutConfig {
@@ -674,7 +875,7 @@ const fn default_show_welcome() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfig {
     #[serde(default = "default_show_welcome")]
@@ -782,6 +983,10 @@ pub fn resolve_tui_config(
     if config.recap.model.is_some() && config.recap.profile.is_some() {
         bail!("invalid TUI configuration: `[tui.recap]` cannot specify both `model` and `profile`");
     }
+    config.layout.docks.left.ratio = DockSlot::Left.clamp_ratio(config.layout.docks.left.ratio);
+    config.layout.docks.right.ratio = DockSlot::Right.clamp_ratio(config.layout.docks.right.ratio);
+    config.layout.docks.bottom.ratio =
+        DockSlot::Bottom.clamp_ratio(config.layout.docks.bottom.ratio);
     config.input.chord_timeout_ms = config.input.chord_timeout_ms.max(50);
     config.input.mouse.scroll_lines = config.input.mouse.scroll_lines.max(1);
     config.tasks.max_visible = config.tasks.max_visible.max(1);

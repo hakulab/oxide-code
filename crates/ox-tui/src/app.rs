@@ -1,7 +1,9 @@
 //! Pure Elm / TEA-style state machine for the terminal UI.
 
+mod agents_pane;
 mod diff_pane;
 mod dispatch;
+mod dock;
 mod doctor_inspector;
 mod entry_viewer;
 mod events;
@@ -21,7 +23,7 @@ mod theme_picker;
 mod types;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::mem;
@@ -48,8 +50,10 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use tokio::sync::{Notify, mpsc};
 
+pub use self::agents_pane::{AgentsPaneState, AgentsRow, AgentsRowKind, AgentsRowStatus};
 pub use self::diff_pane::DiffPaneState;
 pub(crate) use self::dispatch::MAX_PLUGIN_COMMAND_RECURSION_DEPTH;
+pub use self::dock::{DockSlot, DockSlotState, DockState, PaneKind};
 use self::doctor_inspector::DoctorInspectorState;
 #[cfg(test)]
 pub(crate) use self::entry_viewer::entry_viewer_copy_text;
@@ -79,7 +83,7 @@ pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
     LocalNotice, NormalFocus, PendingPluginUiRequest, PendingSubmit, PluginRestartStatus,
-    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId,
+    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, TaskId,
     TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart,
 };
 #[cfg(test)]
@@ -110,9 +114,11 @@ use crate::render::statusline::{
     RenderedStatusline, StatusLineConfig, StatusLineInput, StatuslineHitRegion,
 };
 use crate::render::transcript_cache::TranscriptRenderCache;
+use crate::render::ui::{DockLayout, compute_dock_layout};
 use crate::runner::AuthLoginExecutor;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
+use crate::ui_state::{UiStateLoadOutcome, UiStateStore};
 
 pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
 pub(crate) const PROFILE_SWITCH_NOTICE_KEY: &str = "session.profile";
@@ -159,7 +165,11 @@ pub struct App {
     copied_code_block: Option<CopiedCodeBlock>,
     side_chat: Option<SideChatState>,
     diff_pane: DiffPaneState,
+    agents_pane: AgentsPaneState,
+    dock: DockState,
     normal_focus: NormalFocus,
+    last_frame_area: Cell<Rect>,
+    last_dock_layout: Cell<Option<DockLayout>>,
     plugin_view_generation: u64,
     #[cfg(test)]
     last_overlay_outcome: Option<OverlayOutcome>,
@@ -193,6 +203,7 @@ impl App {
     pub fn new(model: impl Into<String>) -> Self {
         let tui_config = Box::new(TuiConfig::default());
         let hint_engine = HintEngine::with_triggers(tui_config.hints, tui_config.input.triggers);
+        let dock = DockState::from_layout_config(&tui_config.layout);
         Self {
             sessions: SessionViews::new(model.into()),
             env: AppEnvironment::default(),
@@ -210,7 +221,11 @@ impl App {
             copied_code_block: None,
             side_chat: None,
             diff_pane: DiffPaneState::default(),
-            normal_focus: NormalFocus::Composer,
+            agents_pane: AgentsPaneState::default(),
+            dock,
+            normal_focus: NormalFocus::Primary,
+            last_frame_area: Cell::new(Rect::ZERO),
+            last_dock_layout: Cell::new(None),
             plugin_view_generation: 0,
             #[cfg(test)]
             last_overlay_outcome: None,
@@ -471,12 +486,14 @@ impl App {
             return false;
         }
         if self.sessions.focused() == &target {
+            self.sessions.active_mut().clear_unread();
             return true;
         }
         self.park_active_permission_for_focus_switch();
         let now = self.task_clock_now();
         self.clear_pending_chord_at(now);
         _ = self.sessions.set_focused(target);
+        self.sessions.active_mut().clear_unread();
         if matches!(
             self.fullscreen,
             Some(FullscreenMode::Rewind(_) | FullscreenMode::EntryViewer(_))
@@ -840,6 +857,40 @@ impl App {
     }
 
     #[must_use]
+    pub fn with_ui_state_store(mut self, store: UiStateStore) -> Self {
+        match store.load() {
+            UiStateLoadOutcome::Absent => {
+                self.dock = DockState::from_layout_config(&self.tui_config.layout);
+            }
+            UiStateLoadOutcome::Loaded(persisted) => {
+                self.dock =
+                    DockState::from_config_and_persisted(&self.tui_config.layout, &persisted);
+            }
+            UiStateLoadOutcome::Fallback { reason } => {
+                self.dock = DockState::from_layout_config(&self.tui_config.layout);
+                self.push_notice(
+                    "ui_state.fallback",
+                    NoticeSeverity::Warn,
+                    format!("Ignoring invalid ui-state.toml ({reason}). Using layout defaults."),
+                );
+            }
+        }
+        self.env.ui_state_store = Some(store);
+        self
+    }
+
+    pub(crate) fn flush_ui_state(&mut self) {
+        if !self.dock.dirty {
+            return;
+        }
+        let persisted = self.dock.to_persisted();
+        if let Some(store) = self.env.ui_state_store.as_mut() {
+            store.save(&persisted);
+        }
+        self.dock.dirty = false;
+    }
+
+    #[must_use]
     pub fn with_doctor_runner(mut self, runner: Arc<dyn DoctorRunner>) -> Self {
         self.doctor_runner = Some(DebugOpaque(runner));
         self
@@ -1063,6 +1114,9 @@ impl App {
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
         let transcript_view = tui_config.transcript_view;
         self.apply_tui_config(tui_config);
+        if !self.dock.has_any_tabs() && !self.dock.has_persisted_override() {
+            self.dock = DockState::from_layout_config(&self.tui_config.layout);
+        }
         self.active_session_mut()
             .transcript
             .expand
@@ -1301,14 +1355,21 @@ impl App {
     }
 
     #[must_use]
-    pub fn active_side_pane(&self) -> Option<SidePane> {
-        if self.diff_pane.visible {
-            Some(SidePane::Diff)
-        } else if self.side_chat.as_ref().is_some_and(|side| side.visible) {
-            Some(SidePane::Chat)
-        } else {
-            None
-        }
+    pub const fn dock(&self) -> &DockState {
+        &self.dock
+    }
+
+    pub(crate) fn record_dock_layout(&self, frame_area: Rect, layout: DockLayout) {
+        self.last_frame_area.set(frame_area);
+        self.last_dock_layout.set(Some(layout));
+    }
+
+    #[must_use]
+    pub fn is_dragging_divider(&self, slot: DockSlot) -> bool {
+        matches!(
+            self.mouse_gesture,
+            MouseGesture::DraggingDivider { slot: active, .. } if active == slot
+        )
     }
 
     #[must_use]
@@ -1318,22 +1379,46 @@ impl App {
         } else if self.overlay.is_some() {
             FocusTarget::Overlay
         } else {
+            let agents_docked = self
+                .last_dock_layout
+                .get()
+                .is_some_and(|l| l.agents_docked_visible);
             let normal = match self.normal_focus {
-                NormalFocus::SideChat
-                    if self.side_chat.as_ref().is_some_and(|side| side.visible) =>
-                {
-                    NormalFocus::SideChat
+                NormalFocus::Dock(slot) if self.is_dock_slot_focusable(slot) => {
+                    NormalFocus::Dock(slot)
                 }
-                NormalFocus::DiffPane if self.diff_pane.visible => NormalFocus::DiffPane,
-                NormalFocus::TaskStrip if !self.tasks.records().is_empty() => {
+                NormalFocus::TaskStrip if !agents_docked && !self.tasks.records().is_empty() => {
                     NormalFocus::TaskStrip
                 }
-                NormalFocus::Composer
-                | NormalFocus::SideChat
-                | NormalFocus::DiffPane
-                | NormalFocus::TaskStrip => NormalFocus::Composer,
+                NormalFocus::Primary | NormalFocus::Dock(_) | NormalFocus::TaskStrip => {
+                    NormalFocus::Primary
+                }
             };
             FocusTarget::Normal(normal)
+        }
+    }
+
+    fn is_dock_slot_focusable(&self, slot: DockSlot) -> bool {
+        let s = self.dock.slot(slot);
+        if !s.is_renderable() {
+            return false;
+        }
+        let frame_area = self.last_frame_area.get();
+        if frame_area.width > 0 && frame_area.height > 0 {
+            let layout = compute_dock_layout(
+                frame_area,
+                &self.dock,
+                NormalFocus::Dock(slot),
+                &self.tui_config.layout,
+            );
+            if !layout.is_slot_visible(slot) {
+                return false;
+            }
+        }
+        match s.active {
+            Some(PaneKind::SideChat) => self.side_chat.is_some(),
+            Some(PaneKind::Agents | PaneKind::Diff) => true,
+            None => false,
         }
     }
 
@@ -1347,7 +1432,85 @@ impl App {
     }
 
     pub(crate) fn focus_composer(&mut self) {
-        self.set_normal_focus(NormalFocus::Composer);
+        self.set_normal_focus(NormalFocus::Primary);
+    }
+
+    /// Cycles normal focus across `[Dock(Left), Primary, Dock(Right), Dock(Bottom)]` filtered to
+    /// currently visible panes.
+    pub fn cycle_focus(&mut self, forward: bool) {
+        let ring = [
+            NormalFocus::Dock(DockSlot::Left),
+            NormalFocus::Primary,
+            NormalFocus::Dock(DockSlot::Right),
+            NormalFocus::Dock(DockSlot::Bottom),
+        ];
+        let layout = self.last_dock_layout.get();
+        let visible: Vec<NormalFocus> = ring
+            .into_iter()
+            .filter(|&target| match target {
+                NormalFocus::Primary => true,
+                NormalFocus::Dock(slot) => {
+                    self.is_dock_slot_focusable(slot)
+                        && layout.is_none_or(|l| l.is_slot_visible(slot))
+                }
+                NormalFocus::TaskStrip => false,
+            })
+            .collect();
+        if visible.len() <= 1 {
+            return;
+        }
+        let current = match self.focus_target() {
+            FocusTarget::Normal(NormalFocus::TaskStrip) => NormalFocus::Primary,
+            FocusTarget::Normal(other) => other,
+            FocusTarget::Fullscreen | FocusTarget::Overlay => return,
+        };
+        let pos = visible.iter().position(|&t| t == current).unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % visible.len()
+        } else {
+            (pos + visible.len() - 1) % visible.len()
+        };
+        self.set_normal_focus(visible[next]);
+    }
+
+    pub fn resize_active_dock(&mut self, delta: f32) -> bool {
+        let target = match self.focus_target() {
+            FocusTarget::Normal(NormalFocus::Dock(slot)) => Some(slot),
+            FocusTarget::Normal(_) => self.dock.preferred_resize_slot(),
+            FocusTarget::Fullscreen | FocusTarget::Overlay => None,
+        };
+        let Some(slot) = target else {
+            return false;
+        };
+        if self.dock.adjust_ratio(slot, delta) {
+            self.flush_ui_state();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reset_dock_layout(&mut self) {
+        let cfg = self.tui_config.layout.clone();
+        self.dock.reset_to_config(&cfg);
+        if matches!(self.normal_focus, NormalFocus::Dock(slot) if !self.is_dock_slot_focusable(slot))
+        {
+            self.set_normal_focus(NormalFocus::Primary);
+        }
+        self.flush_ui_state();
+    }
+
+    pub(crate) fn ensure_pane_loaded(&mut self, pane: PaneKind) -> Option<AppAction> {
+        match pane {
+            PaneKind::Diff if self.diff_pane.snapshot.is_none() => {
+                Some(self.request_diff_refresh(false))
+            }
+            PaneKind::SideChat if self.side_chat.is_none() => Some(AppAction::OpenSideChat {
+                topic: None,
+                session_id: None,
+            }),
+            PaneKind::Agents | PaneKind::Diff | PaneKind::SideChat => None,
+        }
     }
 
     /// Scroll offset in lines from the bottom (`0` = bottom).
@@ -1470,7 +1633,9 @@ impl App {
                 focus,
                 region,
             } => SelectionRange::new(anchor, focus, region),
-            MouseGesture::Idle | MouseGesture::PendingClick { .. } => None,
+            MouseGesture::Idle
+            | MouseGesture::PendingClick { .. }
+            | MouseGesture::DraggingDivider { .. } => None,
         }
     }
 
@@ -1814,7 +1979,7 @@ impl App {
                 .side_chat
                 .as_ref()
                 .is_some_and(SideChatState::is_streaming)
-            || (self.diff_pane.visible && self.diff_pane.loading)
+            || (self.is_diff_pane_open() && self.diff_pane.loading)
     }
 
     pub fn turn_started_at(&self) -> Option<Instant> {

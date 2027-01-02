@@ -7,10 +7,11 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
 use super::diff_pane::DIFF_HSCROLL_STEP;
+use super::dock::{DockSlot, PaneKind};
 use super::resume::ResumeOutcome;
 use super::{
-    App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, SessionTarget,
-    TranscriptEntry,
+    App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, NormalFocus,
+    SessionTarget, TranscriptEntry,
 };
 use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
@@ -21,8 +22,14 @@ use crate::render::hit_map::{
 };
 use crate::render::plugin_view_types::CachedHitAction;
 use crate::render::selection::{SelectionRange, clamp_to_rect, extract_selected_text};
+use crate::render::ui::MIN_PRIMARY_ROWS;
 
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
+
+enum DockClickOutcome {
+    Handled(Option<AppAction>),
+    Unhandled,
+}
 
 impl App {
     /// Ignores events while mouse capture is disabled or `Shift` is held so terminals can perform
@@ -40,79 +47,16 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                self.clear_pending_chord_at(now);
-                let region = self
-                    .hit_map()
-                    .borrow()
-                    .selectable_region_at(mouse.column, mouse.row)
-                    .unwrap_or_else(|| self.screen_snapshot.borrow().area);
-                self.mouse_gesture = MouseGesture::PendingClick {
-                    anchor: Position::new(mouse.column, mouse.row),
-                    region,
-                    modifiers: mouse.modifiers,
-                };
+                self.handle_left_button_down(mouse, now);
                 None
             }
 
             MouseEventKind::Drag(MouseButton::Left) => {
-                let pos = Position::new(mouse.column, mouse.row);
-                match self.mouse_gesture {
-                    MouseGesture::PendingClick { anchor, region, .. } if pos != anchor => {
-                        if region.width > 0 && region.height > 0 {
-                            self.mouse_gesture = MouseGesture::Selecting {
-                                anchor: clamp_to_rect(anchor, region),
-                                focus: clamp_to_rect(pos, region),
-                                region,
-                            };
-                            self.clear_pending_chord_at(now);
-                            self.last_click = None;
-                        }
-                    }
-                    MouseGesture::Selecting { anchor, region, .. } => {
-                        self.mouse_gesture = MouseGesture::Selecting {
-                            anchor,
-                            focus: clamp_to_rect(pos, region),
-                            region,
-                        };
-                    }
-                    MouseGesture::Idle | MouseGesture::PendingClick { .. } => {}
-                }
+                self.handle_left_button_drag(mouse, now);
                 None
             }
 
-            MouseEventKind::Up(MouseButton::Left) => {
-                let release = Position::new(mouse.column, mouse.row);
-                match mem::replace(&mut self.mouse_gesture, MouseGesture::Idle) {
-                    MouseGesture::PendingClick {
-                        anchor, modifiers, ..
-                    } if release == anchor => {
-                        self.clear_pending_chord_at(now);
-                        let cleared_pending_quit = self.clear_pending_quit_at(now);
-                        let click = MouseEvent {
-                            kind: MouseEventKind::Down(MouseButton::Left),
-                            column: anchor.x,
-                            row: anchor.y,
-                            modifiers,
-                        };
-                        self.dispatch_mouse_event(click, now, cleared_pending_quit)
-                    }
-
-                    MouseGesture::PendingClick { anchor, region, .. }
-                    | MouseGesture::Selecting { anchor, region, .. } => {
-                        self.clear_pending_chord_at(now);
-                        _ = self.clear_pending_quit_at(now);
-                        self.last_click = None;
-                        let range =
-                            SelectionRange::new(anchor, clamp_to_rect(release, region), region)?;
-                        let text = extract_selected_text(&self.screen_snapshot.borrow(), range);
-                        text.bytes()
-                            .any(|b| b != b'\n')
-                            .then_some(AppAction::CopyToClipboard(text))
-                    }
-
-                    MouseGesture::Idle => None,
-                }
-            }
+            MouseEventKind::Up(MouseButton::Left) => self.handle_left_button_up(mouse, now),
 
             MouseEventKind::Down(MouseButton::Right) => {
                 self.mouse_gesture = MouseGesture::Idle;
@@ -132,6 +76,198 @@ impl App {
             }
 
             _ => None,
+        }
+    }
+
+    fn handle_left_button_down(&mut self, mouse: MouseEvent, now: Instant) {
+        self.clear_pending_chord_at(now);
+        let divider_hit = if self.fullscreen.is_none() && self.overlay.is_none() {
+            self.hit_map()
+                .borrow()
+                .hit_test(mouse.column, mouse.row)
+                .and_then(|t| match t {
+                    HitTarget::DockDivider(slot) => Some(slot),
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        if let Some(slot) = divider_hit {
+            let container = self.last_frame_area.get();
+            let start_pos = if slot.is_horizontal_split() {
+                mouse.column
+            } else {
+                mouse.row
+            };
+            self.mouse_gesture = MouseGesture::DraggingDivider {
+                slot,
+                container,
+                start_pos,
+                initial_ratio: self.dock.slot(slot).ratio,
+                moved: false,
+            };
+            return;
+        }
+        let region = self
+            .hit_map()
+            .borrow()
+            .selectable_region_at(mouse.column, mouse.row)
+            .unwrap_or_else(|| self.screen_snapshot.borrow().area);
+        self.mouse_gesture = MouseGesture::PendingClick {
+            anchor: Position::new(mouse.column, mouse.row),
+            region,
+            modifiers: mouse.modifiers,
+        };
+    }
+
+    fn handle_left_button_drag(&mut self, mouse: MouseEvent, now: Instant) {
+        let pos = Position::new(mouse.column, mouse.row);
+        match self.mouse_gesture {
+            MouseGesture::DraggingDivider {
+                slot,
+                container,
+                start_pos,
+                initial_ratio,
+                moved,
+            } => {
+                let cur_pos = if slot.is_horizontal_split() {
+                    mouse.column
+                } else {
+                    mouse.row
+                };
+                let now_moved = moved || cur_pos != start_pos;
+                self.mouse_gesture = MouseGesture::DraggingDivider {
+                    slot,
+                    container,
+                    start_pos,
+                    initial_ratio,
+                    moved: now_moved,
+                };
+                if now_moved {
+                    self.apply_divider_drag(slot, container, start_pos, cur_pos, initial_ratio);
+                }
+            }
+            MouseGesture::PendingClick { anchor, region, .. } if pos != anchor => {
+                if region.width > 0 && region.height > 0 {
+                    self.mouse_gesture = MouseGesture::Selecting {
+                        anchor: clamp_to_rect(anchor, region),
+                        focus: clamp_to_rect(pos, region),
+                        region,
+                    };
+                    self.clear_pending_chord_at(now);
+                    self.last_click = None;
+                }
+            }
+            MouseGesture::Selecting { anchor, region, .. } => {
+                self.mouse_gesture = MouseGesture::Selecting {
+                    anchor,
+                    focus: clamp_to_rect(pos, region),
+                    region,
+                };
+            }
+            MouseGesture::Idle | MouseGesture::PendingClick { .. } => {}
+        }
+    }
+
+    fn apply_divider_drag(
+        &mut self,
+        slot: DockSlot,
+        container: ratatui::layout::Rect,
+        start_pos: u16,
+        cur_pos: u16,
+        initial_ratio: f32,
+    ) {
+        let span = if slot.is_horizontal_split() {
+            container.width
+        } else {
+            container.height
+        };
+        if span == 0 {
+            return;
+        }
+        let span_f = f32::from(span);
+        let delta = f32::from(cur_pos) - f32::from(start_pos);
+        let raw_ratio = match slot {
+            DockSlot::Left => initial_ratio + delta / span_f,
+            DockSlot::Right | DockSlot::Bottom => initial_ratio - delta / span_f,
+        };
+        let max_by_primary = match slot {
+            DockSlot::Left | DockSlot::Right => {
+                let other_slot = if slot == DockSlot::Left {
+                    DockSlot::Right
+                } else {
+                    DockSlot::Left
+                };
+                let other_cols = self
+                    .last_dock_layout
+                    .get()
+                    .and_then(|l| l.slot_rect(other_slot))
+                    .map_or(0, |r| r.width.saturating_add(1));
+                let max_cols = container.width.saturating_sub(
+                    self.tui_config
+                        .layout
+                        .min_primary_cols
+                        .saturating_add(1)
+                        .saturating_add(other_cols),
+                );
+                (f32::from(max_cols) / span_f).max(slot.min_ratio())
+            }
+            DockSlot::Bottom => {
+                let max_rows = container
+                    .height
+                    .saturating_sub(MIN_PRIMARY_ROWS.saturating_add(1));
+                (f32::from(max_rows) / span_f).max(slot.min_ratio())
+            }
+        };
+        let clamped = slot.clamp_ratio(raw_ratio).min(max_by_primary);
+        _ = self.dock.set_ratio(slot, clamped);
+    }
+
+    fn handle_left_button_up(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
+        let release = Position::new(mouse.column, mouse.row);
+        match mem::replace(&mut self.mouse_gesture, MouseGesture::Idle) {
+            MouseGesture::DraggingDivider { slot, moved, .. } => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                if moved {
+                    self.last_click = None;
+                    self.flush_ui_state();
+                } else if self.is_double_click(HitTarget::DockDivider(slot), now) {
+                    let layout_cfg = self.tui_config.layout.clone();
+                    if self.dock.reset_ratio(slot, &layout_cfg) {
+                        self.flush_ui_state();
+                    }
+                }
+                None
+            }
+
+            MouseGesture::PendingClick {
+                anchor, modifiers, ..
+            } if release == anchor => {
+                self.clear_pending_chord_at(now);
+                let cleared_pending_quit = self.clear_pending_quit_at(now);
+                let click = MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: anchor.x,
+                    row: anchor.y,
+                    modifiers,
+                };
+                self.dispatch_mouse_event(click, now, cleared_pending_quit)
+            }
+
+            MouseGesture::PendingClick { anchor, region, .. }
+            | MouseGesture::Selecting { anchor, region, .. } => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                self.last_click = None;
+                let range = SelectionRange::new(anchor, clamp_to_rect(release, region), region)?;
+                let text = extract_selected_text(&self.screen_snapshot.borrow(), range);
+                text.bytes()
+                    .any(|b| b != b'\n')
+                    .then_some(AppAction::CopyToClipboard(text))
+            }
+
+            MouseGesture::Idle => None,
         }
     }
 
@@ -731,26 +867,15 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
-                let (over_side, over_diff) = {
-                    let hits = self.hit_map().borrow();
-                    let side = hits
-                        .hit_test_matching(mouse.column, mouse.row, |t| {
-                            matches!(t, HitTarget::SideChatPane)
-                        })
-                        .is_some();
-                    let diff = hits
-                        .hit_test_matching(mouse.column, mouse.row, |t| {
-                            matches!(t, HitTarget::DiffPane)
-                        })
-                        .is_some();
-                    (side, diff)
-                };
-                if over_side {
-                    self.scroll_side_chat(step, up);
-                } else if over_diff {
-                    self.scroll_diff_pane(step, up);
-                } else {
-                    self.active_session().transcript.scroll_by(step, up);
+                let dock_slot = self
+                    .hit_map()
+                    .borrow()
+                    .dock_slot_at(mouse.column, mouse.row);
+                match dock_slot.and_then(|slot| self.dock.slot(slot).active) {
+                    Some(PaneKind::SideChat) => self.scroll_side_chat(step, up),
+                    Some(PaneKind::Diff) => self.scroll_diff_pane(step, up),
+                    Some(PaneKind::Agents) => self.agents_pane.scroll.scroll_by(step, up),
+                    None => self.active_session().transcript.scroll_by(step, up),
                 }
                 None
             }
@@ -760,10 +885,8 @@ impl App {
                 let over_diff = self
                     .hit_map()
                     .borrow()
-                    .hit_test_matching(mouse.column, mouse.row, |t| {
-                        matches!(t, HitTarget::DiffPane)
-                    })
-                    .is_some();
+                    .dock_slot_at(mouse.column, mouse.row)
+                    .is_some_and(|slot| self.dock.slot(slot).active == Some(PaneKind::Diff));
                 if over_diff {
                     self.diff_pane.scroll_x_by(DIFF_HSCROLL_STEP, left);
                 }
@@ -786,29 +909,13 @@ impl App {
         cleared_pending_quit: bool,
     ) -> Option<AppAction> {
         self.last_click = None;
-        let (hit, inside_side, inside_diff) = {
+        let (hit, dock_slot) = {
             let hits = self.hit_map().borrow();
-            (
-                hits.hit_test(col, row),
-                hits.hit_test_matching(col, row, |t| matches!(t, HitTarget::SideChatPane))
-                    .is_some(),
-                hits.hit_test_matching(col, row, |t| matches!(t, HitTarget::DiffPane))
-                    .is_some(),
-            )
+            (hits.hit_test(col, row), hits.dock_slot_at(col, row))
         };
-        if inside_side {
-            return self.handle_side_chat_click(hit.as_ref());
-        }
-        if inside_diff {
-            _ = self.focus_diff_pane();
-            return match hit {
-                Some(HitTarget::DiffFileRow(idx)) => {
-                    self.select_diff_file(idx);
-                    None
-                }
-                Some(HitTarget::DiffScopeToggle) => Some(self.toggle_diff_scope()),
-                _ => None,
-            };
+
+        if let DockClickOutcome::Handled(action) = self.handle_dock_click(hit.as_ref(), dock_slot) {
+            return action;
         }
         if let Some(HitTarget::StatuslineCommand(cmd)) = hit {
             return self.dispatch_slash_input(cmd.command_name());
@@ -873,6 +980,56 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn handle_dock_click(
+        &mut self,
+        hit: Option<&HitTarget>,
+        dock_slot: Option<DockSlot>,
+    ) -> DockClickOutcome {
+        if let Some(&HitTarget::DockTab { slot, pane }) = hit {
+            if self.dock.activate_tab(slot, pane) {
+                self.set_normal_focus(NormalFocus::Dock(slot));
+                self.flush_ui_state();
+                return DockClickOutcome::Handled(self.ensure_pane_loaded(pane));
+            }
+            return DockClickOutcome::Handled(None);
+        }
+        if let Some(&HitTarget::DockClose(slot)) = hit {
+            if self.dock.close_slot(slot) {
+                if self.normal_focus == NormalFocus::Dock(slot) {
+                    self.set_normal_focus(NormalFocus::Primary);
+                }
+                self.flush_ui_state();
+            }
+            return DockClickOutcome::Handled(None);
+        }
+        let Some(slot) = dock_slot else {
+            return DockClickOutcome::Unhandled;
+        };
+        match self.dock.slot(slot).active {
+            Some(PaneKind::SideChat) => DockClickOutcome::Handled(self.handle_side_chat_click(hit)),
+            Some(PaneKind::Diff) => {
+                _ = self.focus_diff_pane();
+                let action = match hit {
+                    Some(&HitTarget::DiffFileRow(idx)) => {
+                        self.select_diff_file(idx);
+                        None
+                    }
+                    Some(HitTarget::DiffScopeToggle) => Some(self.toggle_diff_scope()),
+                    _ => None,
+                };
+                DockClickOutcome::Handled(action)
+            }
+            Some(PaneKind::Agents) => {
+                self.set_normal_focus(NormalFocus::Dock(slot));
+                if let Some(&HitTarget::AgentRow(idx)) = hit {
+                    self.activate_agents_row(idx);
+                }
+                DockClickOutcome::Handled(None)
+            }
+            None => DockClickOutcome::Unhandled,
+        }
     }
 
     fn handle_side_chat_click(&mut self, hit: Option<&HitTarget>) -> Option<AppAction> {

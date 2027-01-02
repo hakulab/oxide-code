@@ -9,10 +9,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
+use super::dock::{DockFrame, begin_dock_pane_header, push_right_aligned_span};
 use super::hint_bar::{HintItem, fit_hint_bar, nav_horizontal_key};
 use super::primitives::{list_item_prefix, render_divider, render_scrolled_lines};
-use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
-use crate::app::{App, DiffPaneState, SidePane};
+use crate::app::{App, DiffPaneState};
 use crate::diff::{DiffFile, DiffScope};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{truncate_left_to_width, truncate_to_width, wrap_lines};
@@ -25,7 +25,7 @@ const MAX_VISIBLE_FILE_ROWS: usize = 5;
 pub(super) struct DiffPaneRenderCtx<'a> {
     pub(super) app: &'a App,
     pub(super) diff: &'a DiffPaneState,
-    pub(super) render: RenderCtx<'a>,
+    pub(super) pane: DockFrame<'a>,
     pub(super) config: &'a TuiConfig,
     pub(super) wide: bool,
 }
@@ -38,31 +38,10 @@ struct DiffPaneChrome {
     show_footer: bool,
 }
 
-pub(super) fn render_diff_pane(
-    view: DiffPaneRenderCtx<'_>,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
+pub(super) fn render_diff_pane(view: DiffPaneRenderCtx<'_>, frame: &mut Frame, hits: &mut HitMap) {
     let diff = view.diff;
-    diff.record_layout_wide(view.wide);
 
-    let Some(pane) = render_side_pane_frame(
-        SidePane::Diff,
-        view.app,
-        view.render,
-        view.config,
-        frame,
-        area,
-        hits,
-    ) else {
-        return;
-    };
-
+    let pane = view.pane;
     let ctx = pane.ctx;
     let inner = pane.inner;
     let file_count = diff.file_count();
@@ -163,7 +142,7 @@ fn render_diff_header(
     let config = view.config;
     let ascii = config.glyphs.is_ascii();
     let (mut spans, prefix_w, title_style) =
-        begin_side_pane_header(app, ctx, config, focused, diff.loading);
+        begin_dock_pane_header(app, ctx, config, focused, diff.loading);
 
     let (branch, additions, deletions, is_empty_snapshot, has_snapshot, base_branch) =
         match diff.snapshot.as_ref() {

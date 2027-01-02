@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 
-use crate::app::{App, FocusTarget, NormalFocus};
+use crate::app::{App, FocusTarget, NormalFocus, PaneKind};
 use crate::clipboard::is_remote_session;
 use crate::input::paste::{
     normalize_pasted_text, parse_missing_local_media_paths, parse_pasted_data_uri,
@@ -42,13 +42,14 @@ impl App {
                 }
                 return;
             }
-            FocusTarget::Fullscreen
-            | FocusTarget::Normal(NormalFocus::TaskStrip | NormalFocus::DiffPane) => return,
-            FocusTarget::Normal(NormalFocus::SideChat) => {
-                self.handle_side_chat_paste(text, now);
+            FocusTarget::Fullscreen | FocusTarget::Normal(NormalFocus::TaskStrip) => return,
+            FocusTarget::Normal(NormalFocus::Dock(slot)) => {
+                if self.dock.slot(slot).active == Some(PaneKind::SideChat) {
+                    self.handle_side_chat_paste(text, now);
+                }
                 return;
             }
-            FocusTarget::Normal(NormalFocus::Composer) => {}
+            FocusTarget::Normal(NormalFocus::Primary) => {}
         }
         if let Some(parsed) =
             parse_pasted_data_uri(&text, self.active_session().composer.attachment_max_bytes)

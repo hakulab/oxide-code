@@ -22,7 +22,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /compact       Compact conversation history ([focus])                               │
 │    /concurrency   Show or set max parallel tool calls                                  │
 │                                                                                        │
-╰ ↑/↓ select · Enter confirm · Esc cancel ─────────────────────────────────────── ↓ 1/78 ╯
+╰ ↑/↓ select · Enter confirm · Esc cancel ─────────────────────────────────────── ↓ 1/84 ╯
 
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)

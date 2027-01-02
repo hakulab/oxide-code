@@ -2,7 +2,7 @@
 
 use ratatui::layout::{Position, Rect};
 
-use crate::app::{CodeBlockId, SessionTarget};
+use crate::app::{CodeBlockId, DockSlot, PaneKind, SessionTarget};
 use crate::input::overlay::PermissionChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,9 +138,12 @@ pub(crate) enum HitTarget {
     JumpToBottom,
     WelcomeSession(usize),
     WelcomeAction(WelcomeAction),
-    SideChatPane,
+    DockPane(DockSlot),
+    DockTab { slot: DockSlot, pane: PaneKind },
+    DockClose(DockSlot),
+    DockDivider(DockSlot),
+    AgentRow(usize),
     SideChatJumpToBottom,
-    DiffPane,
     DiffFileRow(usize),
     DiffScopeToggle,
     TranscriptToggleEntry(usize),
@@ -271,6 +274,14 @@ impl HitMap {
             .rev()
             .find(|region| region.area.contains(pos) && predicate(&region.target))
             .map(|region| region.target.clone())
+    }
+
+    pub(crate) fn dock_slot_at(&self, col: u16, row: u16) -> Option<DockSlot> {
+        self.hit_test_matching(col, row, |t| matches!(t, HitTarget::DockPane(_)))
+            .and_then(|t| match t {
+                HitTarget::DockPane(slot) => Some(slot),
+                _ => None,
+            })
     }
 }
 

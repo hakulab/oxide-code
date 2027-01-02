@@ -288,7 +288,7 @@ pub(super) fn render_input(
 ) {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
-    let composer_focused = app.focus_target() == FocusTarget::Normal(NormalFocus::Composer);
+    let composer_focused = app.focus_target() == FocusTarget::Normal(NormalFocus::Primary);
     let chrome = resolve_composer_chrome(app, ctx, config, composer_focused);
 
     let mode_badge = app

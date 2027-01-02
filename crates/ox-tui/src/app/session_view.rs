@@ -36,6 +36,7 @@ pub struct SessionViewState {
     pub(super) active_detach: Option<DetachHandle>,
     pub(super) permission_cache: Arc<SessionPermissionCache>,
     pub(super) read_only: bool,
+    pub(super) has_unread: bool,
     pub(super) hydrated_from_store: bool,
     pub(super) live_turn_start_entry_idx: usize,
 }
@@ -54,9 +55,23 @@ impl SessionViewState {
             active_detach: None,
             permission_cache: Arc::new(SessionPermissionCache::new()),
             read_only: false,
+            has_unread: false,
             hydrated_from_store: false,
             live_turn_start_entry_idx: 0,
         }
+    }
+
+    #[must_use]
+    pub const fn has_unread(&self) -> bool {
+        self.has_unread
+    }
+
+    pub const fn mark_unread(&mut self) {
+        self.has_unread = true;
+    }
+
+    pub const fn clear_unread(&mut self) {
+        self.has_unread = false;
     }
 
     #[must_use]
@@ -225,6 +240,16 @@ impl SessionViews {
             "caller must refocus before removing the focused session"
         );
         self.sessions.remove(target)
+    }
+
+    pub(super) fn attached_targets(&self) -> Vec<String> {
+        self.sessions
+            .keys()
+            .filter_map(|target| match target {
+                SessionTarget::Attached(id) => Some(id.clone()),
+                SessionTarget::Root | SessionTarget::Subagent(_) => None,
+            })
+            .collect()
     }
 
     pub(super) fn set_focused(&mut self, target: SessionTarget) -> bool {

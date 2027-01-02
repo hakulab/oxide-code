@@ -30,7 +30,7 @@ use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use ox_tui::{
     App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PendingPluginUiRequest,
     PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, Theme,
-    TrustPromptChoice, WorkspaceTrustPrompt, prompt_workspace_trust_tui,
+    TrustPromptChoice, UiStateStore, WorkspaceTrustPrompt, prompt_workspace_trust_tui,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -312,6 +312,9 @@ fn build_daemon_tui_app_with(
     }
     if let Some(history_store) = HistoryStore::open_default() {
         app = app.with_history_store(history_store);
+    }
+    if let Some(ui_state_store) = UiStateStore::open_default() {
+        app = app.with_ui_state_store(ui_state_store);
     }
     let doctor_args = DoctorArgs {
         config: explicit_config.map(Path::to_path_buf),
@@ -871,6 +874,9 @@ fn apply_optional_app_metadata(
     }
     if let Some(history_store) = history_store {
         app = app.with_history_store(history_store);
+    }
+    if let Some(ui_state_store) = UiStateStore::open_default() {
+        app = app.with_ui_state_store(ui_state_store);
     }
     if let Some(key) = model.config_key.clone() {
         app = app.with_active_model_key(key);

@@ -8,6 +8,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::message::Message;
 
 use super::dispatch::apply_text_input_command;
+use super::dock::PaneKind;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, finalize_running_tool_calls_on_done,
     finalize_running_tool_calls_on_error, flush_pending_citations, messages_to_transcript_entries,
@@ -39,7 +40,6 @@ pub struct SideChatState {
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     pub(crate) render_cache: RefCell<TranscriptRenderCache>,
     turn_started_at: Option<Instant>,
-    pub visible: bool,
 }
 
 impl SideChatState {
@@ -72,7 +72,6 @@ impl SideChatState {
             markdown_caches: RefCell::new(Vec::new()),
             render_cache: RefCell::new(TranscriptRenderCache::new()),
             turn_started_at: None,
-            visible: true,
         }
     }
 
@@ -266,8 +265,18 @@ impl App {
     }
 
     #[must_use]
+    pub fn is_side_chat_open(&self) -> bool {
+        self.dock.is_pane_active(PaneKind::SideChat) && self.side_chat.is_some()
+    }
+
+    #[must_use]
     pub fn is_side_chat_focused(&self) -> bool {
-        self.focus_target() == FocusTarget::Normal(NormalFocus::SideChat)
+        matches!(
+            self.focus_target(),
+            FocusTarget::Normal(NormalFocus::Dock(slot))
+                if self.dock.slot(slot).active == Some(PaneKind::SideChat)
+                    && self.side_chat.is_some()
+        )
     }
 
     pub fn open_side_chat(
@@ -287,35 +296,43 @@ impl App {
     }
 
     pub(crate) fn show_side_chat(&mut self, side: SideChatState) {
-        self.diff_pane.visible = false;
+        let default_slot = self.tui_config.layout.panes.side_chat;
+        let slot = self.dock.open_pane(PaneKind::SideChat, default_slot);
         self.side_chat = Some(side);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
-        self.set_normal_focus(NormalFocus::SideChat);
+        self.set_normal_focus(NormalFocus::Dock(slot));
+        self.flush_ui_state();
     }
 
     pub fn focus_side_chat(&mut self) -> bool {
-        let Some(side) = self.side_chat.as_mut() else {
+        if self.side_chat.is_none() {
             return false;
-        };
-        self.diff_pane.visible = false;
-        side.visible = true;
-        self.set_normal_focus(NormalFocus::SideChat);
+        }
+        let default_slot = self.tui_config.layout.panes.side_chat;
+        let slot = self.dock.open_pane(PaneKind::SideChat, default_slot);
+        self.set_normal_focus(NormalFocus::Dock(slot));
+        self.flush_ui_state();
         true
     }
 
     /// Returns focus to the main pane without cancelling an active side stream.
-    pub const fn unfocus_side_chat(&mut self) {
-        if matches!(self.normal_focus, NormalFocus::SideChat) {
-            self.normal_focus = NormalFocus::Composer;
+    pub fn unfocus_side_chat(&mut self) {
+        if self.is_side_chat_focused() {
+            self.normal_focus = NormalFocus::Primary;
         }
     }
 
     /// Clears the in-memory pane while keeping persisted SQLite history intact.
     /// Returns the closed side chat's session ID, if one was bound.
     pub fn close_side_chat(&mut self) -> Option<String> {
+        let was_focused = self.is_side_chat_focused();
         let session_id = self.side_chat.take().and_then(|side| side.session_id);
+        _ = self.dock.close_pane(PaneKind::SideChat);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
-        self.unfocus_side_chat();
+        if was_focused {
+            self.normal_focus = NormalFocus::Primary;
+        }
+        self.flush_ui_state();
         session_id
     }
 
@@ -413,18 +430,16 @@ impl App {
     }
 
     pub(super) fn toggle_side_chat(&mut self) -> Option<AppAction> {
-        let Some(side) = self.side_chat.as_mut() else {
+        if self.side_chat.is_none() {
             return Some(AppAction::OpenSideChat {
                 topic: None,
                 session_id: None,
             });
-        };
-        if side.visible && self.normal_focus == NormalFocus::SideChat {
-            self.set_normal_focus(NormalFocus::Composer);
+        }
+        if self.dock.is_pane_active(PaneKind::SideChat) && self.is_side_chat_focused() {
+            self.set_normal_focus(NormalFocus::Primary);
         } else {
-            self.diff_pane.visible = false;
-            side.visible = true;
-            self.set_normal_focus(NormalFocus::SideChat);
+            _ = self.focus_side_chat();
         }
         None
     }
@@ -495,8 +510,9 @@ impl App {
             side.input.clear();
             None
         } else {
-            side.visible = false;
-            self.normal_focus = NormalFocus::Composer;
+            _ = self.dock.hide_pane_slot(PaneKind::SideChat);
+            self.normal_focus = NormalFocus::Primary;
+            self.flush_ui_state();
             None
         }
     }
@@ -520,7 +536,9 @@ mod tests {
     use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
     use serde_json::json;
 
-    use crate::app::{AppAction, FocusTarget, NormalFocus, ToolCallStatus, TranscriptEntry};
+    use crate::app::{
+        AppAction, DockSlot, FocusTarget, NormalFocus, ToolCallStatus, TranscriptEntry,
+    };
     use crate::test_support::{alt, ctrl, key, shift, test_app, type_text};
 
     #[test]
@@ -728,7 +746,7 @@ mod tests {
         app.open_side_chat(None, "Focus transfer".into(), Vec::new(), 0);
         assert_eq!(
             app.focus_target(),
-            FocusTarget::Normal(NormalFocus::SideChat)
+            FocusTarget::Normal(NormalFocus::Dock(DockSlot::Right))
         );
         assert!(!app.is_task_strip_focused());
         assert!(app.is_side_chat_focused());
@@ -754,7 +772,7 @@ mod tests {
         assert_eq!(app.handle_key(alt('s')), None);
         assert_eq!(
             app.focus_target(),
-            FocusTarget::Normal(NormalFocus::SideChat)
+            FocusTarget::Normal(NormalFocus::Dock(DockSlot::Right))
         );
         app.handle_paste(" again".into());
         assert_eq!(

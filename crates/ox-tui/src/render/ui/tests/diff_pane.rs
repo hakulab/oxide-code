@@ -1,17 +1,15 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use ox_core::message::Message;
-use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{render_buffer, render_to_string, row_text, test_app};
-use crate::app::{App, AppAction, SidePane};
+use crate::app::{App, AppAction};
 use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
-use crate::render::ui::side_pane::split_wide;
 use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::test_support::{key, type_text};
 
@@ -21,9 +19,9 @@ fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles(
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
 
-    assert_eq!(app.active_side_pane(), Some(SidePane::Diff));
+    assert!(app.is_diff_pane_open());
 
-    for (term_w, min_side, max_side) in [(100u16, 34u16, 34u16), (120, 39, 41), (240, 64, 64)] {
+    for (term_w, min_side, max_side) in [(100u16, 35u16, 37u16), (120, 42, 44), (240, 85, 87)] {
         let buf = render_buffer(&app, term_w, 24);
         let split_x = (0..term_w)
             .find(|&x| buf[(x, 0)].symbol() == "╭")
@@ -155,22 +153,26 @@ fn narrow_terminal_renders_diff_pane_fullscreen_and_hides_to_header_badge_on_esc
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(sample_snapshot(DiffScope::BranchVsMain));
 
-    let fullscreen = render_to_string(&app, 80, 20);
+    let demoted = render_to_string(&app, 80, 24);
+    assert!(demoted.contains("feat/diff-pane"));
+    assert!(demoted.contains("main msg"));
+
+    let fullscreen = render_to_string(&app, 80, 14);
     assert!(fullscreen.contains("feat/diff-pane"));
     assert!(fullscreen.contains("[vs main]"));
     assert!(
         !fullscreen.contains("main msg"),
-        "narrow terminal must render diff pane fullscreen when focused"
+        "short narrow terminal must render diff pane fullscreen when focused"
     );
 
     app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
-    let with_overlay = render_to_string(&app, 80, 20);
+    let with_overlay = render_to_string(&app, 80, 14);
     assert!(with_overlay.contains("Confirm"));
 
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(!app.is_diff_pane_focused());
-    let unfocused = render_buffer(&app, 80, 20);
+    let unfocused = render_buffer(&app, 80, 14);
     let header = row_text(&unfocused, 0);
     assert!(
         header.contains("• Diff"),
@@ -740,7 +742,7 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
         "46-col diff footer must fit Tab scope, Esc main, and q close, got: {extra_wide_footer:?}"
     );
 
-    let narrow = render_to_string(&app, 80, 20);
+    let narrow = render_to_string(&app, 80, 14);
     let narrow_footer = narrow
         .lines()
         .find(|line| line.contains("[/] file"))
@@ -756,16 +758,7 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
 }
 
 #[test]
-fn wide_side_pane_split_leaves_one_column_gap_for_diff_and_chat() {
-    for pane in [SidePane::Diff, SidePane::Chat] {
-        let [main_area, side_area] = split_wide(pane, Rect::new(0, 0, 120, 24));
-        assert_eq!(
-            side_area.x,
-            main_area.right() + 1,
-            "{pane:?}: expected 1-column gutter between main ({main_area:?}) and side ({side_area:?})"
-        );
-    }
-
+fn wide_side_pane_split_leaves_one_column_divider_for_diff_and_chat() {
     let mut app = test_app().with_messages(vec![Message::user("hello")]);
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
@@ -777,7 +770,7 @@ fn wide_side_pane_split_leaves_one_column_gap_for_diff_and_chat() {
     for y in 0..20 {
         assert_eq!(
             buf[(gap_x, y)].symbol(),
-            " ",
+            "│",
             "column {gap_x} row {y} should remain a clean 1-col gap beside the side pane border"
         );
     }

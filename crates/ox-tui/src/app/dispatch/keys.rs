@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::submit::PromoteSteeringOutcome;
+use crate::app::dock::{DOCK_RESIZE_STEP, DockSlot, PaneKind};
 use crate::app::types::DETACH_CONFIRM_WINDOW;
 use crate::app::{
     App, AppAction, BackgroundTaskRecord, FocusTarget, FullscreenMode, NormalFocus, OverlayKind,
@@ -145,18 +146,14 @@ impl App {
                 self.clear_pending_chord_at(now);
                 return self.handle_overlay_key(key, now);
             }
-            FocusTarget::Normal(NormalFocus::SideChat) => {
-                self.clear_pending_chord_at(now);
-                return self.handle_side_chat_key(key, now);
-            }
-            FocusTarget::Normal(NormalFocus::DiffPane) => {
-                return self.handle_diff_pane_key(key, now);
+            FocusTarget::Normal(NormalFocus::Dock(slot)) => {
+                return self.handle_dock_key(slot, key, now);
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
                 self.clear_pending_chord_at(now);
                 return self.handle_task_strip_key(key);
             }
-            FocusTarget::Normal(NormalFocus::Composer) => {}
+            FocusTarget::Normal(NormalFocus::Primary) => {}
         }
 
         if self.active_session().composer.active_trigger.is_some() {
@@ -208,7 +205,7 @@ impl App {
         let Some(fallback) = pending.fallback else {
             return (true, None);
         };
-        if self.focus_target() != FocusTarget::Normal(NormalFocus::Composer)
+        if self.focus_target() != FocusTarget::Normal(NormalFocus::Primary)
             || self.active_session().composer.active_trigger.is_some()
         {
             return (true, None);
@@ -271,17 +268,21 @@ impl App {
             FocusTarget::Overlay => {
                 return self.complete_overlay(&OverlayOutcome::Dismissed, now);
             }
-            FocusTarget::Normal(NormalFocus::SideChat) => {
-                return self.handle_side_chat_interrupt();
-            }
-            FocusTarget::Normal(NormalFocus::DiffPane) => {
-                return self.handle_diff_pane_interrupt();
+            FocusTarget::Normal(NormalFocus::Dock(slot)) => {
+                return match self.dock.slot(slot).active {
+                    Some(PaneKind::SideChat) => self.handle_side_chat_interrupt(),
+                    Some(PaneKind::Diff) => self.handle_diff_pane_interrupt(),
+                    Some(PaneKind::Agents) | None => {
+                        self.set_normal_focus(NormalFocus::Primary);
+                        None
+                    }
+                };
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
                 self.unfocus_task_strip();
                 return None;
             }
-            FocusTarget::Normal(NormalFocus::Composer) => {}
+            FocusTarget::Normal(NormalFocus::Primary) => {}
         }
 
         if self.active_session().composer.active_trigger.is_some() {
@@ -337,9 +338,9 @@ impl App {
     fn continues_pending_chord(&self, key: &KeyEvent) -> bool {
         let consumes_chords = matches!(
             self.focus_target(),
-            FocusTarget::Normal(NormalFocus::DiffPane)
+            FocusTarget::Normal(NormalFocus::Dock(_))
         ) || (self.focus_target()
-            == FocusTarget::Normal(NormalFocus::Composer)
+            == FocusTarget::Normal(NormalFocus::Primary)
             && self.active_session().composer.active_trigger.is_none());
         if !consumes_chords {
             return false;
@@ -351,6 +352,39 @@ impl App {
         candidate.extend_from_slice(&pending.chords);
         candidate.push(KeyChord::from(key));
         self.keymap.resolve_sequence(&candidate) != KeyMatch::None
+    }
+
+    fn handle_dock_key(
+        &mut self,
+        slot: DockSlot,
+        key: KeyEvent,
+        now: Instant,
+    ) -> Option<AppAction> {
+        let active_pane = self.dock.slot(slot).active;
+        match self.resolve_chord_step(key, now) {
+            ChordStep::Exact(
+                cmd @ (CommandId::FocusPrevPane
+                | CommandId::FocusNextPane
+                | CommandId::ToggleAgentsPane
+                | CommandId::ToggleDiffPane
+                | CommandId::ToggleSideChat
+                | CommandId::ResizeDockShrink
+                | CommandId::ResizeDockGrow
+                | CommandId::DetachTask),
+            ) => return self.execute_command_id(cmd, None, now),
+            ChordStep::Prefix | ChordStep::Cancelled => return None,
+            ChordStep::Exact(_) | ChordStep::ExactAndPrefix { .. } | ChordStep::None { .. } => {}
+        }
+
+        match active_pane {
+            Some(PaneKind::SideChat) => self.handle_side_chat_key(key, now),
+            Some(PaneKind::Diff) => self.handle_diff_pane_single_key(key),
+            Some(PaneKind::Agents) => self.handle_agents_pane_single_key(slot, key),
+            None => {
+                self.set_normal_focus(NormalFocus::Primary);
+                None
+            }
+        }
     }
 
     fn handle_fullscreen_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
@@ -580,6 +614,26 @@ impl App {
             }
             CommandId::ToggleSideChat => self.toggle_side_chat(),
             CommandId::ToggleDiffPane => self.toggle_diff_pane(),
+            CommandId::ToggleAgentsPane => {
+                self.toggle_agents_pane();
+                None
+            }
+            CommandId::FocusPrevPane => {
+                self.cycle_focus(false);
+                None
+            }
+            CommandId::FocusNextPane => {
+                self.cycle_focus(true);
+                None
+            }
+            CommandId::ResizeDockShrink => {
+                _ = self.resize_active_dock(-DOCK_RESIZE_STEP);
+                None
+            }
+            CommandId::ResizeDockGrow => {
+                _ = self.resize_active_dock(DOCK_RESIZE_STEP);
+                None
+            }
             CommandId::ToggleMouseCapture => {
                 Some(AppAction::SetMouseCapture(!self.mouse_capture()))
             }

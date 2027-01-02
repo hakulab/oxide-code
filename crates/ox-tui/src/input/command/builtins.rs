@@ -13,9 +13,10 @@ use ox_core::permissions::SessionMode;
 
 use super::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, ConcurrencyCmd,
-    DiffPaneCmd, HistoryCmd, LocalEffect, MouseCaptureCmd, PluginCmd, SideChatCmd,
+    DiffPaneCmd, HistoryCmd, LayoutCmd, LayoutToggleTarget, LocalEffect, MouseCaptureCmd,
+    PluginCmd, SideChatCmd,
 };
-use crate::app::TranscriptEntry;
+use crate::app::{DockSlot, PaneKind, TranscriptEntry};
 use crate::transcript::{
     ExportMetadata, default_export_filename, format_transcript_markdown, last_assistant_message,
     latest_assistant_code_blocks,
@@ -206,6 +207,16 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         handle_diff_command,
     );
     register_builtin_meta(registry, BUILTIN_DOCTOR, handle_doctor_command);
+    register_spec(
+        registry,
+        "layout",
+        "Inspect, dock, toggle, resize, or reset TUI layout panes",
+        Some(
+            "[reset | dock <agents|chat|diff> <left|right|bottom> | toggle <left|right|bottom|agents|chat|diff> | size <left|right|bottom> <percent>]",
+        ),
+        CommandExecution::Immediate,
+        handle_layout_command,
+    );
     register_spec(
         registry,
         "mouse",
@@ -474,6 +485,62 @@ fn handle_history_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect
         ["clear"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearProject)),
         ["clear", "--all"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearAll)),
         _ => CommandEffect::system_message(format!("Usage: {prefix}history [clear [--all]]")),
+    }
+}
+
+fn handle_layout_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
+    let usage = format!(
+        "Usage: {prefix}layout [reset | dock <agents|chat|diff> <left|right|bottom> | toggle <left|right|bottom|agents|chat|diff> | size <left|right|bottom> <percent>]"
+    );
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    match tokens.as_slice() {
+        [] => CommandEffect::Layout(LayoutCmd::Show),
+        ["reset"] => CommandEffect::Layout(LayoutCmd::Reset),
+        ["dock", pane_raw, slot_raw] => {
+            let Some(pane) = PaneKind::parse(pane_raw) else {
+                return CommandEffect::system_message(format!(
+                    "Unknown pane `{pane_raw}` (expected agents, chat, or diff). {usage}"
+                ));
+            };
+            let Some(slot) = DockSlot::parse(slot_raw) else {
+                return CommandEffect::system_message(format!(
+                    "Unknown dock slot `{slot_raw}` (expected left, right, or bottom). {usage}"
+                ));
+            };
+            CommandEffect::Layout(LayoutCmd::Dock { pane, slot })
+        }
+        ["toggle", target_raw] => {
+            if let Some(slot) = DockSlot::parse(target_raw) {
+                CommandEffect::Layout(LayoutCmd::Toggle(LayoutToggleTarget::Slot(slot)))
+            } else if let Some(pane) = PaneKind::parse(target_raw) {
+                CommandEffect::Layout(LayoutCmd::Toggle(LayoutToggleTarget::Pane(pane)))
+            } else {
+                CommandEffect::system_message(format!(
+                    "Unknown layout target `{target_raw}`. {usage}"
+                ))
+            }
+        }
+        ["size", slot_raw, pct_raw] => {
+            let Some(slot) = DockSlot::parse(slot_raw) else {
+                return CommandEffect::system_message(format!(
+                    "Unknown dock slot `{slot_raw}` (expected left, right, or bottom). {usage}"
+                ));
+            };
+            let cleaned = pct_raw.trim_end_matches('%');
+            let Ok(percent) = cleaned.parse::<u8>() else {
+                return CommandEffect::system_message(format!(
+                    "Invalid percentage `{pct_raw}`. {usage}"
+                ));
+            };
+            if percent == 0 || percent >= 100 {
+                return CommandEffect::system_message(format!(
+                    "Percentage `{pct_raw}` must be between 1 and 99. {usage}"
+                ));
+            }
+            CommandEffect::Layout(LayoutCmd::Size { slot, percent })
+        }
+        _ => CommandEffect::system_message(usage),
     }
 }
 

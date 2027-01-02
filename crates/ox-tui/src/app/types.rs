@@ -20,6 +20,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use tokio::sync::oneshot;
 
+use super::dock::DockSlot;
 use super::state::{ExpandState, ScrollState, TopScrollState};
 use crate::diff::DiffScope;
 use crate::input::keymap::{CommandId, KeyChord};
@@ -605,7 +606,7 @@ pub(super) struct LastClick {
     pub(super) at: Instant,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) enum MouseGesture {
     #[default]
     Idle,
@@ -618,6 +619,13 @@ pub(super) enum MouseGesture {
         anchor: Position,
         focus: Position,
         region: Rect,
+    },
+    DraggingDivider {
+        slot: DockSlot,
+        container: Rect,
+        start_pos: u16,
+        initial_ratio: f32,
+        moved: bool,
     },
 }
 
@@ -736,18 +744,11 @@ pub struct PluginViewState {
     pub scroll: TopScrollState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SidePane {
-    Chat,
-    Diff,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NormalFocus {
     #[default]
-    Composer,
-    SideChat,
-    DiffPane,
+    Primary,
+    Dock(DockSlot),
     TaskStrip,
 }
 

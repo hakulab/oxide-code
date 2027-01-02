@@ -8,12 +8,12 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::chrome::{build_side_chat_activity_parts, render_activity_indicator};
+use super::dock::{DockFrame, begin_dock_pane_header, push_right_aligned_span};
 use super::hint_bar::hint_separator;
 use super::input::{PromptedInput, count_prompted_visual_lines, render_prompted_input};
 use super::primitives::render_divider;
-use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use super::transcript::{EntriesView, render_entries};
-use crate::app::{App, SideChatState, SidePane};
+use crate::app::{App, SideChatState};
 use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
@@ -26,29 +26,13 @@ const SIDE_COMPOSER_MAX_ROWS: u16 = 3;
 pub(super) struct SideChatRenderCtx<'a> {
     pub(super) app: &'a App,
     pub(super) side: &'a SideChatState,
-    pub(super) render: RenderCtx<'a>,
+    pub(super) pane: DockFrame<'a>,
     pub(super) config: &'a TuiConfig,
     pub(super) wide: bool,
 }
 
-pub(super) fn render_side_chat(
-    view: SideChatRenderCtx<'_>,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let Some(pane) = render_side_pane_frame(
-        SidePane::Chat,
-        view.app,
-        view.render,
-        view.config,
-        frame,
-        area,
-        hits,
-    ) else {
-        return;
-    };
-
+pub(super) fn render_side_chat(view: SideChatRenderCtx<'_>, frame: &mut Frame, hits: &mut HitMap) {
+    let pane = view.pane;
     let app = view.app;
     let side = view.side;
     let config = view.config;
@@ -95,7 +79,7 @@ pub(super) fn render_side_chat(
             header_area,
         );
         render_divider(border_style, ascii, None, frame, top_div);
-        render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
+        render_side_transcript(view, frame, transcript_area, hits);
         if show_activity {
             let activity = build_side_chat_activity_parts(app, side, config);
             render_activity_indicator(&activity, ctx, ascii, frame, activity_area);
@@ -111,7 +95,7 @@ pub(super) fn render_side_chat(
         .areas(inner);
 
         render_side_header(view, ctx, focused, side.is_streaming(), frame, header_area);
-        render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
+        render_side_transcript(view, frame, transcript_area, hits);
         render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else {
         let [header_area, composer_area] =
@@ -155,18 +139,17 @@ fn render_side_header(
     let config = view.config;
     let ascii = config.glyphs.is_ascii();
     let (mut spans, prefix_w, title_style) =
-        begin_side_pane_header(app, ctx, config, focused, show_spinner);
+        begin_dock_pane_header(app, ctx, config, focused, show_spinner);
     let clean_title = crate::sanitize_body_line(&side.title);
     let trimmed = clean_title.trim();
-    let title_text = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("side chat") {
-        "Side chat".to_owned()
-    } else if trimmed
+    let stripped = trimmed
         .get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("side:"))
-    {
-        trimmed.to_owned()
+        .filter(|prefix| prefix.eq_ignore_ascii_case("side:"))
+        .map_or(trimmed, |_| trimmed[5..].trim());
+    let title_text = if stripped.is_empty() || stripped.eq_ignore_ascii_case("side chat") {
+        "Side chat".to_owned()
     } else {
-        format!("Side: {trimmed}")
+        stripped.to_owned()
     };
 
     let remaining = width.saturating_sub(prefix_w);
@@ -216,14 +199,16 @@ fn render_side_header(
 }
 
 fn render_side_transcript(
-    app: &App,
-    side: &SideChatState,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
+    view: SideChatRenderCtx<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let app = view.app;
+    let side = view.side;
+    let ctx = view.pane.ctx;
+    let config = view.config;
+    let slot = view.pane.slot;
     let show_jump_pill =
         !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
     render_entries(
@@ -244,7 +229,7 @@ fn render_side_transcript(
             spinner_tick: app.spinner_tick(),
             surface: crate::app::CodeBlockSurface::SideChat,
             copied_block: app.copied_code_block(),
-            pane_target: Some(HitTarget::SideChatPane),
+            pane_target: Some(HitTarget::DockPane(slot)),
             jump_pill_target: show_jump_pill.then_some(HitTarget::SideChatJumpToBottom),
             pause_auto_follow: app.is_selecting_text(),
             now: app.task_clock_now(),

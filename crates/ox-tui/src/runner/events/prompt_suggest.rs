@@ -125,7 +125,7 @@ fn spawn_prompt_suggest_request(
 }
 
 fn is_prompt_suggest_eligible(app: &App) -> bool {
-    app.focus_target() == FocusTarget::Normal(NormalFocus::Composer)
+    app.focus_target() == FocusTarget::Normal(NormalFocus::Primary)
         && app.is_ghost_eligible()
         && !(app.tui_config().input.history.ignore_space && app.input().starts_with(' '))
 }
