@@ -9,10 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Highlights
 
 - The interactive TUI adopts a unified 2D dock and pane layout around the conversation canvas, hosting `Agents`, `SideChat`, `Diff`, `Sessions`, and `PluginView` across left, right, and bottom docks with responsive narrow-terminal projection, mouse divider dragging, `/layout` commands, and persisted layout state.
-- Skills move out of `ox-core` into the standalone auto-enabled `ox-plugin-skills` plugin (retaining `/skills`, `/<skill>`, inline `$skill` expansion, conditional auto-activation, and compaction preservation), paired with a bundled static model catalog and `ox models sync` / `list` / `info` commands.
+- Skills move out of `ox-core` into the standalone auto-enabled `ox-plugin-skills` plugin with full parity for skill commands and auto-activation, paired with a bundled static model catalog and `ox models sync` / `list` / `info` commands.
 - Workspace and model control expand with switchable prompt profiles (`/profile` and `@<role>` model aliases), deterministic `ox-plugin-guard` `[commands]` and `[mcp]` policy rules, and provider-native `server_tools`, `extra_body`, inline citations, and `pause_turn` continuations.
 - TUI and plugin UI extensibility add pluggable `/palette` selection overrides, two-tier inline composer ghost text (`PromptHistory` plus `prompt/suggest`), `?` shortcut access to `/help`, and clickable `SurfaceHitRegion` interactivity in plugin views such as `/stats`.
-- Operational ergonomics improve with dynamic stdio `env_commands` in `ox-plugin-mcp`, per-provider HTTP proxy configuration, automatic idle daemon restarts on binary or config mismatch, and a refreshed docs site with tactile `<kbd>` keycaps, collapsible sidebar groups, and `/llms.txt`.
+- Operational ergonomics improve with dynamic stdio `env_commands` in `ox-plugin-mcp`, per-provider HTTP proxy configuration, automatic idle daemon restarts on binary, version, or config mismatch, and a refreshed docs site with tactile `<kbd>` keycaps, collapsible sidebar groups, and `/llms.txt`.
 
 ### Added
 
