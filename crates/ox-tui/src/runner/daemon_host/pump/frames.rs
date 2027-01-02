@@ -4,11 +4,8 @@ use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMessage};
 use ox_core::client::{StopReason, Usage};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
-use ox_core::plugin::{PluginCommandOutput, PluginError};
 use ox_daemon::{
-    DaemonAttachResult, DaemonFrame, DaemonListSessionsResult, SessionCloseResult,
-    SessionCompactResult, SessionContextMetadataResult, SessionForkResult,
-    SessionInvokePluginCommandResult, SessionRewindResult,
+    DaemonAttachResult, DaemonFrame, SessionCloseResult, SessionContextMetadataResult,
 };
 use ox_jsonrpc::{Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse};
 use serde_json::{Value, json};
@@ -22,10 +19,8 @@ use super::super::translate::{
 use super::super::{
     ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent, DaemonTuiExit,
 };
-use super::{DaemonPump, PendingAfterNewSession, PendingPluginCommand, PendingRpcKind};
-use crate::runner::actions::parse_plugin_view;
+use super::{DaemonPump, PendingAfterNewSession, PendingRpcKind};
 use crate::runner::events::{SHELL_INJECT_NOTICE_KEY, format_shell_inject_error};
-use crate::runner::state::{BackgroundEvent, PluginCommandOutcome};
 
 impl DaemonPump {
     pub(super) async fn handle_frame(&mut self, frame: DaemonFrame) -> bool {
@@ -227,10 +222,6 @@ impl DaemonPump {
         });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "single exhaustive response dispatch keeps every PendingRpcKind variant compiler-checked"
-    )]
     async fn handle_response(&mut self, resp: RpcResponse) -> bool {
         let Some(id_num) = resp.id.as_u64() else {
             return true;
@@ -240,6 +231,13 @@ impl DaemonPump {
         };
 
         match kind {
+            PendingRpcKind::Reply(reply_tx) => {
+                let result = match resp.error {
+                    Some(err) => Err(err.message),
+                    None => Ok(resp.result.unwrap_or(Value::Null)),
+                };
+                _ = reply_tx.send(result);
+            }
             PendingRpcKind::Prompt { session_id } => {
                 finish_prompt_stream(self.active_turn_streams.remove(&session_id), resp);
             }
@@ -259,19 +257,6 @@ impl DaemonPump {
                 }
                 finish_prompt_stream(self.active_side_streams.remove(&session_id), resp);
             }
-            PendingRpcKind::Compact {
-                compact_id,
-                reply_tx,
-            } => {
-                _ = self.active_compact_rpc_ids.remove(&compact_id);
-                _ = reply_tx.send(decode_rpc_result::<SessionCompactResult>(resp));
-            }
-            PendingRpcKind::Rewind { reply_tx } => {
-                _ = reply_tx.send(decode_rpc_result::<SessionRewindResult>(resp));
-            }
-            PendingRpcKind::Fork { reply_tx } => {
-                _ = reply_tx.send(decode_rpc_result::<SessionForkResult>(resp));
-            }
             PendingRpcKind::SwitchAttach {
                 old_session_id,
                 new_session_id,
@@ -290,10 +275,6 @@ impl DaemonPump {
                     .resp_switch_load(old_session_id, new_session_id, reply_tx, resp)
                     .await;
             }
-            PendingRpcKind::ListSessions { reply_tx } => {
-                let res = decode_rpc_result::<DaemonListSessionsResult>(resp).map(|r| r.sessions);
-                _ = reply_tx.send(res);
-            }
             PendingRpcKind::ContextMetadata => {
                 if let Ok(meta) = decode_rpc_result::<SessionContextMetadataResult>(resp) {
                     _ = self.daemon_tx.send(DaemonHostEvent::ContextMetadata(meta));
@@ -301,13 +282,6 @@ impl DaemonPump {
             }
             PendingRpcKind::InjectContext => {
                 self.resp_inject_context(resp);
-            }
-            PendingRpcKind::InvokePluginCommand(pending) => {
-                if resp_invoke_plugin_command(*pending, resp)
-                    && let Some(sid) = self.primary_session_id.clone()
-                {
-                    return self.query_context_metadata(sid).await;
-                }
             }
             PendingRpcKind::SetConfigOption {
                 session_id,
@@ -702,53 +676,6 @@ fn parse_prompt_stop_reason(result: &Value) -> AgentStopReason {
         Some("max_turn_requests") => AgentStopReason::MaxTurnsReached,
         _ => AgentStopReason::Completed(StopReason::EndTurn),
     }
-}
-
-fn resp_invoke_plugin_command(pending: PendingPluginCommand, resp: RpcResponse) -> bool {
-    let PendingPluginCommand {
-        plugin,
-        command,
-        args,
-        viewport,
-        resize_generation,
-        tx,
-    } = pending;
-    let mut manifest_refreshed = false;
-    let outcome = match decode_rpc_result::<SessionInvokePluginCommandResult>(resp) {
-        Ok(res) => {
-            manifest_refreshed = res.manifest_refreshed;
-            let parsed_view = parse_plugin_view(&plugin, &command, res.view.clone());
-            PluginCommandOutcome {
-                plugin,
-                command,
-                args,
-                viewport,
-                resize_generation,
-                parsed_view,
-                refreshed_prompt_sections: None,
-                result: Ok(PluginCommandOutput {
-                    mode: res.mode,
-                    content: res.content,
-                    description: res.description,
-                    view: res.view,
-                    manifest: None,
-                    context_tags: res.context_tags,
-                }),
-            }
-        }
-        Err(msg) => PluginCommandOutcome {
-            plugin,
-            command,
-            args,
-            viewport,
-            resize_generation,
-            parsed_view: None,
-            refreshed_prompt_sections: None,
-            result: Err(PluginError::Protocol(msg)),
-        },
-    };
-    _ = tx.send(BackgroundEvent::PluginCommand(Box::new(outcome)));
-    manifest_refreshed
 }
 
 fn decode_rpc_result<T: serde::de::DeserializeOwned>(

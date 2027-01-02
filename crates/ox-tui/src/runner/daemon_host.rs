@@ -23,17 +23,22 @@ use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::HookInput;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::PluginError;
+use ox_core::plugin::{PluginCommandOutput, PluginError};
 use ox_core::session::{ForkPoint, SessionRecord};
 use ox_core::subagent::{ForkedSession, ModelResolution, SpawnRun, TeamEvent};
 use ox_daemon::{
-    AcpPromptBlock, DaemonAttachMode, DaemonClient, DaemonSessionInfo, SessionCompactResult,
-    SessionForkParams, SessionForkResult, SessionInvokePluginCommandParams, SessionRewindParams,
+    AcpPromptBlock, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode, DaemonClient,
+    DaemonListSessionsParams, DaemonListSessionsResult, SESSION_COMPACT_METHOD,
+    SESSION_FORK_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
+    SessionCompactParams, SessionCompactResult, SessionForkParams, SessionForkResult,
+    SessionInvokePluginCommandParams, SessionInvokePluginCommandResult, SessionRewindParams,
     SessionRewindResult, encode_prompt_blocks,
 };
 use ox_sys::sync::lock_unpoisoned;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -41,7 +46,7 @@ use tokio::task::JoinHandle;
 use self::handshake::{apply_initial_session_options, perform_startup_session};
 use self::pump::{DaemonPump, DaemonPumpInit};
 pub(crate) use self::translate::{ConcurrencyUpdate, DaemonConfigUpdate, EffortUpdate};
-use super::actions::copy_to_system_clipboard;
+use super::actions::{copy_to_system_clipboard, parse_plugin_view};
 use super::host::{
     CompactPrepared, DaemonPluginCommandRequest, DetachedCompactFuture, EditorOutcome,
     ForkSessionFuture, PersistMessagesFuture, RewindFuture, RunnerHost, StartSideTurnFuture,
@@ -199,6 +204,15 @@ pub(super) enum DaemonSteeringAction {
 
 /// Commands sent from [`DaemonRunnerHost`] to the dedicated socket-pump task.
 pub(super) enum DaemonCommand {
+    Rpc {
+        id: Option<u64>,
+        method: &'static str,
+        params: Value,
+        reply_tx: Option<oneshot::Sender<std::result::Result<Value, String>>>,
+    },
+    CancelRpc {
+        rpc_id: u64,
+    },
     StartPrompt {
         session_id: Option<String>,
         cwd: String,
@@ -215,10 +229,6 @@ pub(super) enum DaemonCommand {
     DetachTask {
         session_id: String,
     },
-    SetMode {
-        session_id: String,
-        mode: SessionMode,
-    },
     SetConfigOption {
         session_id: String,
         config_id: String,
@@ -232,23 +242,6 @@ pub(super) enum DaemonCommand {
     },
     CancelBtw {
         btw_id: String,
-    },
-    StartCompact {
-        compact_id: u64,
-        session_id: String,
-        focus: Option<String>,
-        reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
-    },
-    CancelCompact {
-        compact_id: u64,
-    },
-    Rewind {
-        params: SessionRewindParams,
-        reply_tx: oneshot::Sender<std::result::Result<SessionRewindResult, String>>,
-    },
-    ForkSession {
-        params: SessionForkParams,
-        reply_tx: oneshot::Sender<std::result::Result<SessionForkResult, String>>,
     },
     StartSideTurn {
         session_id: Option<String>,
@@ -271,10 +264,6 @@ pub(super) enum DaemonCommand {
     DetachSession {
         session_id: Option<String>,
     },
-    ListSessions {
-        cwd: Option<PathBuf>,
-        reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
-    },
     PermissionResponse {
         rpc_id: Value,
         option_id: String,
@@ -287,7 +276,6 @@ pub(super) enum DaemonCommand {
         cwd: String,
         content: String,
     },
-    InvokePluginCommand(Box<DaemonInvokePluginCommand>),
     DetachAndClose {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<()>,
@@ -296,13 +284,6 @@ pub(super) enum DaemonCommand {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
-}
-
-pub(super) struct DaemonInvokePluginCommand {
-    pub(super) params: SessionInvokePluginCommandParams,
-    pub(super) viewport: (u16, u16),
-    pub(super) resize_generation: Option<u64>,
-    pub(super) tx: mpsc::UnboundedSender<BackgroundEvent>,
 }
 
 enum PendingExitAck {
@@ -315,6 +296,7 @@ pub(super) struct DaemonRunnerHost {
     cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
     daemon_rx: Option<mpsc::UnboundedReceiver<DaemonHostEvent>>,
     session_id: Arc<Mutex<Option<String>>>,
+    next_rpc_id: Arc<AtomicU64>,
     cwd: PathBuf,
     read_only: bool,
     untrusted: bool,
@@ -324,7 +306,6 @@ pub(super) struct DaemonRunnerHost {
     exit_ack_rx: Option<PendingExitAck>,
     pump_task: Option<JoinHandle<()>>,
     btw_counter: AtomicU64,
-    compact_counter: AtomicU64,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
     keyboard_enhancement: bool,
 }
@@ -384,13 +365,14 @@ impl DaemonRunnerHost {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (daemon_tx, daemon_rx) = mpsc::unbounded_channel();
         let shared_session_id = Arc::new(Mutex::new(startup.session_id.clone()));
+        let next_rpc_id = Arc::new(AtomicU64::new(next_id));
         let disconnected = Arc::new(AtomicBool::new(false));
         let read_only = startup.read_only;
 
         let mut pump = DaemonPump::new(DaemonPumpInit {
             reader,
             writer,
-            next_id,
+            next_id: Arc::clone(&next_rpc_id),
             buffered_frames,
             cmd_tx: cmd_tx.clone(),
             daemon_tx,
@@ -409,6 +391,7 @@ impl DaemonRunnerHost {
             cmd_tx,
             daemon_rx: Some(daemon_rx),
             session_id: shared_session_id,
+            next_rpc_id,
             cwd: options.cwd,
             read_only,
             untrusted: options.untrusted,
@@ -418,7 +401,6 @@ impl DaemonRunnerHost {
             exit_ack_rx: None,
             pump_task: Some(pump_task),
             btw_counter: AtomicU64::new(1),
-            compact_counter: AtomicU64::new(1),
             doctor_runner,
             keyboard_enhancement,
         };
@@ -434,6 +416,23 @@ impl DaemonRunnerHost {
 
     fn current_session_id(&self) -> Option<String> {
         lock_unpoisoned(&self.session_id).clone()
+    }
+
+    async fn call_rpc<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: P,
+    ) -> std::result::Result<R, String> {
+        call_rpc_on(&self.cmd_tx, method, params).await
+    }
+
+    fn send_rpc_fire_and_forget(&self, method: &'static str, params: Value) {
+        _ = self.cmd_tx.send(DaemonCommand::Rpc {
+            id: None,
+            method,
+            params,
+            reply_tx: None,
+        });
     }
 
     fn detach_inner(&mut self) -> bool {
@@ -667,58 +666,78 @@ where
         req: DaemonPluginCommandRequest,
         tx: &mpsc::UnboundedSender<BackgroundEvent>,
     ) -> bool {
-        let send_err = |plugin, command, args, viewport, resize_generation, msg: &str| {
+        let Some(session_id) = self.current_session_id() else {
             _ = tx.send(BackgroundEvent::PluginCommand(Box::new(
                 PluginCommandOutcome {
-                    plugin,
-                    command,
-                    args,
-                    viewport,
-                    resize_generation,
+                    plugin: req.plugin,
+                    command: req.command,
+                    args: req.args,
+                    viewport: req.viewport,
+                    resize_generation: req.resize_generation,
                     parsed_view: None,
                     refreshed_prompt_sections: None,
-                    result: Err(PluginError::Protocol(msg.to_owned())),
+                    result: Err(PluginError::Protocol("no active daemon session".to_owned())),
                 },
             )));
-        };
-        let Some(session_id) = self.current_session_id() else {
-            send_err(
-                req.plugin,
-                req.command,
-                req.args,
-                req.viewport,
-                req.resize_generation,
-                "no active daemon session",
-            );
             return true;
         };
         let params = SessionInvokePluginCommandParams {
             session_id,
-            plugin: req.plugin,
-            command: req.command,
-            args: req.args,
+            plugin: req.plugin.clone(),
+            command: req.command.clone(),
+            args: req.args.clone(),
             render: req.render,
         };
-        if let Err(mpsc::error::SendError(DaemonCommand::InvokePluginCommand(cmd))) = self
-            .cmd_tx
-            .send(DaemonCommand::InvokePluginCommand(Box::new(
-                DaemonInvokePluginCommand {
-                    params,
+        let cmd_tx = self.cmd_tx.clone();
+        let session_id_handle = Arc::clone(&self.session_id);
+        let bg_tx = tx.clone();
+        tokio::spawn(async move {
+            let mut manifest_refreshed = false;
+            let outcome = match call_rpc_on::<_, SessionInvokePluginCommandResult>(
+                &cmd_tx,
+                SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+                params,
+            )
+            .await
+            {
+                Ok(res) => {
+                    manifest_refreshed = res.manifest_refreshed;
+                    let parsed_view =
+                        parse_plugin_view(&req.plugin, &req.command, res.view.clone());
+                    PluginCommandOutcome {
+                        plugin: req.plugin,
+                        command: req.command,
+                        args: req.args,
+                        viewport: req.viewport,
+                        resize_generation: req.resize_generation,
+                        parsed_view,
+                        refreshed_prompt_sections: None,
+                        result: Ok(PluginCommandOutput {
+                            mode: res.mode,
+                            content: res.content,
+                            description: res.description,
+                            view: res.view,
+                            manifest: None,
+                            context_tags: res.context_tags,
+                        }),
+                    }
+                }
+                Err(msg) => PluginCommandOutcome {
+                    plugin: req.plugin,
+                    command: req.command,
+                    args: req.args,
                     viewport: req.viewport,
                     resize_generation: req.resize_generation,
-                    tx: tx.clone(),
+                    parsed_view: None,
+                    refreshed_prompt_sections: None,
+                    result: Err(PluginError::Protocol(msg)),
                 },
-            )))
-        {
-            send_err(
-                cmd.params.plugin,
-                cmd.params.command,
-                cmd.params.args,
-                cmd.viewport,
-                cmd.resize_generation,
-                "daemon connection closed",
-            );
-        }
+            };
+            _ = bg_tx.send(BackgroundEvent::PluginCommand(Box::new(outcome)));
+            if manifest_refreshed && let Some(sid) = lock_unpoisoned(&session_id_handle).clone() {
+                _ = cmd_tx.send(DaemonCommand::QueryContextMetadata { session_id: sid });
+            }
+        });
         true
     }
 
@@ -731,18 +750,17 @@ where
         cwd: Option<PathBuf>,
         tx: &mpsc::UnboundedSender<BackgroundEvent>,
     ) {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .cmd_tx
-            .send(DaemonCommand::ListSessions { cwd, reply_tx })
-            .is_err()
-        {
-            return;
-        }
+        let cmd_tx = self.cmd_tx.clone();
         let bg_tx = tx.clone();
         tokio::spawn(async move {
-            if let Ok(Ok(sessions)) = reply_rx.await {
-                _ = bg_tx.send(BackgroundEvent::DaemonSessionsLoaded(sessions));
+            if let Ok(res) = call_rpc_on::<_, DaemonListSessionsResult>(
+                &cmd_tx,
+                DAEMON_LIST_SESSIONS_METHOD,
+                DaemonListSessionsParams { cwd },
+            )
+            .await
+            {
+                _ = bg_tx.send(BackgroundEvent::DaemonSessionsLoaded(res.sessions));
             }
         });
     }
@@ -907,14 +925,8 @@ where
                 files_only: false,
                 force_overwrite: false,
             };
-            let (reply_tx, reply_rx) = oneshot::channel();
-            self.cmd_tx
-                .send(DaemonCommand::Rewind { params, reply_tx })
-                .map_err(|_| "daemon connection closed".to_owned())?;
-            reply_rx
-                .await
-                .map_err(|_| "daemon connection closed during rewind".to_owned())?
-                .map(|_| ())
+            let _: SessionRewindResult = self.call_rpc(SESSION_REWIND_METHOD, params).await?;
+            Ok(())
         })
     }
 
@@ -945,13 +957,9 @@ where
                 untrusted: self.untrusted,
                 fork_point: (!matches!(at, ForkPoint::Head)).then(|| at.into()),
             };
-            let (reply_tx, reply_rx) = oneshot::channel();
-            self.cmd_tx
-                .send(DaemonCommand::ForkSession { params, reply_tx })
-                .map_err(|_| anyhow!("daemon connection closed"))?;
-            let result = reply_rx
+            let result: SessionForkResult = self
+                .call_rpc(SESSION_FORK_METHOD, params)
                 .await
-                .map_err(|_| anyhow!("daemon connection closed during fork"))?
                 .map_err(anyhow::Error::msg)?;
             let now = ox_core::sqlite::now_millis();
             Ok(Some(ForkedSession {
@@ -1002,27 +1010,33 @@ where
             return None;
         }
         let session_id = self.current_session_id()?;
-        let compact_id = self.compact_counter.fetch_add(1, Ordering::Relaxed);
+        let params = serde_json::to_value(SessionCompactParams { session_id, focus }).ok()?;
+        let rpc_id = self.next_rpc_id.fetch_add(1, Ordering::Relaxed);
         let cmd_tx = self.cmd_tx.clone();
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
-            .send(DaemonCommand::StartCompact {
-                compact_id,
-                session_id,
-                focus,
-                reply_tx,
+            .send(DaemonCommand::Rpc {
+                id: Some(rpc_id),
+                method: SESSION_COMPACT_METHOD,
+                params,
+                reply_tx: Some(reply_tx),
             })
             .ok()?;
         Some(Box::pin(async move {
             let outcome = tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
-                    _ = cmd_tx.send(DaemonCommand::CancelCompact { compact_id });
+                    _ = cmd_tx.send(DaemonCommand::CancelRpc { rpc_id });
                     return None;
                 }
                 reply = reply_rx => match reply {
-                    Ok(Ok(res)) if res.compacted => Ok(CompactPrepared::Daemon),
-                    Ok(Ok(_)) => Err(CompactionError::NothingToCompact),
+                    Ok(Ok(val)) => match serde_json::from_value::<SessionCompactResult>(val) {
+                        Ok(res) if res.compacted => Ok(CompactPrepared::Daemon),
+                        Ok(_) => Err(CompactionError::NothingToCompact),
+                        Err(err) => Err(CompactionError::Failed(format!(
+                            "failed to decode daemon response: {err}"
+                        ))),
+                    },
                     Ok(Err(msg)) => Err(CompactionError::Failed(msg)),
                     Err(_) => return None,
                 },
@@ -1082,9 +1096,10 @@ where
             return;
         }
         if let Some(session_id) = self.current_session_id() {
-            _ = self
-                .cmd_tx
-                .send(DaemonCommand::SetMode { session_id, mode });
+            self.send_rpc_fire_and_forget(
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": mode.as_str() }),
+            );
         }
     }
 
@@ -1164,6 +1179,28 @@ impl DaemonTerminalBackend for ratatui::backend::TestBackend {
     fn on_resume(_terminal: &mut Terminal<Self>, _keyboard_enhancement: bool) -> Result<()> {
         Ok(())
     }
+}
+
+async fn call_rpc_on<P: Serialize, R: DeserializeOwned>(
+    cmd_tx: &mpsc::UnboundedSender<DaemonCommand>,
+    method: &'static str,
+    params: P,
+) -> std::result::Result<R, String> {
+    let params = serde_json::to_value(params)
+        .map_err(|err| format!("failed to encode daemon request: {err}"))?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    cmd_tx
+        .send(DaemonCommand::Rpc {
+            id: None,
+            method,
+            params,
+            reply_tx: Some(reply_tx),
+        })
+        .map_err(|_| "daemon connection closed".to_owned())?;
+    let value = reply_rx
+        .await
+        .map_err(|_| "daemon connection closed".to_owned())??;
+    serde_json::from_value(value).map_err(|err| format!("failed to decode daemon response: {err}"))
 }
 
 pub(super) fn encode_content_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
