@@ -91,7 +91,7 @@ async fn prompt_suggest_upgrades_local_ghost_and_discards_stale_or_cross_session
     assert_eq!(app.ghost_suffix(), Some("test --all-targets --locked"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    // Esc dismisses ghost text and prevents sync from scheduling a fresh RPC for the unchanged draft.
+    // Esc dismisses ghost text and prevents sync from scheduling a fresh RPC for the same draft.
     app.handle_key(key(KeyCode::Esc));
     assert_eq!(app.ghost_suffix(), None);
     state.prompt_suggest.sync(&app);
