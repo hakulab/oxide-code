@@ -9,7 +9,7 @@ use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::{
     RenderEnv, StatuslineEngine, format_mode_label, render_statusline_line,
-    render_statusline_output, render_statusline_output_with_env, render_statusline_output_with_git,
+    render_statusline_output,
 };
 use crate::color::{AnsiColor, Color, Effects, StyledSpan, parse_ansi_spans, rgb};
 use crate::config::{
@@ -488,7 +488,8 @@ fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
 
     let mut narrow = sample_input();
     narrow.width = 12;
-    let narrow_out = render_statusline_output(&pill_cfg, &narrow, &BTreeMap::new());
+    let narrow_out =
+        render_statusline_output(&pill_cfg, &narrow, &BTreeMap::new(), RenderEnv::default());
     let regions = &narrow_out.regions;
     assert!(
         regions.iter().all(|r| {
@@ -623,7 +624,7 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
             input.glyphs.nerd = nerd;
             input.glyphs.ascii = ascii;
 
-            let out = render_statusline_output_with_env(
+            let out = render_statusline_output(
                 &cfg,
                 &input,
                 &BTreeMap::new(),
@@ -689,7 +690,15 @@ fn git_segment_applies_semantic_colors_across_styles() {
     ] {
         let cfg =
             StatusLineConfig::with_segments(vec![StatusSegment::git()], vec![]).with_style(style);
-        let out = render_statusline_output_with_git(&cfg, &input, &BTreeMap::new(), Some(&info));
+        let out = render_statusline_output(
+            &cfg,
+            &input,
+            &BTreeMap::new(),
+            RenderEnv {
+                git_info: Some(&info),
+                ..RenderEnv::default()
+            },
+        );
         let spans = parse_ansi_spans(&out.lines[0]);
         let branch = spans
             .iter()
@@ -743,7 +752,7 @@ fn transcript_view_badge_renders_focus_expanded_and_hidden_with_legacy_fallback(
         normal.expanded = true;
         normal.transcript_view = Some(TranscriptViewMode::Normal);
         assert!(
-            render_statusline_output(&cfg, &normal, &BTreeMap::new())
+            render_statusline_output(&cfg, &normal, &BTreeMap::new(), RenderEnv::default())
                 .lines
                 .is_empty(),
             "{style:?} explicit Normal transcript_view overrides legacy expanded=true"
@@ -752,7 +761,12 @@ fn transcript_view_badge_renders_focus_expanded_and_hidden_with_legacy_fallback(
         let mut legacy_expanded = sample_input();
         legacy_expanded.expanded = true;
         legacy_expanded.transcript_view = None;
-        let legacy_out = render_statusline_output(&cfg, &legacy_expanded, &BTreeMap::new());
+        let legacy_out = render_statusline_output(
+            &cfg,
+            &legacy_expanded,
+            &BTreeMap::new(),
+            RenderEnv::default(),
+        );
         assert!(
             strip_ansi(&legacy_out.lines[0]).contains("EXPANDED"),
             "{style:?} legacy expanded=true renders EXPANDED"
@@ -761,7 +775,8 @@ fn transcript_view_badge_renders_focus_expanded_and_hidden_with_legacy_fallback(
         let mut focus = sample_input();
         focus.expanded = false;
         focus.transcript_view = Some(TranscriptViewMode::Focus);
-        let focus_out = render_statusline_output(&cfg, &focus, &BTreeMap::new());
+        let focus_out =
+            render_statusline_output(&cfg, &focus, &BTreeMap::new(), RenderEnv::default());
         let focus_spans = parse_ansi_spans(&focus_out.lines[0]);
         let focus_span = focus_spans
             .iter()
@@ -792,7 +807,7 @@ fn cost_segment_emits_stats_hit_region_aligned_across_styles() {
             vec![],
         )
         .with_style(style);
-        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+        let out = render_statusline_output(&cfg, &input, &BTreeMap::new(), RenderEnv::default());
         let region = out
             .regions
             .iter()
@@ -826,7 +841,7 @@ fn multi_row_collapses_empty_rows_and_stamps_hit_region_rows() {
     // Row 0 is visible, row 1 (idle status) collapses, so row 2 emits at index 1.
     let mut with_cwd = sample_input();
     with_cwd.cwd = "/home/user/app".to_owned();
-    let out_two = render_statusline_output(&cfg, &with_cwd, &BTreeMap::new());
+    let out_two = render_statusline_output(&cfg, &with_cwd, &BTreeMap::new(), RenderEnv::default());
     assert_eq!(out_two.lines.len(), 2);
     assert_eq!(out_two.regions.len(), 3);
     assert_eq!(out_two.regions[0].row, 0);
@@ -836,7 +851,7 @@ fn multi_row_collapses_empty_rows_and_stamps_hit_region_rows() {
     // Row 0 (empty cwd) and row 1 (idle status) both collapse, so row 2 emits at index 0.
     let mut no_cwd = sample_input();
     no_cwd.cwd = String::new();
-    let out_one = render_statusline_output(&cfg, &no_cwd, &BTreeMap::new());
+    let out_one = render_statusline_output(&cfg, &no_cwd, &BTreeMap::new(), RenderEnv::default());
     assert_eq!(out_one.lines.len(), 1);
     assert_eq!(out_one.regions.len(), 2);
     assert_eq!(out_one.regions[0].row, 0);
@@ -859,7 +874,8 @@ fn cost_segment_visibility_and_formatting() {
     ] {
         let mut input = sample_input();
         input.cost_usd = cost;
-        let out = render_statusline_output(&cost_cfg, &input, &BTreeMap::new());
+        let out =
+            render_statusline_output(&cost_cfg, &input, &BTreeMap::new(), RenderEnv::default());
         match expected {
             Some(needle) => {
                 assert_eq!(out.lines.len(), 1, "cost={cost:?}");
@@ -912,7 +928,7 @@ fn git_and_dir_options_control_visibility_and_formatting() {
         git_root: Some(Path::new("/home/user/repo")),
         main_repo_root: None,
     };
-    let out = render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env);
+    let out = render_statusline_output(&cfg, &input, &BTreeMap::new(), env);
     let plain = strip_ansi(&out.lines[0]);
     assert!(plain.contains("repo/crates/ox-tui"), "plain={plain:?}");
     assert!(plain.contains("wt:feature/v…"), "plain={plain:?}");
@@ -930,9 +946,8 @@ fn git_and_dir_options_control_visibility_and_formatting() {
         show_worktree: false,
         max_branch_len: None,
     };
-    let with_untracked = strip_ansi(
-        &render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env).lines[0],
-    );
+    let with_untracked =
+        strip_ansi(&render_statusline_output(&cfg, &input, &BTreeMap::new(), env).lines[0]);
     assert!(
         with_untracked.contains("+!?"),
         "show_untracked=true: {with_untracked:?}"
@@ -943,9 +958,8 @@ fn git_and_dir_options_control_visibility_and_formatting() {
     );
 
     cfg.git.show_untracked = false;
-    let without_untracked = strip_ansi(
-        &render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env).lines[0],
-    );
+    let without_untracked =
+        strip_ansi(&render_statusline_output(&cfg, &input, &BTreeMap::new(), env).lines[0]);
     assert!(
         without_untracked.contains("+!") && !without_untracked.contains('?'),
         "show_untracked=false: {without_untracked:?}"
@@ -972,7 +986,7 @@ fn per_row_style_override_renders_mixed_styles_across_rows() {
     input.cwd = "/home/user/src/oxide-code".to_owned();
     input.width = 60;
 
-    let out = render_statusline_output_with_env(
+    let out = render_statusline_output(
         &cfg,
         &input,
         &BTreeMap::new(),
@@ -1068,7 +1082,15 @@ fn git_worktree_deduplicates_matching_names_and_formats_differing_names() {
         let mut input = sample_input();
         input.glyphs.nerd = nerd;
         input.glyphs.ascii = ascii;
-        let out = render_statusline_output_with_git(&cfg, &input, &BTreeMap::new(), Some(&info));
+        let out = render_statusline_output(
+            &cfg,
+            &input,
+            &BTreeMap::new(),
+            RenderEnv {
+                git_info: Some(&info),
+                ..RenderEnv::default()
+            },
+        );
         let plain = strip_ansi(&out.lines[0]);
         assert_eq!(plain, expected, "case `{label}`");
         if !nerd || ascii {
@@ -1090,7 +1112,7 @@ fn default_pill_layout_emits_all_six_allowlisted_hit_regions() {
     input.width = 100;
 
     let cfg = StatusLineConfig::default();
-    let out = render_statusline_output_with_env(
+    let out = render_statusline_output(
         &cfg,
         &input,
         &BTreeMap::new(),
@@ -1215,6 +1237,9 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     });
     input.width = 90;
 
+    let empty = BTreeMap::new();
+    let env = RenderEnv::default();
+
     for (style, ascii) in [
         (StatusLineStyle::Pill, false),
         (StatusLineStyle::Pill, true),
@@ -1226,7 +1251,7 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
         let mut case_input = input.clone();
         case_input.glyphs.ascii = ascii;
         let cfg = StatusLineConfig::default().with_style(style);
-        let out = render_statusline_output(&cfg, &case_input, &BTreeMap::new());
+        let out = render_statusline_output(&cfg, &case_input, &empty, env);
         let plain = strip_ansi(&out.lines[0]);
         let expected_hint = if ascii {
             "Ctrl+O expand | Alt+O focus"
@@ -1257,8 +1282,7 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     // Narrow width drops the priority-10 hint atomically before higher-priority segments.
     let mut narrow = input.clone();
     narrow.width = 40;
-    let narrow_out =
-        render_statusline_output(&StatusLineConfig::default(), &narrow, &BTreeMap::new());
+    let narrow_out = render_statusline_output(&StatusLineConfig::default(), &narrow, &empty, env);
     let narrow_plain = strip_ansi(&narrow_out.lines[0]);
     assert!(narrow_plain.contains("Test Model"));
     assert!(narrow_plain.contains("21%"));
@@ -1268,25 +1292,22 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     // show_hint = false suppresses Normal-view hints while keeping EXPANDED and FOCUS badges.
     let mut no_hint_cfg = StatusLineConfig::default();
     no_hint_cfg.expanded.show_hint = false;
-    let suppressed = render_statusline_line(&no_hint_cfg, &input, &BTreeMap::new());
+    let suppressed = render_statusline_line(&no_hint_cfg, &input, &empty);
     assert!(!strip_ansi(&suppressed).contains("Ctrl+O"));
 
     let mut focus_input = input.clone();
     focus_input.transcript_view = Some(TranscriptViewMode::Focus);
-    let focus_line = render_statusline_line(&no_hint_cfg, &focus_input, &BTreeMap::new());
+    let focus_line = render_statusline_line(&no_hint_cfg, &focus_input, &empty);
     assert!(strip_ansi(&focus_line).contains("FOCUS"));
 
     // ANSI and control sequences in view_hints are sanitized.
+    let default_cfg = StatusLineConfig::default();
     let mut dirty = input.clone();
     dirty.view_hints = Some(TranscriptViewHintsInput {
         expand: Some("\x1b[31mCtrl+O\x1b[0m".to_owned()),
         focus: Some("Alt+O\x07".to_owned()),
     });
-    let clean = strip_ansi(&render_statusline_line(
-        &StatusLineConfig::default(),
-        &dirty,
-        &BTreeMap::new(),
-    ));
+    let clean = strip_ansi(&render_statusline_line(&default_cfg, &dirty, &empty));
     assert!(clean.contains("Ctrl+O expand · Alt+O focus"));
     assert!(!clean.contains('\x07'));
 
@@ -1296,11 +1317,7 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
         expand: Some("Ctrl+O".to_owned()),
         focus: None,
     });
-    let single_plain = strip_ansi(&render_statusline_line(
-        &StatusLineConfig::default(),
-        &single_hint,
-        &BTreeMap::new(),
-    ));
+    let single_plain = strip_ansi(&render_statusline_line(&default_cfg, &single_hint, &empty));
     assert!(single_plain.contains("Ctrl+O expand"));
     assert!(!single_plain.contains("·"));
     assert!(!single_plain.contains("focus"));
@@ -1334,7 +1351,8 @@ fn cost_session_and_today_modes_across_styles() {
         let mut input = sample_input();
         input.cost_usd = Some(1.23);
         input.today_cost_usd = Some(9.87);
-        let out = render_statusline_output(&session_cfg, &input, &BTreeMap::new());
+        let out =
+            render_statusline_output(&session_cfg, &input, &BTreeMap::new(), RenderEnv::default());
         let plain = strip_ansi(&out.lines[0]);
         assert!(plain.contains("$1.23"), "{style:?}: {plain}");
         assert!(!plain.contains("Today"), "{style:?}: {plain}");
@@ -1359,7 +1377,12 @@ fn cost_session_and_today_modes_across_styles() {
             let mut input = sample_input();
             input.cost_usd = Some(1.23);
             input.today_cost_usd = today_val;
-            let out = render_statusline_output(&today_cfg, &input, &BTreeMap::new());
+            let out = render_statusline_output(
+                &today_cfg,
+                &input,
+                &BTreeMap::new(),
+                RenderEnv::default(),
+            );
             match expected {
                 Some(want) => {
                     let plain = strip_ansi(&out.lines[0]);
@@ -1397,7 +1420,12 @@ fn cost_session_and_today_combined_mode_and_fallbacks_across_styles() {
         let mut unicode_input = sample_input();
         unicode_input.cost_usd = Some(1.23);
         unicode_input.today_cost_usd = Some(12.34);
-        let unicode_out = render_statusline_output(&both_cfg, &unicode_input, &BTreeMap::new());
+        let unicode_out = render_statusline_output(
+            &both_cfg,
+            &unicode_input,
+            &BTreeMap::new(),
+            RenderEnv::default(),
+        );
         assert!(
             strip_ansi(&unicode_out.lines[0]).contains("$1.23 · Today: $12.34"),
             "{style:?}: {}",
@@ -1413,7 +1441,12 @@ fn cost_session_and_today_combined_mode_and_fallbacks_across_styles() {
 
         let mut ascii_input = unicode_input;
         ascii_input.glyphs.ascii = true;
-        let ascii_out = render_statusline_output(&both_cfg, &ascii_input, &BTreeMap::new());
+        let ascii_out = render_statusline_output(
+            &both_cfg,
+            &ascii_input,
+            &BTreeMap::new(),
+            RenderEnv::default(),
+        );
         assert!(
             strip_ansi(&ascii_out.lines[0]).contains("$1.23 | Today: $12.34"),
             "{style:?}: {}",
@@ -1423,7 +1456,12 @@ fn cost_session_and_today_combined_mode_and_fallbacks_across_styles() {
         let mut session_only = sample_input();
         session_only.cost_usd = Some(1.23);
         session_only.today_cost_usd = None;
-        let session_only_out = render_statusline_output(&both_cfg, &session_only, &BTreeMap::new());
+        let session_only_out = render_statusline_output(
+            &both_cfg,
+            &session_only,
+            &BTreeMap::new(),
+            RenderEnv::default(),
+        );
         let session_only_plain = strip_ansi(&session_only_out.lines[0]);
         assert!(session_only_plain.contains("$1.23"));
         assert!(!session_only_plain.contains("Today"));
@@ -1431,7 +1469,12 @@ fn cost_session_and_today_combined_mode_and_fallbacks_across_styles() {
         let mut today_only = sample_input();
         today_only.cost_usd = Some(0.001);
         today_only.today_cost_usd = Some(3.45);
-        let today_only_out = render_statusline_output(&both_cfg, &today_only, &BTreeMap::new());
+        let today_only_out = render_statusline_output(
+            &both_cfg,
+            &today_only,
+            &BTreeMap::new(),
+            RenderEnv::default(),
+        );
         let today_only_plain = strip_ansi(&today_only_out.lines[0]);
         assert!(today_only_plain.contains("Today: $3.45"));
         assert!(!today_only_plain.contains("·"));
@@ -1440,7 +1483,8 @@ fn cost_session_and_today_combined_mode_and_fallbacks_across_styles() {
         neither.cost_usd = None;
         neither.today_cost_usd = None;
         assert_eq!(
-            render_statusline_output(&both_cfg, &neither, &BTreeMap::new()).lines,
+            render_statusline_output(&both_cfg, &neither, &BTreeMap::new(), RenderEnv::default())
+                .lines,
             Vec::<String>::new()
         );
     }
@@ -1466,7 +1510,7 @@ fn session_and_today_cost_degrades_to_compact_session_label_before_ellipsis() {
         narrow.today_cost_usd = Some(12.34);
         narrow.width = 12;
 
-        let out = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let out = render_statusline_output(&cfg, &narrow, &BTreeMap::new(), RenderEnv::default());
         let plain = strip_ansi(&out.lines[0]);
         assert!(
             plain.contains("$1.23"),
@@ -1479,7 +1523,8 @@ fn session_and_today_cost_degrades_to_compact_session_label_before_ellipsis() {
 
         // Even narrower width (4 cols) falls back to ellipsis truncation on the compact label.
         narrow.width = 4;
-        let very_narrow = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let very_narrow =
+            render_statusline_output(&cfg, &narrow, &BTreeMap::new(), RenderEnv::default());
         let very_narrow_plain = strip_ansi(&very_narrow.lines[0]);
         assert!(
             very_narrow_plain.contains('…'),
@@ -1635,7 +1680,7 @@ fn reasoning_effort_renders_with_hit_region_and_drops_when_narrow_in_plain_and_p
         input.glyphs.nerd = nerd;
         input.reasoning_effort = Some("high".to_owned());
 
-        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+        let out = render_statusline_output(&cfg, &input, &BTreeMap::new(), RenderEnv::default());
         let plain = strip_ansi(&out.lines[0]);
         assert!(
             plain.starts_with(expected_prefix),
@@ -1667,7 +1712,8 @@ fn reasoning_effort_renders_with_hit_region_and_drops_when_narrow_in_plain_and_p
 
         let mut narrow = input;
         narrow.width = narrow_width;
-        let narrow_out = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let narrow_out =
+            render_statusline_output(&cfg, &narrow, &BTreeMap::new(), RenderEnv::default());
         let narrow_plain = strip_ansi(&narrow_out.lines[0]);
         assert!(
             narrow_plain.starts_with(expected_narrow_prefix),
@@ -1912,7 +1958,7 @@ fn assert_context_region(
     let expected_action = HitRegionAction::SlashCommand {
         command: "/context".to_owned(),
     };
-    let out = render_statusline_output(cfg, input, &BTreeMap::new());
+    let out = render_statusline_output(cfg, input, &BTreeMap::new(), RenderEnv::default());
     assert_eq!(out.lines.len(), 1, "{label}");
     let line = out.lines.into_iter().next().expect("single statusline");
     let plain = strip_ansi(&line);

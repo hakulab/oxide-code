@@ -132,3 +132,85 @@ impl<K: Eq + Hash, V> Drop for InFlightCleanup<K, V> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
+
+    use super::SingleFlight;
+
+    #[tokio::test]
+    async fn start_or_join_coalesces_concurrent_waiters_and_allows_subsequent_refresh() {
+        let flight = SingleFlight::<&'static str, usize>::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let runs_first = Arc::clone(&runs);
+        let started_first = Arc::clone(&started);
+        let release_first = Arc::clone(&release);
+        let mut first = flight.start_or_join("key", move |_| async move {
+            let n = runs_first.fetch_add(1, Ordering::SeqCst) + 1;
+            started_first.notify_one();
+            release_first.notified().await;
+            n
+        });
+
+        started.notified().await;
+
+        let runs_second = Arc::clone(&runs);
+        let mut second = flight.start_or_join("key", move |_| async move {
+            runs_second.fetch_add(1, Ordering::SeqCst) + 1
+        });
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        release.notify_one();
+        let (first_val, second_val) = tokio::join!(first.wait(), second.wait());
+
+        assert_eq!(first_val, Some(1));
+        assert_eq!(second_val, Some(1));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        let runs_third = Arc::clone(&runs);
+        let mut third = flight.start_or_join("key", move |_| async move {
+            runs_third.fetch_add(1, Ordering::SeqCst) + 1
+        });
+        assert_eq!(third.wait().await, Some(2));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn start_or_join_cleans_up_in_flight_entry_when_task_panics() {
+        let flight = SingleFlight::<&'static str, &'static str>::new();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let started_task = Arc::clone(&started);
+        let release_task = Arc::clone(&release);
+        let mut first = flight.start_or_join("key", move |_| async move {
+            started_task.notify_one();
+            release_task.notified().await;
+            panic!("simulated refresh panic");
+        });
+
+        started.notified().await;
+        let mut second = flight.start_or_join("key", |_| async { "should-not-run" });
+
+        release.notify_one();
+        let (first_val, second_val) = tokio::join!(first.wait(), second.wait());
+
+        assert_eq!(first_val, None);
+        assert_eq!(second_val, None);
+
+        tokio::time::timeout(Duration::from_secs(2), flight.wait_idle())
+            .await
+            .expect("panic cleanup should clear in-flight entry");
+
+        let mut retry = flight.start_or_join("key", |_| async { "recovered" });
+        assert_eq!(retry.wait().await, Some("recovered"));
+    }
+}

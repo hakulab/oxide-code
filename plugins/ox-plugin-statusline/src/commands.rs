@@ -243,8 +243,7 @@ mod tests {
         let counter_file = dir.path().join("command's count.txt");
         let mut cmd = counter_command(&counter_file, "coalesced");
         cmd.extend(["--sleep".to_owned(), "0.05".to_owned()]);
-        let cache =
-            CommandCache::with_ttl_and_timeout(Duration::from_millis(200), Duration::from_secs(5));
+        let cache = CommandCache::with_ttl_and_timeout(Duration::ZERO, Duration::from_secs(5));
         let cwd = dir.path().to_string_lossy().into_owned();
 
         let cmds = [cmd.as_slice()];
@@ -254,6 +253,8 @@ mod tests {
         );
         assert_eq!(first.get(&cmd).map(String::as_str), Some("coalesced-1"));
         assert_eq!(second.get(&cmd).map(String::as_str), Some("coalesced-1"));
+        let count = std::fs::read_to_string(&counter_file).expect("read counter file");
+        assert_eq!(count.lines().count(), 1);
     }
 
     #[tokio::test]

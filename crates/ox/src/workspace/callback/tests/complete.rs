@@ -440,7 +440,7 @@ async fn workspace_host_callback_drives_ox_plugin_guard_end_to_end() {
         ox_plugin_guard::serve(
             plugin_rx,
             plugin_tx,
-            ox_plugin_guard::GuardConfig::default(),
+            ox_plugin_guard::GuardServerOptions::default(),
         )
         .await
     });

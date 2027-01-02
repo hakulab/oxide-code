@@ -17,11 +17,11 @@ use tempfile::TempDir;
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
 use super::{
-    ParsedStatsCommand, derive_project_root, parse_command_args, serve, serve_with_launcher,
+    ParsedStatsCommand, ServerClock, derive_project_root, parse_command_args, serve_inner,
 };
 use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis};
 use crate::export::ReportFormat;
-use crate::open::{ReportLauncher, file_uri_from_path};
+use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path};
 use crate::test_support::{AttributionRow, read_attribution_rows};
 use crate::view::StatsSort;
 
@@ -1113,7 +1113,10 @@ async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     let project_b = dir.path().join("repo-b");
     fs::create_dir_all(project_a.join(".git")).expect("create project_a .git");
     fs::create_dir_all(project_b.join(".git")).expect("create project_b .git");
-    let mut client = StatsTestClient::spawn();
+    let fixed_now: jiff::ZonedDateTime = "2026-06-15T12:00:00+00:00[UTC]"
+        .parse()
+        .expect("fixed timestamp should parse");
+    let mut client = StatsTestClient::spawn_with_clock(fixed_now);
 
     let init_resp = client.initialize(&db_path).await;
     let manifest: PluginManifest =
@@ -1124,7 +1127,7 @@ async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     // Before any turns, stats/summary returns zeroed counts and $0.00 without creating stats.db.
     let initial = client.stats_summary(2, json!({})).await;
     assert_eq!(initial.window, StatsWindow::Today);
-    assert!(initial.date.is_some());
+    assert_eq!(initial.date.as_deref(), Some("2026-06-15"));
     assert_eq!(initial.turns, 0);
     assert_eq!(initial.cost_usd, Some(0.0));
     assert_eq!(initial.input_tokens, 0);
@@ -1263,23 +1266,23 @@ struct StatsTestClient {
 
 impl StatsTestClient {
     fn spawn() -> Self {
-        let (client_io, server_io) = duplex(64 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, client_tx) = tokio::io::split(client_io);
-        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
-        Self {
-            tx: client_tx,
-            rx: BufReader::new(client_rx),
-            server,
-        }
+        Self::spawn_with(Arc::new(OsReportLauncher), ServerClock::System)
     }
 
     fn spawn_with_launcher<L: ReportLauncher + 'static>(launcher: Arc<L>) -> Self {
+        Self::spawn_with(launcher, ServerClock::System)
+    }
+
+    fn spawn_with_clock(now: jiff::ZonedDateTime) -> Self {
+        Self::spawn_with(Arc::new(OsReportLauncher), ServerClock::Fixed(now))
+    }
+
+    fn spawn_with<L: ReportLauncher + 'static>(launcher: Arc<L>, clock: ServerClock) -> Self {
         let (client_io, server_io) = duplex(64 * 1024);
         let (server_rx, server_tx) = tokio::io::split(server_io);
         let (client_rx, client_tx) = tokio::io::split(client_io);
         let server =
-            tokio::spawn(async move { serve_with_launcher(server_rx, server_tx, launcher).await });
+            tokio::spawn(async move { serve_inner(server_rx, server_tx, launcher, clock).await });
         Self {
             tx: client_tx,
             rx: BufReader::new(client_rx),

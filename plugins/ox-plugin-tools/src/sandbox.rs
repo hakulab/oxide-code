@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use ox_protocol::sandbox::SandboxSpec;
 use serde::Deserialize;
-use serde_json::Value;
 use tokio::process::Command;
 
 use crate::ToolError;
@@ -49,17 +48,12 @@ pub(crate) struct ToolsPluginConfig {
 }
 
 impl ToolsPluginConfig {
-    /// Parses [`ToolsPluginConfig`] from `initialize.params.config`.
-    pub(crate) fn from_config_value(value: Value) -> Result<Self, String> {
-        if value.is_null() {
-            return Ok(Self::default());
-        }
-        let parsed: Self =
-            serde_json::from_value(value).map_err(|err| format!("invalid tools config: {err}"))?;
-        if parsed.max_concurrent_tasks == Some(0) {
+    /// Validates parsed [`ToolsPluginConfig`] constraints.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.max_concurrent_tasks == Some(0) {
             return Err("invalid tools config: max_concurrent_tasks must be at least 1".to_owned());
         }
-        Ok(parsed)
+        Ok(())
     }
 }
 
@@ -282,6 +276,8 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    use ox_jsonrpc::parse_optional_params;
+    use ox_protocol::plugin::InitializeParams;
     use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
     use serde_json::json;
     use tempfile::tempdir;
@@ -290,19 +286,27 @@ mod tests {
     use crate::ToolError;
 
     #[test]
-    fn from_config_value_parses_null_valid_and_invalid_payloads() {
-        let null_cfg = ToolsPluginConfig::from_config_value(json!(null)).expect("null config");
+    fn initialize_params_parses_null_valid_and_invalid_tools_config() {
+        let parse = |config: serde_json::Value| -> Result<ToolsPluginConfig, String> {
+            let init: InitializeParams<Option<ToolsPluginConfig>> =
+                parse_optional_params("initialize", json!({ "config": config }))
+                    .map_err(|err| err.message)?;
+            let cfg = init.config.unwrap_or_default();
+            cfg.validate()?;
+            Ok(cfg)
+        };
+
+        let null_cfg = parse(json!(null)).expect("null config");
         assert!(null_cfg.sandbox.is_none());
         assert_eq!(null_cfg.max_concurrent_tasks, None);
 
-        let other_cfg = ToolsPluginConfig::from_config_value(json!({ "other_key": 123 }))
-            .expect("config without sandbox");
+        let other_cfg = parse(json!({ "other_key": 123 })).expect("config without sandbox");
         assert!(other_cfg.sandbox.is_none());
         assert_eq!(other_cfg.max_concurrent_tasks, None);
 
         let dir = tempdir().expect("tempdir");
         let spec = sample_spec(dir.path());
-        let parsed = ToolsPluginConfig::from_config_value(json!({
+        let parsed = parse(json!({
             "sandbox": spec,
             "ox_bin": "/usr/local/bin/ox",
             "max_concurrent_tasks": 4,
@@ -316,11 +320,9 @@ mod tests {
         );
         assert_eq!(parsed.max_concurrent_tasks, Some(4));
 
+        assert!(parse(json!({ "sandbox": "not-an-object" })).is_err());
         assert!(
-            ToolsPluginConfig::from_config_value(json!({ "sandbox": "not-an-object" })).is_err()
-        );
-        assert!(
-            ToolsPluginConfig::from_config_value(json!({ "max_concurrent_tasks": 0 }))
+            parse(json!({ "max_concurrent_tasks": 0 }))
                 .expect_err("zero cap must fail")
                 .contains("max_concurrent_tasks must be at least 1")
         );

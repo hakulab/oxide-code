@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
@@ -632,24 +633,11 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
 }
 
 #[tokio::test]
-async fn adopt_propagates_foreground_denial_detector_across_eviction_and_split_boundary() {
+async fn adopt_propagates_evicted_foreground_denial_detector() {
     let dir = crate::test_support::bash_fixture_dir();
-    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
-    let runtime = Arc::new(SandboxRuntime::new(
-        SandboxSpec {
-            workdir: canonical_root.clone(),
-            writable_roots: vec![canonical_root],
-            read_only_subpaths: Vec::new(),
-            deny_read_paths: Vec::new(),
-            allow_network: true,
-            enforce_file_tools: true,
-            linux_backend: LinuxSandboxBackend::Auto,
-        },
-        None,
-    ));
+    let runtime = sample_sandbox_runtime(dir.path());
     let ctx = ToolContext::new(dir.path());
 
-    // Case 1: Pre-handoff denial already evicted past TAIL_BUFFER_BYTES before adopt().
     let mut evicted_detector = crate::sandbox::DenialDetector::default();
     evicted_detector.observe(b"Permission denied\n");
     evicted_detector.observe(&vec![b'x'; TAIL_BUFFER_BYTES + 1024]);
@@ -661,9 +649,10 @@ async fn adopt_propagates_foreground_denial_detector_across_eviction_and_split_b
         &ctx,
         "sh command.sh stderr-failure",
         evicted_capture,
-        Some(Arc::clone(&runtime)),
+        Some(runtime),
     )
     .await;
+
     assert!(
         evicted_out
             .content
@@ -672,8 +661,14 @@ async fn adopt_propagates_foreground_denial_detector_across_eviction_and_split_b
         evicted_out.content
     );
     assert!(evicted_log.contains("[sandbox: Command ran inside the "));
+}
 
-    // Case 2: Denial pattern split across the foreground / background handoff boundary.
+#[tokio::test]
+async fn adopt_propagates_denial_pattern_split_across_handoff_boundary() {
+    let dir = crate::test_support::bash_fixture_dir();
+    let runtime = sample_sandbox_runtime(dir.path());
+    let ctx = ToolContext::new(dir.path());
+
     let mut split_detector = crate::sandbox::DenialDetector::default();
     split_detector.observe(b"Permission ");
     let mut split_capture = StreamCapture::default();
@@ -686,6 +681,7 @@ async fn adopt_propagates_foreground_denial_detector_across_eviction_and_split_b
         Some(runtime),
     )
     .await;
+
     assert!(
         split_out
             .content
@@ -694,6 +690,22 @@ async fn adopt_propagates_foreground_denial_detector_across_eviction_and_split_b
         split_out.content
     );
     assert!(split_log.contains("[sandbox: Command ran inside the "));
+}
+
+fn sample_sandbox_runtime(root: &Path) -> Arc<SandboxRuntime> {
+    let canonical_root = fs::canonicalize(root).expect("canonical root");
+    Arc::new(SandboxRuntime::new(
+        SandboxSpec {
+            workdir: canonical_root.clone(),
+            writable_roots: vec![canonical_root],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        },
+        None,
+    ))
 }
 
 async fn run_adopted_task(

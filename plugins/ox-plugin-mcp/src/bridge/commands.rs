@@ -44,11 +44,16 @@ impl McpBridge {
                 .collect()
         };
 
-        let results = join_all(snapshot.into_iter().map(|(name, client)| async move {
-            let outcome = client.list_prompts(None).await;
-            (name, client, outcome)
-        }))
-        .await;
+        let results = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                return RpcResponse::err(id, request_cancelled());
+            }
+            results = join_all(snapshot.into_iter().map(|(name, client)| async move {
+                let outcome = client.list_prompts(None).await;
+                (name, client, outcome)
+            })) => results,
+        };
 
         let mut reconnect_candidates = Vec::new();
         {

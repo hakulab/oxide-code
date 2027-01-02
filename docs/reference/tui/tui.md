@@ -304,7 +304,7 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 [prompt-suggest]: ../plugins/methods.md#promptsuggest
 [Statusline]: statusline.md
 [Themes]: themes.md
+[TUI Layer Model]: ../../architecture/tui-layers.md
 [tui-dir]: ../../../crates/ox-tui/tui/
 [tui-input-mouse]: #tuiinputmouse
 [tui-input-paste]: #tuiinputpaste
-[TUI Layer Model]: ../../architecture/tui-layers.md

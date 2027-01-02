@@ -44,7 +44,7 @@ Inside the fullscreen view:
 - **Switch tabs**: Press `Tab`, press a tab's number, or click its header.
 - **Change the time range**: Press `[` / `]`, press `f` / `t`, or click a filter pill. The `Context` tab always shows the active session.
 - **Inspect activity days**: Click any cell in the Overview 24-week heatmap to show that date's token, cost, session, and turn summary in the footer notice.
-- **Sort breakdown tables**: Click a column header in the Models, Providers, Projects, or Tools table (or pass `--sort <key>` with one of `name`, `tokens`, `turns`, `in`, `out`, `cache`, `tps`, `cost`, `sessions`, `active`, `calls`, `errors`, `duration`, or `output`) to re-invoke `/stats` sorted by that column.
+- **Sort breakdown tables**: Click a column header in the Models, Providers, Projects, or Tools table, or pass `--sort <key>` with a [`StatsSort`][stats-sort] key, to re-invoke `/stats` sorted by that column.
 
 When `/stats` runs, `ox-plugin-stats`:
 
@@ -101,4 +101,5 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/plugins/protocol.md
 [Plugin UI]: ../../docs/reference/plugins/ui.md
+[stats-sort]: src/view.rs
 [stats-summary]: ../../docs/reference/plugins/methods.md#statssummary

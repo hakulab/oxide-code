@@ -92,12 +92,12 @@ pub fn parse_goal_command(raw_args: &str) -> Result<GoalCommand> {
                     &mut idx,
                     "a positive integer value",
                 )?;
-                overrides.max_rounds = Some(parse_positive_u32(flag, val)?);
+                overrides.rounds = Some(parse_positive_u32(flag, val)?);
             }
             "--max-hours" => {
                 let val =
                     take_flag_value(flag, inline_val, &tokens, &mut idx, "a positive number")?;
-                overrides.max_duration_secs = Some(parse_positive_hours_to_secs(flag, val)?);
+                overrides.duration_secs = Some(parse_positive_hours_to_secs(flag, val)?);
             }
             "--max-cost" => {
                 let val = take_flag_value(
@@ -107,7 +107,7 @@ pub fn parse_goal_command(raw_args: &str) -> Result<GoalCommand> {
                     &mut idx,
                     "a non-negative USD amount",
                 )?;
-                overrides.max_cost_usd = Some(parse_non_negative_f64(flag, val)?);
+                overrides.cost_usd = Some(parse_non_negative_f64(flag, val)?);
             }
             _ => objective_parts.push(token),
         }
@@ -519,9 +519,9 @@ mod tests {
             GoalCommand::Start {
                 objective: "Fix all warnings".to_owned(),
                 overrides: GoalBudgetOverrides {
-                    max_rounds: Some(15),
-                    max_duration_secs: Some(9_000),
-                    max_cost_usd: Some(3.25),
+                    rounds: Some(15),
+                    duration_secs: Some(9_000),
+                    cost_usd: Some(3.25),
                 },
             }
         );

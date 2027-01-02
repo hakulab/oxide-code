@@ -997,11 +997,7 @@ pub(crate) fn resolve_db_path(config_path: Option<&Path>) -> Option<PathBuf> {
     xdg::resolve_state_path(config_path, Some(OX_STATS_DB_ENV), "stats.db")
 }
 
-/// Returns the default stats database path (`$XDG_STATE_HOME/ox/stats.db`).
-pub fn default_stats_db_path() -> Option<PathBuf> {
-    xdg::state_home().map(|dir| dir.join("ox").join("stats.db"))
-}
-
+#[cfg(test)]
 pub(crate) fn now_millis() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }

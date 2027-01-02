@@ -61,6 +61,6 @@ The transcript slot always keeps a 3-row minimum height before dynamic chrome sl
 
 [Architecture Overview]: overview.md
 [Mid-Stream Steering]: ../reference/core/steering.md
+[TUI Reference]: ../reference/tui/tui.md
 [tui-chrome]: ../../crates/ox-tui/src/render/ui/chrome.rs
 [tui-ui]: ../../crates/ox-tui/src/render/ui.rs
-[TUI Reference]: ../reference/tui/tui.md

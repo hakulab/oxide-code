@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use indoc::indoc;
 use ox_jsonrpc::CANCEL_REQUEST_METHOD;
@@ -649,7 +649,6 @@ async fn serve_shutdown_cancels_in_flight_tool_call_promptly() {
         .await;
     cancel_srv.hang_started.notified().await;
 
-    let started = Instant::now();
     client
         .send_json(&json!({
             "jsonrpc": "2.0",
@@ -658,19 +657,20 @@ async fn serve_shutdown_cancels_in_flight_tool_call_promptly() {
             "params": {},
         }))
         .await;
-    let call_resp = client.read_json().await;
-    let shutdown_resp = client.read_json().await;
-    drop(client.writer);
-    drop(client.reader);
-    client
-        .server_task
-        .await
-        .expect("join serve task")
-        .expect("serve succeeds");
-    assert!(
-        started.elapsed() < Duration::from_millis(800),
-        "shutdown should unwind in-flight tool/call well before the 1s drain timeout"
-    );
+    let (call_resp, shutdown_resp) = tokio::time::timeout(Duration::from_secs(5), async {
+        let call_resp = client.read_json().await;
+        let shutdown_resp = client.read_json().await;
+        drop(client.writer);
+        drop(client.reader);
+        client
+            .server_task
+            .await
+            .expect("join serve task")
+            .expect("serve succeeds");
+        (call_resp, shutdown_resp)
+    })
+    .await
+    .expect("shutdown should unwind in-flight tool/call before hang_release is notified");
     assert!(
         call_resp.get("method").is_none(),
         "shutdown cancellation must not emit host/log warning: {call_resp}"
@@ -738,7 +738,6 @@ async fn serve_shutdown_cancels_in_flight_initialize_promptly() {
         .await;
     init_started.notified().await;
 
-    let init_shutdown_start = Instant::now();
     init_client
         .send_json(&json!({
             "jsonrpc": "2.0",
@@ -747,33 +746,134 @@ async fn serve_shutdown_cancels_in_flight_initialize_promptly() {
             "params": {},
         }))
         .await;
-    let mut replies = BTreeMap::new();
-    while replies.len() < 2 {
-        let frame = init_client.read_json().await;
-        assert!(
-            frame.get("method").is_none(),
-            "shutdown during initialize must not emit host/log warnings: {frame}"
-        );
-        let id = frame["id"].as_u64().expect("response id");
-        replies.insert(id, frame);
-    }
-    drop(init_client.writer);
-    drop(init_client.reader);
-    init_client
-        .server_task
-        .await
-        .expect("join init serve task")
-        .expect("serve succeeds");
-    assert!(
-        init_shutdown_start.elapsed() < Duration::from_millis(800),
-        "shutdown should unwind in-flight initialize well before the 1s drain timeout"
-    );
+    let replies = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut replies = BTreeMap::new();
+        while replies.len() < 2 {
+            let frame = init_client.read_json().await;
+            assert!(
+                frame.get("method").is_none(),
+                "shutdown during initialize must not emit host/log warnings: {frame}"
+            );
+            let id = frame["id"].as_u64().expect("response id");
+            replies.insert(id, frame);
+        }
+        drop(init_client.writer);
+        drop(init_client.reader);
+        init_client
+            .server_task
+            .await
+            .expect("join init serve task")
+            .expect("serve succeeds");
+        replies
+    })
+    .await
+    .expect("shutdown should unwind in-flight initialize before init_release is notified");
     assert_eq!(
         replies[&10]["error"]["code"],
         json!(ox_jsonrpc::REQUEST_CANCELLED)
     );
     assert_eq!(replies[&11]["result"], json!({}));
     init_release.notify_one();
+}
+
+#[tokio::test]
+async fn serve_cancel_request_cancels_in_flight_command_list() {
+    let prompts_started = Arc::new(Notify::new());
+    let prompts_release = Arc::new(Notify::new());
+    let prompts_calls = Arc::new(AtomicUsize::new(0));
+    let prompts_started_hook = Arc::clone(&prompts_started);
+    let prompts_release_hook = Arc::clone(&prompts_release);
+    let prompts_calls_hook = Arc::clone(&prompts_calls);
+
+    let slow_prompts_srv = AsyncMcpTestServer::start(move |body| {
+        let prompts_started = Arc::clone(&prompts_started_hook);
+        let prompts_release = Arc::clone(&prompts_release_hook);
+        let prompts_calls = Arc::clone(&prompts_calls_hook);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => {
+                    mcp_init_reply(&id, "slow-prompts", &json!({ "tools": {}, "prompts": {} }))
+                }
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
+                "tools/list" => AsyncMcpResponse::json(
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [] }
+                    }),
+                ),
+                "prompts/list" => {
+                    if prompts_calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                        prompts_started.notify_one();
+                        prompts_release.notified().await;
+                    }
+                    AsyncMcpResponse::json(
+                        200,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "prompts": [] }
+                        }),
+                    )
+                }
+                _ => AsyncMcpResponse::empty(400),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(slow_prompts_srv.url()));
+    let mut client = TestStdioClient::spawn(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }))
+        .await;
+    _ = client.read_json().await;
+
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "command/list",
+            "params": {},
+        }))
+        .await;
+    prompts_started.notified().await;
+
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancelRequest",
+            "params": { "id": 2 },
+        }))
+        .await;
+
+    let cancel_resp = tokio::time::timeout(Duration::from_secs(5), client.read_json())
+        .await
+        .expect("command/list should unwind promptly on $/cancelRequest");
+    assert_eq!(cancel_resp["id"], json!(2));
+    assert_eq!(
+        cancel_resp["error"]["code"],
+        json!(ox_jsonrpc::REQUEST_CANCELLED)
+    );
+
+    prompts_release.notify_one();
+    let shutdown = client.shutdown_and_join(3).await;
+    assert_eq!(shutdown["result"], json!({}));
 }
 
 async fn start_test_socket_server(

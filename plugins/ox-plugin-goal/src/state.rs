@@ -65,11 +65,11 @@ impl fmt::Display for GoalStatus {
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct GoalBudgetOverrides {
     /// Optional round limit override (`--max-rounds`).
-    pub max_rounds: Option<u32>,
+    pub rounds: Option<u32>,
     /// Optional wall-clock duration override in seconds (`--max-hours`).
-    pub max_duration_secs: Option<u64>,
+    pub duration_secs: Option<u64>,
     /// Optional cumulative cost cap override in USD (`--max-cost`).
-    pub max_cost_usd: Option<f64>,
+    pub cost_usd: Option<f64>,
 }
 
 /// Side effect produced by mutating a session goal so the server can update notices and standing
@@ -149,9 +149,9 @@ impl GoalState {
             started_at_ms,
             ended_at_ms: None,
             rounds_started: 0,
-            max_rounds: overrides.max_rounds.or(config.max_rounds),
-            max_duration_secs: overrides.max_duration_secs.or(config.max_duration_secs),
-            max_cost_usd: overrides.max_cost_usd.or(config.max_cost_usd),
+            max_rounds: overrides.rounds.or(config.max_rounds),
+            max_duration_secs: overrides.duration_secs.or(config.max_duration_secs),
+            max_cost_usd: overrides.cost_usd.or(config.max_cost_usd),
             cumulative_cost_usd: 0.0,
             consecutive_errors: 0,
             progress_notes: Vec::new(),
@@ -255,6 +255,7 @@ pub struct GoalStore {
 
 impl GoalStore {
     /// Creates a store rooted at `root`.
+    #[cfg(test)]
     pub fn new(root: PathBuf) -> Self {
         Self { root }
     }

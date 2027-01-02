@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::db::{
-    StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report_in_tz,
-    query_stats_summary, resolve_db_path,
+    StatsRange, StatsStore, ToolEvent, UsageEvent, query_stats_report_in_tz, query_stats_summary,
+    resolve_db_path,
 };
 use crate::export::{
     ReportFormat, render_json_report, report_filename, resolve_report_dir, write_report_file,
@@ -62,19 +62,43 @@ impl ParsedStatsCommand {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum ServerClock {
+    System,
+    #[cfg(test)]
+    Fixed(jiff::ZonedDateTime),
+}
+
+impl ServerClock {
+    fn now(&self) -> jiff::ZonedDateTime {
+        match self {
+            Self::System => jiff::ZonedDateTime::now(),
+            #[cfg(test)]
+            Self::Fixed(fixed) => fixed.clone(),
+        }
+    }
+}
+
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
 pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    serve_with_launcher(reader, writer, Arc::new(OsReportLauncher)).await
+    serve_inner(
+        reader,
+        writer,
+        Arc::new(OsReportLauncher),
+        ServerClock::System,
+    )
+    .await
 }
 
-pub(crate) async fn serve_with_launcher<R, W, L>(
+pub(crate) async fn serve_inner<R, W, L>(
     reader: R,
     writer: W,
     launcher: Arc<L>,
+    clock: ServerClock,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -101,20 +125,22 @@ where
             }
 
             "command/invoke" => {
-                match handle_command_invoke(params, &config, launcher.as_ref()).await {
+                let now = clock.now();
+                match handle_command_invoke(params, &config, launcher.as_ref(), &now).await {
                     Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),
                     Err(err) => DispatchAction::Reply(Response::err(id, err)),
                 }
             }
 
             "hook/invoke" => {
-                match handle_hook_invoke(params, config.db_path.as_deref(), &mut store) {
+                let now_ms = clock.now().timestamp().as_millisecond();
+                match handle_hook_invoke(params, config.db_path.as_deref(), &mut store, now_ms) {
                     Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
                     Err(err) => DispatchAction::Reply(Response::err(id, err)),
                 }
             }
 
-            METHOD_STATS_SUMMARY => match handle_stats_summary(params, &config) {
+            METHOD_STATS_SUMMARY => match handle_stats_summary(params, &config, &clock.now()) {
                 Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -192,6 +218,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
     params: Value,
     config: &PluginConfig,
     launcher: &L,
+    now: &jiff::ZonedDateTime,
 ) -> std::result::Result<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
 
@@ -205,9 +232,8 @@ async fn handle_command_invoke<L: ReportLauncher>(
     let parsed = parse_command_args(&invoke.args).map_err(RpcError::invalid_params)?;
     let db_path = resolve_db_path(config.db_path.as_deref())
         .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
-    let now = jiff::ZonedDateTime::now();
     let range = parsed.range();
-    let report = query_stats_report_in_tz(&db_path, range, &now).map_err(|err| {
+    let report = query_stats_report_in_tz(&db_path, range, now).map_err(|err| {
         RpcError::internal_error(format!(
             "failed to query stats database {}: {err}",
             db_path.display()
@@ -432,6 +458,7 @@ fn handle_hook_invoke(
     params: Value,
     config_db_path: Option<&Path>,
     store: &mut Option<StatsStore>,
+    now_ms: i64,
 ) -> std::result::Result<Value, RpcError> {
     let input: HookInput = parse_params("hook/invoke", params)?;
 
@@ -440,7 +467,7 @@ fn handle_hook_invoke(
             let db = get_or_open_store(config_db_path, store)?;
             let usage = input.usage.unwrap_or_default();
             let event = UsageEvent {
-                ts_ms: now_millis(),
+                ts_ms: now_ms,
                 session_id: input.session_id,
                 provider: input.provider.unwrap_or_else(|| "unknown".to_owned()),
                 model: input.model.unwrap_or_else(|| "unknown".to_owned()),
@@ -474,7 +501,7 @@ fn handle_hook_invoke(
         HookEvent::PostToolUse => {
             let db = get_or_open_store(config_db_path, store)?;
             let event = ToolEvent {
-                ts_ms: now_millis(),
+                ts_ms: now_ms,
                 session_id: input.session_id,
                 tool_name: input.tool_name.unwrap_or_else(|| "unknown".to_owned()),
                 is_error: input.tool_is_error.unwrap_or(false),
@@ -500,11 +527,12 @@ fn handle_hook_invoke(
 fn handle_stats_summary(
     params: Value,
     config: &PluginConfig,
+    now: &jiff::ZonedDateTime,
 ) -> std::result::Result<StatsSummaryResult, RpcError> {
     let parsed: StatsSummaryParams = parse_optional_params(METHOD_STATS_SUMMARY, params)?;
     let db_path = resolve_db_path(config.db_path.as_deref())
         .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
-    query_stats_summary(&db_path, &parsed, &jiff::ZonedDateTime::now()).map_err(|err| {
+    query_stats_summary(&db_path, &parsed, now).map_err(|err| {
         RpcError::internal_error(format!(
             "failed to query stats summary from {}: {err}",
             db_path.display()

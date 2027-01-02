@@ -13,7 +13,7 @@ use ox_protocol::plugin::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 
-use super::{serve, serve_with_circuit_breaker, serve_with_overlays};
+use super::{GuardServerOptions, serve};
 use crate::circuit::RuleCircuitBreaker;
 use crate::config::GuardConfig;
 
@@ -46,7 +46,7 @@ async fn prompt_rule_calls_host_complete_with_profile_and_blocks() {
 
     let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -126,7 +126,7 @@ async fn prompt_wait_selects_rules_by_wait_kind() {
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
     let mut host_in = BufReader::new(host_rx);
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
 
@@ -194,7 +194,7 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
 
     let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -286,7 +286,7 @@ async fn malformed_verdict_logs_warn_and_honors_on_error_policy() {
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
         let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-        let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+        let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
         let mut host_in = BufReader::new(host_rx);
         let mut host_out = host_tx;
@@ -344,7 +344,7 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
 
     let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -440,7 +440,7 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
     let mut host_in = BufReader::new(host_rx);
 
     send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
@@ -565,7 +565,7 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
 
     let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -666,7 +666,11 @@ async fn inline_initialize_config_replaces_builtin_ask_paths_when_no_file_loaded
 
     let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardConfig::builtin_default()));
+    let server = tokio::spawn(serve(
+        plugin_rx,
+        plugin_tx,
+        GuardServerOptions::new(GuardConfig::builtin_default()),
+    ));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -741,12 +745,11 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
 
     let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve_with_overlays(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        GuardConfig::builtin_default(),
-        vec![project_overlay],
-        Vec::new(),
+        GuardServerOptions::new(GuardConfig::builtin_default())
+            .with_overlays(vec![project_overlay], Vec::new()),
     ));
 
     let mut host_in = BufReader::new(host_rx);
@@ -873,7 +876,7 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
 
     let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -978,7 +981,7 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
     let mut host_in = BufReader::new(host_rx);
 
     send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
@@ -1086,7 +1089,7 @@ async fn prompt_rule_redacts_truncated_max_tokens_failure_and_blocks() {
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
     let mut host_in = BufReader::new(host_rx);
 
     send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
@@ -1168,13 +1171,11 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve_with_circuit_breaker(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        config,
-        Vec::new(),
-        Vec::new(),
-        RuleCircuitBreaker::new(2, Duration::from_secs(60)),
+        GuardServerOptions::new(config)
+            .with_circuit_breaker(RuleCircuitBreaker::new(2, Duration::from_secs(60))),
     ));
     let mut host_in = BufReader::new(host_rx);
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -1279,13 +1280,11 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve_with_circuit_breaker(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        config,
-        Vec::new(),
-        Vec::new(),
-        RuleCircuitBreaker::new(2, Duration::from_secs(60)),
+        GuardServerOptions::new(config)
+            .with_circuit_breaker(RuleCircuitBreaker::new(2, Duration::from_secs(60))),
     ));
     let mut host_in = BufReader::new(host_rx);
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -1366,13 +1365,11 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve_with_circuit_breaker(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        config,
-        Vec::new(),
-        Vec::new(),
-        RuleCircuitBreaker::new(1, Duration::from_secs(60)),
+        GuardServerOptions::new(config)
+            .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
     ));
     let mut host_in = BufReader::new(host_rx);
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -1458,7 +1455,7 @@ async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() 
 
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
     let mut host_in = BufReader::new(host_rx);
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
 
@@ -1518,7 +1515,7 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
 
     let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -1623,7 +1620,7 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
 
     let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
 
     let mut host_in = BufReader::new(host_rx);
     let mut host_out = host_tx;
@@ -1712,13 +1709,11 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_circuit_breaker(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        config,
-        Vec::new(),
-        Vec::new(),
-        RuleCircuitBreaker::new(1, Duration::from_secs(60)),
+        GuardServerOptions::new(config)
+            .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
     ));
 
     let inline_init = json!({
@@ -1815,12 +1810,10 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_overlays(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        GuardConfig::builtin_default(),
-        Vec::new(),
-        Vec::new(),
+        GuardServerOptions::new(GuardConfig::builtin_default()),
     ));
 
     let default_manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -1927,12 +1920,10 @@ async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_overlays(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        base,
-        vec![overlay],
-        Vec::new(),
+        GuardServerOptions::new(base).with_overlays(vec![overlay], Vec::new()),
     ));
 
     let manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2004,12 +1995,10 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_overlays(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        base,
-        vec![overlay],
-        Vec::new(),
+        GuardServerOptions::new(base).with_overlays(vec![overlay], Vec::new()),
     ));
 
     let manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2113,17 +2102,18 @@ async fn project_overlay_file_edits_cannot_widen_allow_paths_outside_workspace()
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_overlays(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        GuardConfig::from_toml_str(indoc! {r#"
-            [file_edits]
-            enabled = true
-            allow_paths = ["$WORKSPACE/src"]
-        "#})
-        .expect("valid base"),
-        vec![overlay],
-        Vec::new(),
+        GuardServerOptions::new(
+            GuardConfig::from_toml_str(indoc! {r#"
+                [file_edits]
+                enabled = true
+                allow_paths = ["$WORKSPACE/src"]
+            "#})
+            .expect("valid base"),
+        )
+        .with_overlays(vec![overlay], Vec::new()),
     ));
 
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2185,13 +2175,11 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_circuit_breaker(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        config,
-        Vec::new(),
-        Vec::new(),
-        RuleCircuitBreaker::new(1, Duration::from_secs(60)),
+        GuardServerOptions::new(config)
+            .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
     ));
 
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2268,13 +2256,11 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_circuit_breaker(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        config,
-        Vec::new(),
-        Vec::new(),
-        RuleCircuitBreaker::new(1, Duration::from_secs(60)),
+        GuardServerOptions::new(config)
+            .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
     ));
 
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2376,12 +2362,11 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve_with_overlays(
+    let server = tokio::spawn(serve(
         plugin_rx,
         plugin_tx,
-        GuardConfig::builtin_default(),
-        vec![overlay],
-        warnings,
+        GuardServerOptions::new(GuardConfig::builtin_default())
+            .with_overlays(vec![overlay], warnings),
     ));
 
     let manifest = initialize_manifest(
@@ -2456,7 +2441,11 @@ async fn commands_and_mcp_resolve_deterministically_without_llm() {
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardConfig::builtin_default()));
+    let server = tokio::spawn(serve(
+        plugin_rx,
+        plugin_tx,
+        GuardServerOptions::new(GuardConfig::builtin_default()),
+    ));
 
     let manifest = initialize_manifest(
         &mut host_out,
@@ -2558,7 +2547,11 @@ async fn unmatched_command_and_mcp_fall_through_to_classifier() {
     let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardConfig::builtin_default()));
+    let server = tokio::spawn(serve(
+        plugin_rx,
+        plugin_tx,
+        GuardServerOptions::new(GuardConfig::builtin_default()),
+    ));
 
     _ = initialize_manifest(
         &mut host_out,

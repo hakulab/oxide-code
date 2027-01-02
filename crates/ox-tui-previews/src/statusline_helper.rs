@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use ox_plugin_statusline::git::GitInfo;
 use ox_plugin_statusline::protocol::parse_statusline_config;
-use ox_plugin_statusline::render::render_statusline_output_with_git;
+use ox_plugin_statusline::render::{RenderEnv, render_statusline_output};
 use ox_tui::App;
 use ox_tui::preview_support::{StatusLineInput, parse_ansi_lines, statusline_slot_width};
 use ratatui::text::Line;
@@ -28,6 +28,14 @@ pub fn render_statusline_lines(
     git_info: Option<&GitInfo>,
 ) -> Vec<Line<'static>> {
     let config = parse_statusline_config(input).expect("valid statusline config");
-    let output = render_statusline_output_with_git(&config, input, &BTreeMap::new(), git_info);
+    let output = render_statusline_output(
+        &config,
+        input,
+        &BTreeMap::new(),
+        RenderEnv {
+            git_info,
+            ..RenderEnv::default()
+        },
+    );
     parse_ansi_lines(output.lines)
 }

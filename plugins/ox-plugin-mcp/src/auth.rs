@@ -629,7 +629,10 @@ mod tests {
         )
         .expect("json rfc3339 expires_at");
         assert_eq!(json_at_rfc3339.token, "json-tok-3");
-        assert!(json_at_rfc3339.expires_at.is_some());
+        assert_eq!(
+            json_at_rfc3339.expires_at,
+            Some(UNIX_EPOCH + Duration::from_hours(1_130_808))
+        );
 
         let neg_epoch = parse_auth_command_output(r#"{"token":"tok","expires_at":-5}"#, None, now)
             .expect("neg");

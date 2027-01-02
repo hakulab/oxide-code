@@ -179,7 +179,7 @@ fn same_origin_redirect_policy(attempt: Attempt) -> Action {
         return attempt.error("too many redirects");
     }
     if let Some(prev) = attempt.previous().last()
-        && !same_origin(prev, attempt.url())
+        && prev.origin() != attempt.url().origin()
     {
         return attempt.error("cross-origin redirects are disabled for OAuth requests");
     }
@@ -187,12 +187,6 @@ fn same_origin_redirect_policy(attempt: Attempt) -> Action {
         return attempt.error("only 307 and 308 redirects are permitted for OAuth requests");
     }
     attempt.follow()
-}
-
-fn same_origin(a: &Url, b: &Url) -> bool {
-    a.scheme() == b.scheme()
-        && a.host_str() == b.host_str()
-        && a.port_or_known_default() == b.port_or_known_default()
 }
 
 #[cfg(test)]

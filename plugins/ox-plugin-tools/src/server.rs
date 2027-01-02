@@ -83,9 +83,15 @@ fn dispatch_request(
     let IncomingRequest { id, method, params } = req;
 
     match method.as_str() {
-        "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
-            Ok(init) => match ToolsPluginConfig::from_config_value(init.config) {
-                Ok(cfg) => {
+        "initialize" => match parse_optional_params::<InitializeParams<Option<ToolsPluginConfig>>>(
+            "initialize",
+            params,
+        ) {
+            Ok(init) => {
+                let cfg = init.config.unwrap_or_default();
+                if let Err(msg) = cfg.validate() {
+                    ConcurrentAction::Reply(Response::err(id, RpcError::invalid_params(msg)))
+                } else {
                     *lock_unpoisoned(&state.sandbox) = cfg
                         .sandbox
                         .map(|spec| Arc::new(SandboxRuntime::new(spec, cfg.ox_bin)));
@@ -94,10 +100,7 @@ fn dispatch_request(
                         .set_max_concurrent_tasks(cfg.max_concurrent_tasks);
                     ConcurrentAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
                 }
-                Err(msg) => {
-                    ConcurrentAction::Reply(Response::err(id, RpcError::invalid_params(msg)))
-                }
-            },
+            }
             Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
         },
 

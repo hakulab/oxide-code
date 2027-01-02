@@ -165,7 +165,7 @@ Pattern matching and compound command rules:
 
 - **Prefix and glob syntax**: Entries without glob metacharacters (`*`, `?`, `[`, `{`) match as word-boundary prefixes (for example, `"cargo test"` matches `"cargo test --workspace"` but not `"cargo testing"`). Entries with glob metacharacters match the normalized command segment with `*` crossing `/`.
 - **Compound commands**: Commands joined by `&&`, `||`, `;`, `|`, `|&`, or newlines are split outside quotes into segments. `deny` wins if any segment matches `deny`, `ask` wins if any segment matches `ask`, and `allow` applies only when every segment matches `allow` and none matches `deny` or `ask`.
-- **Subshells, substitutions, and redirections**: Nested commands inside `$(...)`, backticks, `(...)`, `<(...)`, `>(...)`, `{ ... }`, and unquoted heredocs are inspected for `deny` and `ask`, while `allow` fails closed on subshells, substitutions, heredocs, background `&`, and file-writing output redirections (pure fd-to-fd and fd-close redirections such as `2>&1` and `2>&-` remain eligible for `allow`). For `deny` and `ask`, leading `VAR=value` assignments, shell quoting / escapes, and executable directory prefixes are normalized so forms like `/bin/rm`, `\rm`, or `'rm'` cannot bypass rules, while `allow` matches the unstripped segment.
+- **Subshells, substitutions, and redirections**: Nested commands inside `$(...)`, backticks, `(...)`, `<(...)`, `>(...)`, `{ ... }`, and unquoted heredocs are inspected for `deny` and `ask`, while `allow` fails closed on subshells, substitutions, ANSI-C quoting (`$'...'`), heredocs, background `&`, and file-writing output redirections (pure fd-to-fd and fd-close redirections such as `2>&1` and `2>&-` remain eligible for `allow`). For `deny` and `ask`, leading `VAR=value` assignments, shell quoting / escapes, and executable directory prefixes are normalized so forms like `/bin/rm`, `\rm`, or `'rm'` cannot bypass rules, while `allow` matches the unstripped segment.
 - **Evaluation precedence**: `deny` → `ask` → `allow` → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
 
 | Field           | Type       | Default              | Description                                                                               |
@@ -216,7 +216,7 @@ To customize the classifier policy declaratively without rewriting the full syst
 
 ```toml title="guard.toml"
 [auto_classifier]
-# Enabled by default; set enabled = false to disable Auto-mode classification.
+# Enabled by default. Set enabled = false to disable Auto-mode classification.
 # Or set model = "<models-key>" using a [models.<key>] alias (mutually exclusive with profile).
 profile = "fast"
 # Optional declarative policy composition (mutually exclusive with `system`):

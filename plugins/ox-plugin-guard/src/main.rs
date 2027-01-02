@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use ox_plugin_guard::{GuardConfig, serve_with_overlays};
+use ox_plugin_guard::{GuardConfig, GuardServerOptions, serve};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -36,12 +36,10 @@ async fn main() -> Result<()> {
         overlays.push(cfg);
     }
 
-    serve_with_overlays(
+    serve(
         tokio::io::stdin(),
         tokio::io::stdout(),
-        base,
-        overlays,
-        overlay_warnings,
+        GuardServerOptions::new(base).with_overlays(overlays, overlay_warnings),
     )
     .await
 }
