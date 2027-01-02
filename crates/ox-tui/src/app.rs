@@ -1525,7 +1525,10 @@ impl App {
     }
 
     pub(super) fn close_dock_pane_and_refocus(&mut self, pane: PaneKind) {
-        let was_focused = self.is_dock_pane_focused(pane);
+        let was_focused = matches!(
+            self.normal_focus,
+            NormalFocus::Dock(slot) if self.dock.slot(slot).active == Some(pane)
+        );
         _ = self.dock.close_pane(pane);
         if was_focused {
             self.set_normal_focus(NormalFocus::Primary);
@@ -1903,13 +1906,13 @@ impl App {
     }
 
     pub(super) fn set_fullscreen(&mut self, mode: FullscreenMode) {
-        self.clear_fullscreen_notice_for(types::NoticeSurface::Fullscreen);
+        self.clear_fullscreen_notice_for(NoticeSurface::Fullscreen);
         self.mouse_gesture = MouseGesture::Idle;
         self.fullscreen = Some(mode);
     }
 
     pub(super) fn take_fullscreen(&mut self) -> Option<FullscreenMode> {
-        self.clear_fullscreen_notice_for(types::NoticeSurface::Fullscreen);
+        self.clear_fullscreen_notice_for(NoticeSurface::Fullscreen);
         self.mouse_gesture = MouseGesture::Idle;
         let previous = self.fullscreen.take();
         if previous.is_some() && self.overlay.is_none() && self.permissions.active.is_none() {

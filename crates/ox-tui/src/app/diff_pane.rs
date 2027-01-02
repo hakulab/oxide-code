@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::dispatch::is_help_shortcut;
 use super::dock::PaneKind;
-use super::{App, AppAction, FocusTarget, NormalFocus, TopScrollState};
+use super::{App, AppAction, NormalFocus, TopScrollState};
 use crate::diff::{DiffFile, DiffScope, DiffSnapshot};
 use crate::notices::{Notice, NoticeSeverity};
 
@@ -170,11 +170,7 @@ impl App {
 
     #[must_use]
     pub fn is_diff_pane_focused(&self) -> bool {
-        matches!(
-            self.focus_target(),
-            FocusTarget::Normal(NormalFocus::Dock(slot))
-                if self.dock.slot(slot).active == Some(PaneKind::Diff)
-        )
+        self.is_dock_pane_focused(PaneKind::Diff)
     }
 
     pub(crate) fn show_diff_pane(&mut self, focus: bool) {
@@ -212,13 +208,8 @@ impl App {
     }
 
     pub fn close_diff_pane(&mut self) {
-        let was_focused = self.is_diff_pane_focused();
-        _ = self.dock.close_pane(PaneKind::Diff);
         self.diff_pane.loading = false;
-        if was_focused {
-            self.normal_focus = NormalFocus::Primary;
-        }
-        self.flush_ui_state();
+        self.close_dock_pane_and_refocus(PaneKind::Diff);
     }
 
     /// On narrow terminals where the pane was unfocused via `Esc`, the first toggle refocuses and

@@ -303,14 +303,6 @@ fn resolve_side_widths(
     }
 }
 
-fn min_bottom_dock_rows(state: &DockState, source: DockSlot) -> u16 {
-    if state.slot(source).active == Some(PaneKind::PluginView) {
-        MIN_PLUGIN_VIEW_BOTTOM_ROWS
-    } else {
-        MIN_BOTTOM_DOCK_ROWS
-    }
-}
-
 fn split_center_with_bottom(
     center: Rect,
     state: &DockState,
@@ -348,6 +340,14 @@ fn split_center_with_bottom(
         bottom_h,
     );
     (primary, Some(div), Some(bottom), Some(source))
+}
+
+fn min_bottom_dock_rows(state: &DockState, source: DockSlot) -> u16 {
+    if state.slot(source).active == Some(PaneKind::PluginView) {
+        MIN_PLUGIN_VIEW_BOTTOM_ROWS
+    } else {
+        MIN_BOTTOM_DOCK_ROWS
+    }
 }
 
 #[expect(
@@ -388,20 +388,6 @@ pub(super) struct DockFrame<'a> {
 }
 
 #[must_use]
-fn narrow_fullscreen_statusline_height(app: &App, cfg: &TuiLayoutConfig, frame_height: u16) -> u16 {
-    let sl_h = if cfg.slots.contains(&LayoutSlot::Statusline) {
-        statusline_height(app)
-    } else {
-        0
-    };
-    if sl_h > 0 && frame_height > sl_h {
-        sl_h
-    } else {
-        0
-    }
-}
-
-#[must_use]
 pub(crate) fn plugin_view_dock_body_size(app: &App, terminal_size: (u16, u16)) -> (u16, u16) {
     let frame_area = Rect::new(0, 0, terminal_size.0, terminal_size.1);
     let mut projected = app.dock().clone();
@@ -423,6 +409,20 @@ pub(crate) fn plugin_view_dock_body_size(app: &App, terminal_size: (u16, u16)) -
     };
     let inner = bordered_block(Borders::ALL, true, Style::default(), true, 1).inner(slot_area);
     plugin_view_body_size((inner.width, inner.height))
+}
+
+#[must_use]
+fn narrow_fullscreen_statusline_height(app: &App, cfg: &TuiLayoutConfig, frame_height: u16) -> u16 {
+    let sl_h = if cfg.slots.contains(&LayoutSlot::Statusline) {
+        statusline_height(app)
+    } else {
+        0
+    };
+    if sl_h > 0 && frame_height > sl_h {
+        sl_h
+    } else {
+        0
+    }
 }
 
 #[must_use]

@@ -1,11 +1,11 @@
 ---
 title: Plugin UI
-description: Shared render context, ANSI statusline and fullscreen view shell, and semantic tool display blocks for oxide-code plugins.
+description: Shared render context, ANSI statusline and plugin view shell, and semantic tool display blocks for oxide-code plugins.
 sidebar:
   order: 5
 ---
 
-The core plugin wire protocol stays UI-agnostic, while the interactive TUI and other UI hosts support ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `display` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
+The core plugin wire protocol stays UI-agnostic, while the interactive TUI and other UI hosts support ANSI-rendered statuslines, ANSI-rendered interactive command views, and semantic `display` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
 
 ## Shared Render Context
 
@@ -155,7 +155,7 @@ Tabs (and the single-tab shorthand) may include an optional `regions` array of c
 | Action `type`   | Fields                      | Host behavior                                                                                                               |
 | --------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `reinvoke`      | `args`                      | Re-invokes the owning plugin command with sanitized `args` (same security posture as filter `args`)                         |
-| `inspect`       | `content`, optional `title` | Displays a sanitized local inspection notice in the fullscreen footer without an RPC round-trip                             |
+| `inspect`       | `content`, optional `title` | Displays a sanitized local inspection notice in the view footer without an RPC round-trip                                   |
 | `slash_command` | `command`                   | Closes the view and dispatches an allowlisted slash command (`/context`, `/diff`, `/effort`, `/model`, `/resume`, `/stats`) |
 
 ### Debounced Resize Refresh

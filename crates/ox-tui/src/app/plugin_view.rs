@@ -296,7 +296,7 @@ impl App {
             self.clear_plugin_view_resize_request(plugin_name, command_name, expected_generation);
             return false;
         }
-        let body_size = plugin_view_dock_body_size(self, viewport);
+        let fallback_body_size = plugin_view_dock_body_size(self, viewport);
         let Some(state) = self.plugin_view.as_mut() else {
             return false;
         };
@@ -306,6 +306,10 @@ impl App {
         {
             return false;
         }
+        let rendered_body_size = state
+            .requested_body_size
+            .take()
+            .unwrap_or(fallback_body_size);
         state.active_tab = state.active_tab.min(view.tabs.len() - 1);
         let new_line_count = view.tabs[state.active_tab].lines.len();
         let vh = usize::from(state.scroll.viewport_height());
@@ -319,8 +323,7 @@ impl App {
         state.last_args = args;
         state.rendered_viewport = viewport;
         state.requested_viewport = None;
-        state.rendered_body_size = body_size;
-        state.requested_body_size = None;
+        state.rendered_body_size = rendered_body_size;
         true
     }
 
