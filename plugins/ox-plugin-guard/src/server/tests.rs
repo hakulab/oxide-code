@@ -2358,27 +2358,6 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     server.await.expect("join").expect("clean shutdown");
 }
 
-async fn read_permission_decision<R: AsyncBufRead + Unpin>(
-    host_in: &mut R,
-) -> Option<PermissionDecision> {
-    read_hook_result(host_in)
-        .await
-        .hook_specific_output
-        .and_then(|o| o.permission_decision)
-}
-
-async fn initialize_manifest<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
-    host_out: &mut W,
-    host_in: &mut R,
-    req_id: u64,
-    params: Value,
-) -> PluginManifest {
-    send_json(host_out, &Request::new(req_id, "initialize", params)).await;
-    let resp: Response =
-        serde_json::from_value(read_json(host_in).await).expect("initialize response");
-    serde_json::from_value(resp.into_result().expect("initialize ok")).expect("manifest")
-}
-
 #[tokio::test]
 async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
     let overlay = GuardConfig::from_toml_str(indoc! {r#"
@@ -2405,12 +2384,32 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
         warnings,
     ));
 
-    let manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    let manifest = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        1,
+        json!({
+            "config": {
+                "auto_classifier": { "enabled": false },
+                "rules": [{
+                    "name": "inline-bash",
+                    "event": "PreToolUse",
+                    "matchers": ["bash"],
+                    "on_error": "block",
+                    "prompt": "Check bash."
+                }]
+            }
+        }),
+    )
+    .await;
     assert_eq!(manifest.diagnostics.len(), 1);
     let diag = &manifest.diagnostics[0];
     assert_eq!(diag.name, "policy");
     assert_eq!(diag.status, PluginDiagnosticStatus::Warn);
-    assert_eq!(diag.summary, "3 active guard rule(s) (1 warning(s))");
+    assert_eq!(
+        diag.summary,
+        "3 active guard rule(s), 1 disabled (1 warning(s))"
+    );
     assert!(
         diag.details
             .iter()
@@ -2420,8 +2419,22 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
     );
     assert!(
         diag.details.iter().any(|line| line.contains(
+            "[active] inline-bash (PreToolUse [bash], modes: all): llm-prompt (on_error: block) [global]"
+        )),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details.iter().any(|line| line.contains(
             "[active] overlay-stop (Stop [*], modes: all): llm-prompt (on_error: allow) [overlay]"
         )),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details.iter().any(|line| {
+            line == "[disabled] auto-classifier (PermissionRequest [*], modes: auto): disabled"
+        }),
         "{:?}",
         diag.details
     );
@@ -2436,6 +2449,27 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
     send_json(&mut host_out, &Request::new(2, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
+}
+
+async fn read_permission_decision<R: AsyncBufRead + Unpin>(
+    host_in: &mut R,
+) -> Option<PermissionDecision> {
+    read_hook_result(host_in)
+        .await
+        .hook_specific_output
+        .and_then(|o| o.permission_decision)
+}
+
+async fn initialize_manifest<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    host_out: &mut W,
+    host_in: &mut R,
+    req_id: u64,
+    params: Value,
+) -> PluginManifest {
+    send_json(host_out, &Request::new(req_id, "initialize", params)).await;
+    let resp: Response =
+        serde_json::from_value(read_json(host_in).await).expect("initialize response");
+    serde_json::from_value(resp.into_result().expect("initialize ok")).expect("manifest")
 }
 
 async fn expect_permission_timeout_failure<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(

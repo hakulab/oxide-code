@@ -253,6 +253,7 @@ Final response:
   - **Config loading**: Rebuilds idempotently from the startup Layer 0 / 1 base (`default.toml` plus `--config <path>` files), merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, applies `--overlay <path>` files as Layer 2 non-weakening overlays, validates the result, and resets the circuit breaker. Invalid payloads return `-32602` without altering the active configuration.
   - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any global `PermissionRequest` rule covers `auto` mode (`[file_edits]` alone does not advertise `permission_classifier`).
   - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with a `policy`-stage `PermissionRequest` subscription (`["edit", "write"]`) when `[file_edits]` is enabled, a separate `classifier`-stage `PermissionRequest` subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`, and at most one aggregated subscription per other lifecycle event.
+  - **Diagnostics**: Includes a `"policy"` entry in `diagnostics` summarizing active and disabled `[file_edits]`, `[[rules]]`, and `[auto_classifier]` rules in evaluation order along with any Layer 2 `--overlay` warnings (surfaced by `ox doctor` under `plugin:guard:policy`).
 
 - **`hook/invoke`**: Dispatches concurrently over bidirectional NDJSON multiplexing with per-request `$/cancelRequest` cancellation (returning `-32800` without tripping the circuit breaker):
 

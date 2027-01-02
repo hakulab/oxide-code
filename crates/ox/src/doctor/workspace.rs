@@ -1,13 +1,14 @@
 //! Workspace instructions, skills, prompts, and plugin diagnostics.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::{StreamExt as _, stream};
 use ox_core::config::LoadedConfig;
 use ox_core::plugin::{
-    NoopHostCallback, PluginClient, PluginConfig, PluginDiagnosticStatus, PluginHookSubscription,
+    NoopHostCallback, PluginClient, PluginConfig, PluginDiagnostic, PluginDiagnosticStatus,
+    PluginHookSubscription,
 };
 use ox_core::prompt::{AGENTS_FILENAME, SystemPromptBuilder, load_instructions};
 use ox_core::skills::SkillRegistry;
@@ -270,27 +271,7 @@ async fn probe_plugin(
                 ),
                 details: vec![command_detail],
             });
-            for diag in &manifest.diagnostics {
-                let trimmed = diag.name.trim();
-                let suffix = if trimmed.is_empty() {
-                    "diagnostic"
-                } else {
-                    trimmed
-                };
-                let status = match diag.status {
-                    PluginDiagnosticStatus::Pass => CheckStatus::Pass,
-                    PluginDiagnosticStatus::Warn | PluginDiagnosticStatus::Unknown => {
-                        CheckStatus::Warn
-                    }
-                    PluginDiagnosticStatus::Fail => CheckStatus::Fail,
-                };
-                checks.push(DiagnosticCheck {
-                    name: format!("plugin:{}:{suffix}", cfg.name),
-                    status,
-                    summary: diag.summary.clone(),
-                    details: diag.details.clone(),
-                });
-            }
+            checks.extend(project_plugin_diagnostics(&cfg.name, &manifest.diagnostics));
             _ = client.shutdown().await;
 
             (
@@ -324,6 +305,42 @@ async fn probe_plugin(
             )
         }
     }
+}
+
+fn project_plugin_diagnostics(
+    plugin_name: &str,
+    diagnostics: &[PluginDiagnostic],
+) -> Vec<DiagnosticCheck> {
+    let mut suffix_counts: HashMap<&str, usize> = HashMap::new();
+    diagnostics
+        .iter()
+        .map(|diag| {
+            let trimmed = diag.name.trim();
+            let suffix = if trimmed.is_empty() {
+                "diagnostic"
+            } else {
+                trimmed
+            };
+            let count = suffix_counts.entry(suffix).or_insert(0);
+            *count += 1;
+            let name = if *count == 1 {
+                format!("plugin:{plugin_name}:{suffix}")
+            } else {
+                format!("plugin:{plugin_name}:{suffix}#{count}")
+            };
+            let status = match diag.status {
+                PluginDiagnosticStatus::Pass => CheckStatus::Pass,
+                PluginDiagnosticStatus::Warn | PluginDiagnosticStatus::Unknown => CheckStatus::Warn,
+                PluginDiagnosticStatus::Fail => CheckStatus::Fail,
+            };
+            DiagnosticCheck {
+                name,
+                status,
+                summary: diag.summary.clone(),
+                details: diag.details.clone(),
+            }
+        })
+        .collect()
 }
 
 fn format_plugin_command_for_diagnostics(command: &[String]) -> String {

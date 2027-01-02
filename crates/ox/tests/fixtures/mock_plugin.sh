@@ -293,7 +293,7 @@ run_diagnostics() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"diag-plugin","version":"0.1.0","protocol_version":1,"diagnostics":[{"name":"policy","status":"pass","summary":"2 active rule(s)","details":["rule a","rule b"]},{"name":"overlay","status":"warn","summary":"1 warning","details":["ignored setting"]},{"name":"config","status":"fail","summary":"broken config"},{"name":"future","status":"degraded","summary":"new status"},{"name":"   ","status":"pass","summary":"unnamed check"}]}'
+        reply "$id" '{"name":"diag-plugin","version":"0.1.0","protocol_version":1,"diagnostics":[{"name":"policy","status":"pass","summary":"2 active rule(s)","details":["rule a","rule b"]},{"name":"policy","status":"warn","summary":"duplicate policy"},{"name":"overlay","status":"warn","summary":"1 warning","details":["ignored setting"]},{"name":"config","status":"fail","summary":"broken config"},{"name":"future","status":"degraded","summary":"new status"},{"name":"   ","status":"pass","summary":"unnamed check"},{"name":"","status":"warn","summary":"second unnamed check"}]}'
         ;;
       *'"method":"shutdown"'*)
         reply "$id" '{}'

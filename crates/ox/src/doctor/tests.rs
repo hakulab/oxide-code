@@ -1050,6 +1050,116 @@ async fn check_plugins_preserves_config_order_across_mixed_outcomes() {
     );
 }
 
+#[tokio::test]
+async fn check_plugins_projects_manifest_diagnostics_and_spawns_in_workdir() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("workspace");
+    std::fs::create_dir_all(&workdir).expect("create workdir");
+    let pwd_log = dir.path().join("pwd.log");
+
+    let plugins = vec![
+        plugin_config("diag", mock_plugin_command("diagnostics", &[])),
+        plugin_config("cwd-check", mock_plugin_command("pwd", &[&pwd_log])),
+    ];
+
+    let (checks, probes) = check_plugins(&plugins, &workdir).await;
+
+    assert_eq!(probes.len(), 2);
+    assert_eq!(probes[0].status, PluginProbeStatus::Ready);
+    assert_eq!(probes[1].status, PluginProbeStatus::Ready);
+
+    let projected: Vec<(&str, CheckStatus, &str, &[String])> = checks
+        .iter()
+        .map(|check| {
+            (
+                check.name.as_str(),
+                check.status,
+                check.summary.as_str(),
+                check.details.as_slice(),
+            )
+        })
+        .collect();
+    let expected_policy_details = vec!["rule a".to_owned(), "rule b".to_owned()];
+    let expected_overlay_details = vec!["ignored setting".to_owned()];
+
+    assert_eq!(projected.len(), 9);
+    assert_eq!(projected[0].0, "plugin:diag");
+    assert_eq!(projected[0].1, CheckStatus::Pass);
+    assert_eq!(
+        projected[1],
+        (
+            "plugin:diag:policy",
+            CheckStatus::Pass,
+            "2 active rule(s)",
+            expected_policy_details.as_slice(),
+        )
+    );
+    assert_eq!(
+        projected[2],
+        (
+            "plugin:diag:policy#2",
+            CheckStatus::Warn,
+            "duplicate policy",
+            &[][..],
+        )
+    );
+    assert_eq!(
+        projected[3],
+        (
+            "plugin:diag:overlay",
+            CheckStatus::Warn,
+            "1 warning",
+            expected_overlay_details.as_slice(),
+        )
+    );
+    assert_eq!(
+        projected[4],
+        (
+            "plugin:diag:config",
+            CheckStatus::Fail,
+            "broken config",
+            &[][..],
+        )
+    );
+    assert_eq!(
+        projected[5],
+        (
+            "plugin:diag:future",
+            CheckStatus::Warn,
+            "new status",
+            &[][..],
+        )
+    );
+    assert_eq!(
+        projected[6],
+        (
+            "plugin:diag:diagnostic",
+            CheckStatus::Pass,
+            "unnamed check",
+            &[][..],
+        )
+    );
+    assert_eq!(
+        projected[7],
+        (
+            "plugin:diag:diagnostic#2",
+            CheckStatus::Warn,
+            "second unnamed check",
+            &[][..],
+        )
+    );
+    assert_eq!(projected[8].0, "plugin:cwd-check");
+    assert_eq!(projected[8].1, CheckStatus::Pass);
+
+    let recorded_pwd = std::fs::read_to_string(&pwd_log).expect("read pwd.log");
+    let canonical_workdir = std::fs::canonicalize(&workdir).expect("canonicalize workdir");
+    assert_eq!(
+        recorded_pwd.trim(),
+        canonical_workdir.to_string_lossy(),
+        "doctor must spawn plugins in workdir"
+    );
+}
+
 #[test]
 fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
     let dir = TempDir::new().expect("tempdir");
@@ -1280,98 +1390,6 @@ fn check_hooks_ignores_permission_request_plugin_without_classifier_capability()
             .any(|d| d == "Auto permission classifier: unavailable (no PermissionRequest command hook or permission_classifier plugin active)"),
         "{:?}",
         non_classifier_perm_plugin.details
-    );
-}
-
-#[tokio::test]
-async fn check_plugins_projects_manifest_diagnostics_and_spawns_in_workdir() {
-    let dir = TempDir::new().expect("tempdir");
-    let workdir = dir.path().join("workspace");
-    std::fs::create_dir_all(&workdir).expect("create workdir");
-    let pwd_log = dir.path().join("pwd.log");
-
-    let plugins = vec![
-        plugin_config("diag", mock_plugin_command("diagnostics", &[])),
-        plugin_config("cwd-check", mock_plugin_command("pwd", &[&pwd_log])),
-    ];
-
-    let (checks, probes) = check_plugins(&plugins, &workdir).await;
-
-    assert_eq!(probes.len(), 2);
-    assert_eq!(probes[0].status, PluginProbeStatus::Ready);
-    assert_eq!(probes[1].status, PluginProbeStatus::Ready);
-
-    let projected: Vec<(&str, CheckStatus, &str, &[String])> = checks
-        .iter()
-        .map(|check| {
-            (
-                check.name.as_str(),
-                check.status,
-                check.summary.as_str(),
-                check.details.as_slice(),
-            )
-        })
-        .collect();
-    let expected_policy_details = vec!["rule a".to_owned(), "rule b".to_owned()];
-    let expected_overlay_details = vec!["ignored setting".to_owned()];
-
-    assert_eq!(projected.len(), 7);
-    assert_eq!(projected[0].0, "plugin:diag");
-    assert_eq!(projected[0].1, CheckStatus::Pass);
-    assert_eq!(
-        projected[1],
-        (
-            "plugin:diag:policy",
-            CheckStatus::Pass,
-            "2 active rule(s)",
-            expected_policy_details.as_slice(),
-        )
-    );
-    assert_eq!(
-        projected[2],
-        (
-            "plugin:diag:overlay",
-            CheckStatus::Warn,
-            "1 warning",
-            expected_overlay_details.as_slice(),
-        )
-    );
-    assert_eq!(
-        projected[3],
-        (
-            "plugin:diag:config",
-            CheckStatus::Fail,
-            "broken config",
-            &[][..],
-        )
-    );
-    assert_eq!(
-        projected[4],
-        (
-            "plugin:diag:future",
-            CheckStatus::Warn,
-            "new status",
-            &[][..],
-        )
-    );
-    assert_eq!(
-        projected[5],
-        (
-            "plugin:diag:diagnostic",
-            CheckStatus::Pass,
-            "unnamed check",
-            &[][..],
-        )
-    );
-    assert_eq!(projected[6].0, "plugin:cwd-check");
-    assert_eq!(projected[6].1, CheckStatus::Pass);
-
-    let recorded_pwd = std::fs::read_to_string(&pwd_log).expect("read pwd.log");
-    let canonical_workdir = std::fs::canonicalize(&workdir).expect("canonicalize workdir");
-    assert_eq!(
-        recorded_pwd.trim(),
-        canonical_workdir.to_string_lossy(),
-        "doctor must spawn plugins in workdir"
     );
 }
 

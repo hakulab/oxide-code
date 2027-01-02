@@ -786,10 +786,10 @@ impl CompiledGuardConfig {
         let mut disabled_count = 0usize;
 
         let file_edits = self.config.file_edits.as_ref();
-        let fe_modes = file_edits.map_or_else(
-            || format_session_modes(&FileEditsConfig::default().effective_session_modes()),
-            |cfg| format_session_modes(&cfg.effective_session_modes()),
-        );
+        let fe_modes = format_session_modes(&file_edits.map_or_else(
+            || builtin_file_edits().effective_session_modes(),
+            FileEditsConfig::effective_session_modes,
+        ));
         if let Some(cfg) = file_edits
             && cfg.is_enabled()
         {
@@ -866,6 +866,19 @@ impl CompiledGuardConfig {
     }
 }
 
+fn format_session_modes(raw: &[SessionMode]) -> String {
+    if raw.is_empty() {
+        return "all".to_owned();
+    }
+    SessionMode::ALL
+        .iter()
+        .copied()
+        .filter(|mode| raw.contains(mode))
+        .map(SessionMode::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn format_matchers(raw: &[String]) -> String {
     if raw.is_empty() || raw.iter().any(|matcher| matcher == "*") {
         return "*".to_owned();
@@ -874,25 +887,6 @@ fn format_matchers(raw: &[String]) -> String {
     normalized.sort();
     normalized.dedup();
     normalized.join(", ")
-}
-
-fn format_session_modes(raw: &[SessionMode]) -> String {
-    if raw.is_empty() {
-        return "all".to_owned();
-    }
-    let mut modes = raw.to_vec();
-    modes.sort_by_key(|mode| match mode {
-        SessionMode::Auto => 0,
-        SessionMode::Plan => 1,
-        SessionMode::Manual => 2,
-        SessionMode::Yolo => 3,
-    });
-    modes.dedup();
-    modes
-        .into_iter()
-        .map(SessionMode::as_str)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// Top-level configuration loaded from `guard.toml` or `[[plugins]].config`.

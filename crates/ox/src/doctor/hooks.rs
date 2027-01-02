@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, validate_glob};
+use ox_core::plugin::is_executable_file;
 
 use super::workspace::{PluginProbeResult, PluginProbeStatus};
 use super::{CheckStatus, DiagnosticCheck};
@@ -259,7 +259,7 @@ fn insert_hook_entry(
         existing.duplicate_count += 1;
         merge_hook_status(&mut existing.status, status);
     } else {
-        dedup.insert(
+        _ = dedup.insert(
             key,
             HookInventoryEntry {
                 source,
@@ -378,9 +378,4 @@ fn executable_exists(program: &str, workdir: &Path, path_env: Option<&OsStr>) ->
 fn is_path_qualified(program: &str) -> bool {
     let candidate = Path::new(program);
     candidate.is_absolute() || candidate.components().count() > 1
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
 }
