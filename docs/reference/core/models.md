@@ -52,7 +52,7 @@ input_modalities = ["text", "image"]
 
 Catalog lookups check exact IDs first. When no exact match exists and the identifier contains `/`, `ox` strips leading `segment/` prefixes left-to-right and returns the longest matching suffix, so gateway-prefixed identifiers inherit catalog capabilities automatically.
 
-Override entries in higher layers can omit unchanged fields when `id` matches an existing model from a lower layer or earlier in the same file (exact or slash-suffix), or when `extends` references an existing base model. The required base fields in [Catalog Schema](#catalog-schema) apply only to brand-new standalone model IDs absent from every lower layer and without `extends`:
+Override entries in higher layers can omit unchanged fields when `id` matches an existing model from a lower layer or earlier in the same file (exact or slash-suffix), or when `extends` references an existing base model. The required base fields in [Catalog Schema] apply only to brand-new standalone model IDs that do not match an existing model and omit `extends`:
 
 ```toml title="models.toml"
 # Patch pricing and attachment limit on a built-in or synced-cache model
@@ -134,6 +134,7 @@ mini = "gemini-helium"
 
 CLI `--profile <name>` and [`invoke_subagent`][Subagents] look up profiles by key and fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical profile field table and standalone `profiles/` file schema.
 
+[Catalog Schema]: #catalog-schema
 [models-catalog]: ../../../crates/ox-core/catalog/models.toml
 [models-overrides]: ../../../crates/ox-core/catalog/overrides.toml
 [profiles-config]: configuration.md#profiles
