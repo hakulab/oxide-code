@@ -3448,8 +3448,8 @@ fn ghost_text_keybinding_precedence_accept_dismiss_and_recompute() {
     assert_eq!(app.input(), "git status -");
     assert_eq!(app.ghost_suffix(), Some("-short"));
 
-    // Empty shell prefix (`!` or `!!`) suppresses ghost text so Tab/Right do not accept an
-    // invisible suggestion while the shell placeholder is displayed.
+    // Empty shell prefix (`!` or `!!`) suppresses ghost text so `Tab` or `Right` does not accept
+    // an invisible suggestion while the shell placeholder is displayed.
     app.set_input(String::new());
     type_text(&mut app, "!");
     assert_eq!(app.ghost_suffix(), None);
