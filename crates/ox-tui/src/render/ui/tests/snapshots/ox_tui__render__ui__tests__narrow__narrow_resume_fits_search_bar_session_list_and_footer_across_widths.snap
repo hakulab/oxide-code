@@ -3,18 +3,18 @@ source: crates/ox-tui/src/render/ui/tests/narrow.rs
 expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ---
 === width 100 ===
-Type a prompt below and press Enter to begin (/help for        │╭ Sessions ───────────────────── × ╮
-commands).                                                     ││ ⌕  Sear…   Current Folder  (1/1) │
-                                                               ││ ──────────────────────────────── │
-                                                               ││ ›  Implement narrow-w… [current] │
-                                                               ││    now · 1 msg                   │
-                                                               ││                                  │
-                                                               ││                                  │
-                                                               ││                                  │
-                                                               ││                                  │
-─────────────────────────────────────────────────────── MANUAL ││ ──────────────────────────────── │
-❯ Ask anything... (/help)                                      ││ ↑/↓ · Enter resume · Esc close   │
-───────────────────────────────────────────────────────────────│╰──────────────────────────────────╯
+Type a prompt below and press Enter to begin (/help for  │╭ Sessions ─────────────────────────── × ╮
+commands).                                               ││ ⌕  Search...     Current Folder  (1/1) │
+                                                         ││ ────────────────────────────────────── │
+                                                         ││ ›  Implement narrow-width r… [current] │
+                                                         ││    now · 1 msg                         │
+                                                         ││                                        │
+                                                         ││                                        │
+                                                         ││                                        │
+                                                         ││                                        │
+───────────────────────────────────────────────── MANUAL ││ ────────────────────────────────────── │
+❯ Ask anything... (/help)                                ││ ↑/↓ · Enter resume · Esc close         │
+─────────────────────────────────────────────────────────│╰────────────────────────────────────────╯
 
 === width 80 ===
 ╭ Sessions ───────────────────────────────────────────────────────────────── × ╮

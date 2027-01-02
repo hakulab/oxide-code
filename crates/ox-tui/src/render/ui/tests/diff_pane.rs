@@ -21,7 +21,7 @@ fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles(
 
     assert!(app.is_diff_pane_open());
 
-    for (term_w, min_side, max_side) in [(100u16, 35u16, 37u16), (120, 42, 44), (240, 85, 87)] {
+    for (term_w, min_side, max_side) in [(100u16, 41u16, 43u16), (120, 49, 51), (240, 100, 102)] {
         let buf = render_buffer(&app, term_w, 24);
         let split_x = (0..term_w)
             .find(|&x| buf[(x, 0)].symbol() == "╭")

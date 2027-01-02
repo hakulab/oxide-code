@@ -35,9 +35,8 @@ use crate::{
 const ROWS: u16 = 30;
 const DEMO_ZOOM: u8 = 4;
 
-const KEY_POST_MS: u32 = 950;
-const ANIM_KEY_PRE_MS: u32 = 480;
-const ANIM_KEY_POST_MS: u32 = 960;
+const KEY_PRE_MS: u32 = 480;
+const KEY_POST_MS: u32 = 960;
 const HUD_FADE_STEPS: u32 = 3;
 const HUD_FADE_IN_OPACITIES: [f32; HUD_FADE_STEPS as usize] = [0.25, 0.55, 0.85];
 const HUD_FADE_OUT_OPACITIES: [f32; HUD_FADE_STEPS as usize] = [0.85, 0.55, 0.25];
@@ -46,13 +45,35 @@ const HUD_FADE_TOTAL_MS: u32 = HUD_FADE_STEP_MS * HUD_FADE_STEPS;
 
 const MOUSE_FRAME_MS: u32 = 17;
 const MOUSE_GLIDE_FRAMES: u16 = 25;
+const MOUSE_DRAG_FRAMES: u16 = 24;
 const MOUSE_FADE_IN_FRAMES: u16 = 6;
 const MOUSE_HOVER_MS: u32 = 140;
 const MOUSE_PRESS_MS: u32 = 85;
+const MOUSE_RELEASE_HOLD_MS: u32 = 100;
 const MOUSE_RIPPLE_FRAMES: u16 = 18;
 const MOUSE_SETTLE_FRAMES: u16 = 12;
 
-const SIDE_CHAT_TOKEN_MS: u32 = 40;
+const DIFF_DIVIDER_DRAG_COLS: u16 = 7;
+const DIFF_DIVIDER_DRAG_ROW: u16 = 12;
+
+const STREAM_TOKEN_MS: u32 = 40;
+const MAIN_REPLY_CHUNKS: &[&str] = &[
+    "- Wrapped ",
+    "`transport",
+    ".request` ",
+    "in ",
+    "`tokio::time",
+    "::timeout` ",
+    "→ ",
+    "`PluginError",
+    "::Timeout`\n",
+    "- `plugin::tests",
+    "::timeout_returns_error` ",
+    "ok · ",
+    "`reviewer` ",
+    "& `tester` ",
+    "green\n",
+];
 const SIDE_CHAT_REPLY_CHUNKS: &[&str] = &[
     "No: ",
     "`PluginError",
@@ -74,9 +95,104 @@ const RESUMED_USER_PROMPT: &str =
     "Investigate hung plugin RPC calls in crates/ox-core/src/plugin.rs.";
 const RESUMED_ASSISTANT_REPLY: &str = "`transport.request(req)` awaits without a deadline. Wrapping it in `tokio::time::timeout` and mapping `Elapsed` to `PluginError::Timeout` bounds every call.";
 
+enum ClockMode {
+    Idle,
+    Turn {
+        elapsed_ms: u32,
+        spinner_elapsed_ms: u32,
+    },
+    SpinnerOnly {
+        spinner_elapsed_ms: u32,
+    },
+}
+
+struct DemoPacer {
+    recorder: FrameRecorder,
+    mode: ClockMode,
+}
+
+impl DemoPacer {
+    const fn new(recorder: FrameRecorder) -> Self {
+        Self {
+            recorder,
+            mode: ClockMode::Idle,
+        }
+    }
+
+    const fn set_idle(&mut self) {
+        self.mode = ClockMode::Idle;
+    }
+
+    const fn start_turn(&mut self) {
+        self.mode = ClockMode::Turn {
+            elapsed_ms: 0,
+            spinner_elapsed_ms: 0,
+        };
+    }
+
+    const fn start_spinner_only(&mut self) {
+        self.mode = ClockMode::SpinnerOnly {
+            spinner_elapsed_ms: 0,
+        };
+    }
+
+    fn capture(&mut self, app: &mut App, duration_ms: u32, overlay: Option<&InputOverlay>) {
+        if duration_ms == 0 {
+            return;
+        }
+        let (mut elapsed_ms, spinner_elapsed_ms) = match &mut self.mode {
+            ClockMode::Idle => {
+                self.recorder.capture(app, duration_ms, overlay);
+                return;
+            }
+            ClockMode::Turn {
+                elapsed_ms,
+                spinner_elapsed_ms,
+            } => (Some(elapsed_ms), spinner_elapsed_ms),
+            ClockMode::SpinnerOnly { spinner_elapsed_ms } => (None, spinner_elapsed_ms),
+        };
+
+        let mut remaining = duration_ms;
+        while remaining > 0 {
+            let until_tick = SPINNER_FRAME_MS - *spinner_elapsed_ms;
+            let step = remaining.min(until_tick);
+            if let Some(elapsed) = elapsed_ms.as_deref() {
+                app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed / 1000)));
+            }
+            self.recorder.capture(app, step, overlay);
+            if let Some(elapsed) = elapsed_ms.as_deref_mut() {
+                *elapsed += step;
+            }
+            *spinner_elapsed_ms += step;
+            if *spinner_elapsed_ms >= SPINNER_FRAME_MS {
+                *spinner_elapsed_ms -= SPINNER_FRAME_MS;
+                app.tick_spinner();
+            }
+            remaining -= step;
+        }
+    }
+
+    fn find_text_center(&self, needle: &str) -> Option<(u16, u16)> {
+        self.recorder.find_text_center(needle)
+    }
+
+    fn find_vertical_divider_col(&self) -> Option<u16> {
+        self.recorder.find_vertical_divider_col()
+    }
+
+    fn mark_poster(&mut self) {
+        self.recorder.mark_poster();
+    }
+
+    fn finish(self, rel_stem: impl Into<String>, zoom: u8) -> AnimatedPreview {
+        self.recorder.finish(rel_stem, zoom)
+    }
+}
+
 #[must_use]
 pub fn render_demo_preview() -> AnimatedPreview {
-    let mut recorder = FrameRecorder::new(PREVIEW_COLS, ROWS, "ox - oxide-code", mocha_canvas());
+    let recorder = FrameRecorder::new(PREVIEW_COLS, ROWS, "ox - oxide-code", mocha_canvas());
+    let mut pacer = DemoPacer::new(recorder);
     let store = build_demo_session_store();
     let mut app = base_app(mocha_theme(), false)
         .with_permission_classifier(true)
@@ -87,15 +203,14 @@ pub fn render_demo_preview() -> AnimatedPreview {
     app.set_plugin_count_override(Some(3));
     app.set_elapsed_turn_secs_override(Some(0));
 
-    record_act_1_daemon_resume(&mut app, &mut recorder);
-    record_act_2_prompt_and_trigger(&mut app, &mut recorder);
-    let mut elapsed_ms = 0;
-    record_act_3_tools_diff_and_permission(&mut app, &mut recorder, &mut elapsed_ms);
-    record_act_4_steering_and_subagents(&mut app, &mut recorder, &mut elapsed_ms);
-    record_act_5_completion_and_diff_pane(&mut app, &mut recorder, &mut elapsed_ms);
-    record_act_6_stats_view(&mut app, &mut recorder);
+    record_act_1_daemon_resume(&mut app, &mut pacer);
+    record_act_2_prompt_and_trigger(&mut app, &mut pacer);
+    record_act_3_tools_diff_and_permission(&mut app, &mut pacer);
+    record_act_4_steering_and_subagents(&mut app, &mut pacer);
+    record_act_5_completion_and_diff_pane(&mut app, &mut pacer);
+    record_act_6_stats_view(&mut app, &mut pacer);
 
-    recorder.finish("demo/ox-demo", DEMO_ZOOM)
+    pacer.finish("demo/ox-demo", DEMO_ZOOM)
 }
 
 fn build_demo_session_store() -> Arc<Mutex<SessionStore>> {
@@ -162,13 +277,13 @@ fn build_demo_session_store() -> Arc<Mutex<SessionStore>> {
     store
 }
 
-fn record_act_1_daemon_resume(app: &mut App, recorder: &mut FrameRecorder) {
-    recorder.capture(app, 1_400, None);
+fn record_act_1_daemon_resume(app: &mut App, pacer: &mut DemoPacer) {
+    pacer.capture(app, 1_400, None);
 
-    type_input(app, recorder, "", "/resume", Some(350));
+    type_input(app, pacer, "", "/resume", Some(350));
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Enter").with_label("Run"),
         500,
         |app| {
@@ -177,32 +292,32 @@ fn record_act_1_daemon_resume(app: &mut App, recorder: &mut FrameRecorder) {
             app.merge_daemon_sessions(demo_live_daemon_sessions());
         },
     );
-    recorder.capture(app, 2_000, None);
+    pacer.capture(app, 2_000, None);
 
     // Toggle all-projects scope to reveal live daemon sessions across repositories.
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Tab").with_label("All projects"),
         500,
         |app| {
             _ = app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         },
     );
-    recorder.capture(app, 2_500, None);
+    pacer.capture(app, 2_500, None);
 
-    record_key_beat(app, recorder, &InputOverlay::key("↓"), 450, |app| {
+    record_key_beat(app, pacer, &InputOverlay::key("↓"), 450, |app| {
         _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     });
-    recorder.capture(app, 500, None);
+    pacer.capture(app, 500, None);
 
-    record_key_beat(app, recorder, &InputOverlay::key("↑"), 450, |app| {
+    record_key_beat(app, pacer, &InputOverlay::key("↑"), 450, |app| {
         _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     });
 
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Enter").with_label("Resume"),
         500,
         |app| {
@@ -317,10 +432,10 @@ fn demo_live_daemon_sessions() -> Vec<DaemonSessionInfo> {
     ]
 }
 
-fn record_act_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
-    recorder.capture(app, 2_000, None);
+fn record_act_2_prompt_and_trigger(app: &mut App, pacer: &mut DemoPacer) {
+    pacer.capture(app, 2_000, None);
 
-    type_input(app, recorder, "", "Guard @crates/ox-core/", None);
+    type_input(app, pacer, "", "Guard @crates/ox-core/", None);
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -331,16 +446,16 @@ fn record_act_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) 
         selected: 0,
         scroll_offset: Cell::new(0),
     }));
-    recorder.capture(app, 1_400, None);
+    pacer.capture(app, 1_400, None);
 
-    record_key_beat(app, recorder, &InputOverlay::key("↓"), 450, |app| {
+    record_key_beat(app, pacer, &InputOverlay::key("↓"), 450, |app| {
         _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     });
 
     let completed = "Guard @crates/ox-core/src/plugin.rs";
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Tab").with_label("Complete"),
         450,
         |app| {
@@ -349,43 +464,32 @@ fn record_act_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) 
         },
     );
 
-    type_input(app, recorder, completed, " timeout + run tests", Some(400));
+    type_input(app, pacer, completed, " timeout + run tests", Some(400));
 }
 
-fn record_act_3_tools_diff_and_permission(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    elapsed_ms: &mut u32,
-) {
-    let enter_send = InputOverlay::key("Enter").with_label("Send");
-    capture_overlay_fade_in_and_hold(app, recorder, &enter_send, 500);
-
-    app.set_input(String::new());
-    _ = app.submit_user_message(
-        "Guard @crates/ox-core/src/plugin.rs timeout + run tests".to_owned(),
-        Vec::new(),
-    );
-    recorder.capture_animated(
+fn record_act_3_tools_diff_and_permission(app: &mut App, pacer: &mut DemoPacer) {
+    record_key_beat_transition(
         app,
-        ANIM_KEY_POST_MS - HUD_FADE_TOTAL_MS,
-        elapsed_ms,
-        Some(&enter_send),
-    );
-    capture_animated_overlay_steps(
-        app,
-        recorder,
-        elapsed_ms,
-        &enter_send,
-        &HUD_FADE_OUT_OPACITIES,
+        pacer,
+        &InputOverlay::key("Enter").with_label("Send"),
+        500,
+        |app, pacer| {
+            app.set_input(String::new());
+            _ = app.submit_user_message(
+                "Guard @crates/ox-core/src/plugin.rs timeout + run tests".to_owned(),
+                Vec::new(),
+            );
+            pacer.start_turn();
+        },
     );
 
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "Loading rust skill, patching plugin.rs.".to_owned(),
     ));
-    recorder.capture_animated(app, 1_200, elapsed_ms, None);
+    pacer.capture(app, 1_200, None);
 
     for call in act_3_tool_calls() {
-        record_demo_tool_call(app, recorder, elapsed_ms, call);
+        record_demo_tool_call(app, pacer, call);
     }
 }
 
@@ -521,12 +625,7 @@ fn demo_bash_tool_call() -> DemoToolCall<'static> {
     }
 }
 
-fn record_demo_tool_call(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    elapsed_ms: &mut u32,
-    call: DemoToolCall<'_>,
-) {
+fn record_demo_tool_call(app: &mut App, pacer: &mut DemoPacer, call: DemoToolCall<'_>) {
     let args_json = call.arguments.to_string();
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: call.id.to_owned(),
@@ -536,7 +635,7 @@ fn record_demo_tool_call(
     });
 
     if let Some(session_rule) = call.permission_session_rule {
-        recorder.capture_animated(app, 480, elapsed_ms, None);
+        pacer.capture(app, 480, None);
         let name = call.name;
         app.open_overlay(Overlay::permission(
             "Permission Required",
@@ -548,25 +647,25 @@ fn record_demo_tool_call(
             true,
             Some(session_rule.to_owned()),
         ));
-        recorder.capture_animated(app, 1_920, elapsed_ms, None);
+        pacer.capture(app, 1_920, None);
 
         // Move from default `[y] Allow once` to `[a] Allow in this session`.
-        record_animated_key_beat(app, recorder, elapsed_ms, &InputOverlay::key("→"), |app| {
+        record_key_beat(app, pacer, &InputOverlay::key("→"), KEY_PRE_MS, |app| {
             _ = app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         });
-        recorder.capture_animated(app, 1_440, elapsed_ms, None);
+        pacer.capture(app, 1_440, None);
 
-        record_animated_key_beat(
+        record_key_beat(
             app,
-            recorder,
-            elapsed_ms,
+            pacer,
             &InputOverlay::key("Enter").with_label("Allow"),
+            KEY_PRE_MS,
             |app| {
                 _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             },
         );
     } else {
-        recorder.capture_animated(app, call.running_ms, elapsed_ms, None);
+        pacer.capture(app, call.running_ms, None);
     }
 
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -576,24 +675,24 @@ fn record_demo_tool_call(
         is_error: false,
         display: serde_json::to_value(call.display).ok(),
     });
-    recorder.capture_animated(app, call.result_ms, elapsed_ms, None);
+    pacer.capture(app, call.result_ms, None);
     if call.expand_result {
-        record_animated_key_beat(
+        record_key_beat(
             app,
-            recorder,
-            elapsed_ms,
+            pacer,
             &InputOverlay::chord(["Ctrl", "O"]).with_label("Expand diff"),
+            KEY_PRE_MS,
             |app| {
                 _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
             },
         );
-        recorder.capture_animated(app, 3_000, elapsed_ms, None);
+        pacer.capture(app, 3_000, None);
 
-        record_animated_key_beat(
+        record_key_beat(
             app,
-            recorder,
-            elapsed_ms,
+            pacer,
             &InputOverlay::chord(["Ctrl", "O"]).with_label("Collapse"),
+            KEY_PRE_MS,
             |app| {
                 _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
             },
@@ -601,24 +700,20 @@ fn record_demo_tool_call(
     }
 }
 
-fn record_act_4_steering_and_subagents(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    elapsed_ms: &mut u32,
-) {
+fn record_act_4_steering_and_subagents(app: &mut App, pacer: &mut DemoPacer) {
     let steering_text = "Also audit diff & run clippy in parallel";
-    type_input_animated(app, recorder, steering_text, elapsed_ms);
-    record_animated_key_beat(
+    type_input(app, pacer, "", steering_text, Some(350));
+    record_key_beat(
         app,
-        recorder,
-        elapsed_ms,
+        pacer,
         &InputOverlay::key("Enter").with_label("Queue"),
+        KEY_PRE_MS,
         |app| {
             app.set_input(String::new());
             app.set_daemon_pending_steering(vec![SteeringMessage::text(steering_text)]);
         },
     );
-    recorder.capture_animated(app, 1_440, elapsed_ms, None);
+    pacer.capture(app, 1_440, None);
 
     let origin = Instant::now();
     let now = origin + Duration::from_secs(18);
@@ -628,36 +723,41 @@ fn record_act_4_steering_and_subagents(
 
     seed_demo_reviewer(app, reviewer_model, origin + Duration::from_secs(4));
     seed_demo_tester(app, tester_model, origin + Duration::from_secs(7));
-    recorder.capture_animated(app, 2_640, elapsed_ms, None);
-    recorder.mark_poster();
+    pacer.capture(app, 1_440, None);
 
     app.set_daemon_pending_steering(Vec::new());
-    record_animated_key_beat(
+    record_key_beat(
         app,
-        recorder,
-        elapsed_ms,
-        &InputOverlay::key("↓").with_label("Tasks"),
+        pacer,
+        &InputOverlay::chord(["Alt", "A"]).with_label("Agents"),
+        KEY_PRE_MS,
         |app| {
-            _ = app.focus_task_strip();
+            _ = app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
         },
     );
+    pacer.capture(app, 1_440, None);
+    pacer.mark_poster();
 
-    record_animated_key_beat(
+    record_key_beat(app, pacer, &InputOverlay::key("↓"), KEY_PRE_MS, |app| {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    });
+
+    record_key_beat(
         app,
-        recorder,
-        elapsed_ms,
+        pacer,
         &InputOverlay::key("Enter").with_label("Inspect"),
+        KEY_PRE_MS,
         |app| {
             _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         },
     );
-    recorder.capture_animated(app, 2_640, elapsed_ms, None);
+    pacer.capture(app, 2_640, None);
 
-    record_animated_key_beat(
+    record_key_beat(
         app,
-        recorder,
-        elapsed_ms,
+        pacer,
         &InputOverlay::key("Esc").with_label("Back"),
+        KEY_PRE_MS,
         |app| {
             _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         },
@@ -683,7 +783,17 @@ fn record_act_4_steering_and_subagents(
         },
         now,
     );
-    recorder.capture_animated(app, 1_680, elapsed_ms, None);
+    pacer.capture(app, 1_680, None);
+
+    record_key_beat(
+        app,
+        pacer,
+        &InputOverlay::chord(["Alt", "A"]).with_label("Close"),
+        KEY_PRE_MS,
+        |app| {
+            _ = app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        },
+    );
 }
 
 fn seed_demo_reviewer(app: &mut App, model: &str, started_at: Instant) {
@@ -778,21 +888,10 @@ fn seed_demo_tester(app: &mut App, model: &str, started_at: Instant) {
     );
 }
 
-fn record_act_5_completion_and_diff_pane(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    elapsed_ms: &mut u32,
-) {
-    app.apply_agent_event(AgentEvent::TextDelta(
-        "- Wrapped `transport.request` in `tokio::time::timeout` → `PluginError::Timeout`\n"
-            .to_owned(),
-    ));
-    recorder.capture_animated(app, 480, elapsed_ms, None);
-
-    app.apply_agent_event(AgentEvent::TextDelta(
-        "- `plugin::tests::timeout_returns_error` ok · `reviewer` & `tester` green\n".to_owned(),
-    ));
-    recorder.capture_animated(app, 480, elapsed_ms, None);
+fn record_act_5_completion_and_diff_pane(app: &mut App, pacer: &mut DemoPacer) {
+    stream_text_chunks(app, pacer, MAIN_REPLY_CHUNKS, |app, chunk| {
+        app.apply_agent_event(AgentEvent::TextDelta(chunk));
+    });
 
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 64_000,
@@ -807,12 +906,13 @@ fn record_act_5_completion_and_diff_pane(
         turns: 1,
         messages,
     });
-    recorder.capture(app, 3_200, None);
+    pacer.set_idle();
+    pacer.capture(app, 3_200, None);
 
-    type_input(app, recorder, "", "/diff", Some(350));
+    type_input(app, pacer, "", "/diff", Some(350));
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Enter").with_label("Diff"),
         500,
         |app| {
@@ -821,15 +921,28 @@ fn record_act_5_completion_and_diff_pane(
             app.set_diff_snapshot(demo_diff_snapshot());
         },
     );
-    recorder.capture(app, 3_400, None);
+    pacer.capture(app, 1_400, None);
+
+    let divider_col = pacer
+        .find_vertical_divider_col()
+        .expect("/diff right dock must render a vertical divider");
+    let drag_target_col = divider_col.saturating_sub(DIFF_DIVIDER_DRAG_COLS);
+    record_mouse_drag_sequence(
+        app,
+        pacer,
+        (f64::from(divider_col) + 18.0, 18.0),
+        (divider_col, DIFF_DIVIDER_DRAG_ROW),
+        (drag_target_col, DIFF_DIVIDER_DRAG_ROW),
+    );
+    pacer.capture(app, 2_600, None);
 
     let esc_close = InputOverlay::key("Esc").with_label("Close");
-    record_key_beat(app, recorder, &esc_close, 450, App::close_diff_pane);
+    record_key_beat(app, pacer, &esc_close, 450, App::close_diff_pane);
 
-    type_input(app, recorder, "", "/side", Some(350));
+    type_input(app, pacer, "", "/side", Some(350));
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Enter").with_label("Side chat"),
         500,
         |app| {
@@ -845,32 +958,34 @@ fn record_act_5_completion_and_diff_pane(
 
     type_side_chat_input(
         app,
-        recorder,
+        pacer,
         "Does Timeout retry on the next call?",
         Some(350),
     );
-    let ask_enter = InputOverlay::key("Enter").with_label("Ask");
-    capture_overlay_fade_in_and_hold(app, recorder, &ask_enter, 500);
-    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    recorder.capture_spinner_ticks(app, 2, SPINNER_FRAME_MS, Some(&ask_enter));
-    capture_spinner_overlay_steps(app, recorder, &ask_enter, &HUD_FADE_OUT_OPACITIES);
-    recorder.capture_spinner_ticks(app, 2, SPINNER_FRAME_MS, None);
+    record_key_beat_transition(
+        app,
+        pacer,
+        &InputOverlay::key("Enter").with_label("Ask"),
+        500,
+        |app, pacer| {
+            _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            pacer.start_spinner_only();
+        },
+    );
+    pacer.capture(app, 2 * SPINNER_FRAME_MS, None);
 
-    for (idx, chunk) in SIDE_CHAT_REPLY_CHUNKS.iter().enumerate() {
-        app.apply_side_chat_event(AgentEvent::TextDelta((*chunk).to_owned()));
-        recorder.capture(app, SIDE_CHAT_TOKEN_MS, None);
-        if (idx + 1) % 3 == 0 {
-            app.tick_spinner();
-        }
-    }
+    stream_text_chunks(app, pacer, SIDE_CHAT_REPLY_CHUNKS, |app, chunk| {
+        app.apply_side_chat_event(AgentEvent::TextDelta(chunk));
+    });
     app.apply_side_chat_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
         messages: Vec::new(),
     });
-    recorder.capture(app, 3_200, None);
+    pacer.set_idle();
+    pacer.capture(app, 3_200, None);
 
-    record_key_beat(app, recorder, &esc_close, 450, |app| {
+    record_key_beat(app, pacer, &esc_close, 450, |app| {
         _ = app.close_side_chat();
     });
 }
@@ -918,8 +1033,8 @@ fn demo_diff_snapshot() -> DiffSnapshot {
     )
 }
 
-fn record_act_6_stats_view(app: &mut App, recorder: &mut FrameRecorder) {
-    type_input(app, recorder, "", "/s", None);
+fn record_act_6_stats_view(app: &mut App, pacer: &mut DemoPacer) {
+    type_input(app, pacer, "", "/s", None);
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '/',
         start_byte: 0,
@@ -929,11 +1044,11 @@ fn record_act_6_stats_view(app: &mut App, recorder: &mut FrameRecorder) {
         selected: 1,
         scroll_offset: Cell::new(0),
     }));
-    recorder.capture(app, 1_400, None);
+    pacer.capture(app, 1_400, None);
 
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Tab").with_label("Complete"),
         450,
         |app| {
@@ -944,7 +1059,7 @@ fn record_act_6_stats_view(app: &mut App, recorder: &mut FrameRecorder) {
 
     record_key_beat(
         app,
-        recorder,
+        pacer,
         &InputOverlay::key("Enter").with_label("Run"),
         500,
         |app| {
@@ -952,14 +1067,14 @@ fn record_act_6_stats_view(app: &mut App, recorder: &mut FrameRecorder) {
             open_preview_stats(app, (PREVIEW_COLS, ROWS));
         },
     );
-    recorder.capture(app, 3_400, None);
+    pacer.capture(app, 3_400, None);
 
-    let (col, row) = recorder
+    let (col, row) = pacer
         .find_text_center("Context")
         .expect("/stats view must render Context tab");
     record_mouse_click_sequence(
         app,
-        recorder,
+        pacer,
         (74.0, 16.0),
         (f64::from(col), f64::from(row)),
         |app| {
@@ -977,12 +1092,12 @@ fn record_act_6_stats_view(app: &mut App, recorder: &mut FrameRecorder) {
             });
         },
     );
-    recorder.capture(app, 4_400, None);
+    pacer.capture(app, 4_400, None);
 }
 
 fn type_input(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    pacer: &mut DemoPacer,
     prefix: &str,
     text: &str,
     final_delay_ms: Option<u32>,
@@ -990,7 +1105,7 @@ fn type_input(
     let mut current = prefix.to_owned();
     type_chars(
         app,
-        recorder,
+        pacer,
         prefix.chars().last(),
         text,
         final_delay_ms,
@@ -1001,41 +1116,20 @@ fn type_input(
     );
 }
 
-fn type_input_animated(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    text: &str,
-    elapsed_ms: &mut u32,
-) {
-    const CHUNK_CHARS: usize = 3;
-    let mut current = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while chars.peek().is_some() {
-        for _ in 0..CHUNK_CHARS {
-            let Some(ch) = chars.next() else {
-                break;
-            };
-            current.push(ch);
-        }
-        app.set_input(current.clone());
-        recorder.capture_animated(app, 120, elapsed_ms, None);
-    }
-}
-
 fn type_side_chat_input(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    pacer: &mut DemoPacer,
     text: &str,
     final_delay_ms: Option<u32>,
 ) {
-    type_chars(app, recorder, None, text, final_delay_ms, |app, ch| {
+    type_chars(app, pacer, None, text, final_delay_ms, |app, ch| {
         _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     });
 }
 
 fn type_chars(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    pacer: &mut DemoPacer,
     initial_prev: Option<char>,
     text: &str,
     final_delay_ms: Option<u32>,
@@ -1048,7 +1142,7 @@ fn type_chars(
         let delay_ms = final_delay_ms
             .filter(|_| chars.peek().is_none())
             .unwrap_or_else(|| keystroke_delay_ms(index, prev, ch));
-        recorder.capture(app, delay_ms, None);
+        pacer.capture(app, delay_ms, None);
         prev = Some(ch);
     }
 }
@@ -1073,105 +1167,158 @@ fn keystroke_delay_ms(index: usize, prev: Option<char>, ch: char) -> u32 {
     u32::try_from((base + word_onset + jitter).max(46)).expect("clamped delay is positive")
 }
 
+fn stream_text_chunks(
+    app: &mut App,
+    pacer: &mut DemoPacer,
+    chunks: &[&str],
+    mut apply_chunk: impl FnMut(&mut App, String),
+) {
+    for &chunk in chunks {
+        apply_chunk(app, chunk.to_owned());
+        pacer.capture(app, STREAM_TOKEN_MS, None);
+    }
+}
+
 fn record_key_beat(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    pacer: &mut DemoPacer,
     overlay: &InputOverlay,
     pre_ms: u32,
     action: impl FnOnce(&mut App),
 ) {
-    capture_overlay_fade_in_and_hold(app, recorder, overlay, pre_ms);
-    action(app);
-    let hold_post_ms = KEY_POST_MS.saturating_sub(HUD_FADE_TOTAL_MS);
-    if hold_post_ms > 0 {
-        recorder.capture(app, hold_post_ms, Some(overlay));
-    }
-    capture_overlay_fade(app, recorder, overlay, &HUD_FADE_OUT_OPACITIES);
+    record_key_beat_transition(app, pacer, overlay, pre_ms, |app, _| action(app));
 }
 
-fn capture_overlay_fade_in_and_hold(
+fn record_key_beat_transition(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    pacer: &mut DemoPacer,
     overlay: &InputOverlay,
-    total_ms: u32,
+    pre_ms: u32,
+    action: impl FnOnce(&mut App, &mut DemoPacer),
 ) {
-    capture_overlay_fade(app, recorder, overlay, &HUD_FADE_IN_OPACITIES);
-    let hold_ms = total_ms.saturating_sub(HUD_FADE_TOTAL_MS);
-    if hold_ms > 0 {
-        recorder.capture(app, hold_ms, Some(overlay));
+    capture_overlay_fade(app, pacer, overlay, &HUD_FADE_IN_OPACITIES);
+    let hold_pre_ms = pre_ms.saturating_sub(HUD_FADE_TOTAL_MS);
+    if hold_pre_ms > 0 {
+        pacer.capture(app, hold_pre_ms, Some(overlay));
     }
+    action(app, pacer);
+    let hold_post_ms = KEY_POST_MS.saturating_sub(HUD_FADE_TOTAL_MS);
+    if hold_post_ms > 0 {
+        pacer.capture(app, hold_post_ms, Some(overlay));
+    }
+    capture_overlay_fade(app, pacer, overlay, &HUD_FADE_OUT_OPACITIES);
 }
 
 fn capture_overlay_fade(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    pacer: &mut DemoPacer,
     overlay: &InputOverlay,
     opacities: &[f32],
 ) {
     for &opacity in opacities {
         let faded = overlay.clone().with_opacity(opacity);
-        recorder.capture(app, HUD_FADE_STEP_MS, Some(&faded));
+        pacer.capture(app, HUD_FADE_STEP_MS, Some(&faded));
     }
-}
-
-fn record_animated_key_beat(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    elapsed_ms: &mut u32,
-    overlay: &InputOverlay,
-    action: impl FnOnce(&mut App),
-) {
-    capture_animated_overlay_steps(app, recorder, elapsed_ms, overlay, &HUD_FADE_IN_OPACITIES);
-    let hold_pre_ms = ANIM_KEY_PRE_MS.saturating_sub(HUD_FADE_TOTAL_MS);
-    if hold_pre_ms > 0 {
-        recorder.capture_animated(app, hold_pre_ms, elapsed_ms, Some(overlay));
-    }
-    action(app);
-    let hold_post_ms = ANIM_KEY_POST_MS.saturating_sub(HUD_FADE_TOTAL_MS);
-    if hold_post_ms > 0 {
-        recorder.capture_animated(app, hold_post_ms, elapsed_ms, Some(overlay));
-    }
-    capture_animated_overlay_steps(app, recorder, elapsed_ms, overlay, &HUD_FADE_OUT_OPACITIES);
-}
-
-fn capture_animated_overlay_steps(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    elapsed_ms: &mut u32,
-    overlay: &InputOverlay,
-    opacities: &[f32],
-) {
-    app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
-    capture_spinner_overlay_steps(app, recorder, overlay, opacities);
-    *elapsed_ms += SPINNER_FRAME_MS;
-}
-
-fn capture_spinner_overlay_steps(
-    app: &mut App,
-    recorder: &mut FrameRecorder,
-    overlay: &InputOverlay,
-    opacities: &[f32],
-) {
-    let step_count = u32::try_from(opacities.len()).expect("fade step count fits in u32");
-    assert!(
-        step_count > 0 && SPINNER_FRAME_MS.is_multiple_of(step_count),
-        "fade step count {step_count} must evenly divide {SPINNER_FRAME_MS}ms"
-    );
-    let step_ms = SPINNER_FRAME_MS / step_count;
-    for &opacity in opacities {
-        let faded = overlay.clone().with_opacity(opacity);
-        recorder.capture(app, step_ms, Some(&faded));
-    }
-    app.tick_spinner();
 }
 
 fn record_mouse_click_sequence(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    pacer: &mut DemoPacer,
     start: (f64, f64),
     target: (f64, f64),
     click_action: impl FnOnce(&mut App),
 ) {
+    record_mouse_glide(app, pacer, start, target);
+
+    let hover = InputOverlay::pointer(target.0, target.1);
+    pacer.capture(app, MOUSE_HOVER_MS, Some(&hover));
+
+    let pressed = hover.with_pressed(true);
+    pacer.capture(app, MOUSE_PRESS_MS, Some(&pressed));
+    click_action(app);
+
+    for step in 0..MOUSE_RIPPLE_FRAMES {
+        let p = f32::from(step) / f32::from(MOUSE_RIPPLE_FRAMES - 1);
+        let progress = 1.0 - (1.0 - p).powi(2);
+        let overlay = InputOverlay::pointer(target.0, target.1).with_ripple(progress);
+        pacer.capture(app, MOUSE_FRAME_MS, Some(&overlay));
+    }
+
+    record_mouse_settle(app, pacer, target);
+}
+
+fn record_mouse_drag_sequence(
+    app: &mut App,
+    pacer: &mut DemoPacer,
+    approach_start: (f64, f64),
+    drag_start: (u16, u16),
+    drag_end: (u16, u16),
+) {
+    let start_pos = (f64::from(drag_start.0), f64::from(drag_start.1));
+    let end_pos = (f64::from(drag_end.0), f64::from(drag_end.1));
+
+    record_mouse_glide(app, pacer, approach_start, start_pos);
+
+    let hover = InputOverlay::pointer(start_pos.0, start_pos.1);
+    pacer.capture(app, MOUSE_HOVER_MS, Some(&hover));
+
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: drag_start.0,
+        row: drag_start.1,
+        modifiers: KeyModifiers::NONE,
+    });
+    let pressed = hover.with_pressed(true);
+    pacer.capture(app, MOUSE_PRESS_MS, Some(&pressed));
+
+    let mut last_cell = drag_start;
+    for step in 1..=MOUSE_DRAG_FRAMES {
+        let t = ease_in_out_cubic(f64::from(step) / f64::from(MOUSE_DRAG_FRAMES));
+        let x = (end_pos.0 - start_pos.0).mul_add(t, start_pos.0);
+        let y = (end_pos.1 - start_pos.1).mul_add(t, start_pos.1);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "interpolated coordinates lie between non-negative u16 cell endpoints"
+        )]
+        let cell = (x.round() as u16, y.round() as u16);
+        if cell != last_cell {
+            _ = app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: cell.0,
+                row: cell.1,
+                modifiers: KeyModifiers::NONE,
+            });
+            last_cell = cell;
+        }
+        let overlay = InputOverlay::pointer(x, y).with_pressed(true);
+        pacer.capture(app, MOUSE_FRAME_MS, Some(&overlay));
+    }
+
+    if last_cell != drag_end {
+        _ = app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: drag_end.0,
+            row: drag_end.1,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: drag_end.0,
+        row: drag_end.1,
+        modifiers: KeyModifiers::NONE,
+    });
+    pacer.capture(
+        app,
+        MOUSE_RELEASE_HOLD_MS,
+        Some(&InputOverlay::pointer(end_pos.0, end_pos.1)),
+    );
+
+    record_mouse_settle(app, pacer, end_pos);
+}
+
+fn record_mouse_glide(app: &mut App, pacer: &mut DemoPacer, start: (f64, f64), target: (f64, f64)) {
     let control = (
         f64::midpoint(start.0, target.0) + 4.0,
         f64::midpoint(start.1, target.1) + 3.5,
@@ -1182,31 +1329,19 @@ fn record_mouse_click_sequence(
         let (x, y) = quadratic_bezier(start, control, target, ease_in_out_cubic(t));
         let opacity = (f32::from(step) / f32::from(MOUSE_FADE_IN_FRAMES)).min(1.0);
         let overlay = InputOverlay::pointer(x, y).with_opacity(opacity);
-        recorder.capture(app, MOUSE_FRAME_MS, Some(&overlay));
+        pacer.capture(app, MOUSE_FRAME_MS, Some(&overlay));
     }
+}
 
-    let hover = InputOverlay::pointer(target.0, target.1);
-    recorder.capture(app, MOUSE_HOVER_MS, Some(&hover));
-
-    let pressed = hover.with_pressed(true);
-    recorder.capture(app, MOUSE_PRESS_MS, Some(&pressed));
-    click_action(app);
-
-    for step in 0..MOUSE_RIPPLE_FRAMES {
-        let p = f32::from(step) / f32::from(MOUSE_RIPPLE_FRAMES - 1);
-        let progress = 1.0 - (1.0 - p).powi(2);
-        let overlay = InputOverlay::pointer(target.0, target.1).with_ripple(progress);
-        recorder.capture(app, MOUSE_FRAME_MS, Some(&overlay));
-    }
-
+fn record_mouse_settle(app: &mut App, pacer: &mut DemoPacer, pos: (f64, f64)) {
     for step in 1..=MOUSE_SETTLE_FRAMES {
         let t = f64::from(step) / f64::from(MOUSE_SETTLE_FRAMES);
         let drift = 1.0 - (1.0 - t).powi(2);
-        let x = drift.mul_add(2.5, target.0);
-        let y = drift.mul_add(1.5, target.1);
+        let x = drift.mul_add(2.5, pos.0);
+        let y = drift.mul_add(1.5, pos.1);
         let opacity = 1.0 - f32::from(step) / f32::from(MOUSE_SETTLE_FRAMES + 1);
         let overlay = InputOverlay::pointer(x, y).with_opacity(opacity);
-        recorder.capture(app, MOUSE_FRAME_MS, Some(&overlay));
+        pacer.capture(app, MOUSE_FRAME_MS, Some(&overlay));
     }
 }
 
@@ -1286,4 +1421,42 @@ fn command_trigger_candidates() -> Vec<TriggerCandidate> {
             source_tag: "[cmd]",
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_pacer_splits_irregular_durations_at_spinner_boundaries() {
+        let mut app = base_app(mocha_theme(), false);
+        let recorder = FrameRecorder::new(PREVIEW_COLS, ROWS, "test", mocha_canvas());
+        let mut pacer = DemoPacer::new(recorder);
+
+        pacer.start_turn();
+        pacer.capture(&mut app, 70, None);
+        pacer.capture(&mut app, 70, None);
+        pacer.capture(&mut app, 100, None);
+
+        assert!(matches!(
+            pacer.mode,
+            ClockMode::Turn {
+                elapsed_ms: 240,
+                spinner_elapsed_ms: 0,
+            }
+        ));
+        let preview = pacer.finish("demo/test", 2);
+        let durations: Vec<u32> = preview
+            .manifest
+            .lines()
+            .map(|line| {
+                line.split_whitespace()
+                    .nth(1)
+                    .expect("duration column")
+                    .parse::<u32>()
+                    .expect("u32 duration")
+            })
+            .collect();
+        assert_eq!(durations, vec![70, 50, 20, 100]);
+    }
 }
