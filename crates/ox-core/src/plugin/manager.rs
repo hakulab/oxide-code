@@ -12,8 +12,12 @@ use serde_json::Value;
 
 #[cfg(doc)]
 use super::PluginManifest;
-use super::{PluginClient, PluginError, TaskCancelResult, ToolCallOptions, ToolDefinition};
+use super::{
+    PluginClient, PluginError, PromptSectionsParams, TaskCancelResult, ToolCallOptions,
+    ToolDefinition,
+};
 use crate::message::ToolSpec;
+use crate::prompt::PromptSection;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// [`Tool`] adapter backed by a remote tool hosted in a [`PluginClient`].
@@ -152,6 +156,44 @@ impl PluginManager {
     /// Returns the first registered plugin advertising `compaction = true` in its manifest.
     pub fn find_compactor(&self) -> Option<&Arc<PluginClient>> {
         self.plugins.iter().find(|p| p.manifest().compaction)
+    }
+
+    /// Collects dynamic and static prompt sections and preloaded context tags across all
+    /// registered plugins in registration order.
+    pub async fn collect_prompt_sections(
+        &self,
+        params: &PromptSectionsParams,
+    ) -> (Vec<PromptSection>, Vec<String>) {
+        let mut sections = Vec::new();
+        let mut context_tags = Vec::new();
+
+        for client in &self.plugins {
+            if client
+                .negotiated_protocol()
+                .capabilities
+                .dynamic_prompt_sections
+            {
+                match client.prompt_sections(params).await {
+                    Ok(result) => {
+                        sections.extend(result.sections);
+                        context_tags.extend(result.context_tags);
+                    }
+                    Err(err) => {
+                        let plugin = client.name();
+                        tracing::warn!(
+                            plugin = %plugin,
+                            error = %err,
+                            "failed to collect dynamic plugin prompt sections, falling back to static manifest sections"
+                        );
+                        sections.extend(client.manifest().prompt_sections.clone());
+                    }
+                }
+            } else {
+                sections.extend(client.manifest().prompt_sections.clone());
+            }
+        }
+
+        (sections, context_tags)
     }
 
     /// Requests cancellation of `task_id` on the registered plugin named `plugin_name`.

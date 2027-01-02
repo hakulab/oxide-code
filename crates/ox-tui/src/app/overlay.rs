@@ -1,7 +1,6 @@
 //! Overlay stack and permission request queue management for [`App`].
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::mem;
 use std::time::Instant;
 
@@ -11,7 +10,6 @@ use ox_core::context::format_context_breakdown_markdown;
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
 use ox_core::session::SessionSummary;
-use ox_core::skills::{Skill, SkillActivation, SkillMatchMode, SkillRegistry};
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use ox_protocol::plugin::PluginServiceState;
 use serde_json::Value;
@@ -337,22 +335,16 @@ impl App {
     pub fn open_help_overlay(&mut self, initial_query: Option<&str>) {
         let mut entries = Vec::new();
         let prefix = self.command_prefix();
-        let skills_registry = self.env.skills.as_deref();
-        let mut seen_skills = HashSet::new();
 
         for spec in self.commands.specs() {
-            let (source, meta) = match &spec.source {
-                CommandSource::BuiltIn => (HelpSource::BuiltIn, Vec::new()),
+            let source = match &spec.source {
+                CommandSource::BuiltIn => HelpSource::BuiltIn,
                 CommandSource::Plugin(target) => {
-                    (HelpSource::Plugin(target.plugin.clone()), Vec::new())
-                }
-                CommandSource::Skill => {
-                    _ = seen_skills.insert(spec.name.clone());
-                    let meta = skills_registry
-                        .and_then(|registry| registry.get(&spec.name))
-                        .map(format_skill_help_meta)
-                        .unwrap_or_default();
-                    (HelpSource::Skill, meta)
+                    if spec.inline_trigger.is_some() {
+                        HelpSource::Skill
+                    } else {
+                        HelpSource::Plugin(target.plugin.clone())
+                    }
                 }
             };
             let aliases = self
@@ -363,10 +355,7 @@ impl App {
                 .collect();
             let action = if spec.name == "help" {
                 None
-            } else if matches!(spec.source, CommandSource::Skill)
-                || spec.requires_args
-                || spec.usage.is_some()
-            {
+            } else if spec.inline_trigger.is_some() || spec.requires_args || spec.usage.is_some() {
                 Some(HelpAction::Prefill(format!("{prefix}{} ", spec.name)))
             } else if spec.execution == CommandExecution::Queued {
                 Some(HelpAction::Prefill(format!("{prefix}{}", spec.name)))
@@ -380,27 +369,9 @@ impl App {
                 usage: spec.usage.clone(),
                 aliases,
                 shortcut: None,
-                meta,
+                meta: Vec::new(),
                 action,
             });
-        }
-
-        if let Some(skills) = skills_registry.map(SkillRegistry::list) {
-            for skill in skills {
-                if seen_skills.contains(&skill.name) {
-                    continue;
-                }
-                entries.push(HelpEntry {
-                    name: skill.name.clone(),
-                    source: HelpSource::Skill,
-                    description: skill.description.clone(),
-                    usage: None,
-                    aliases: Vec::new(),
-                    shortcut: None,
-                    meta: format_skill_help_meta(skill),
-                    action: None,
-                });
-            }
         }
 
         for &action in CommandId::ALL {
@@ -850,34 +821,6 @@ impl App {
 
         "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)".to_owned()
     }
-}
-
-fn format_skill_help_meta(skill: &Skill) -> Vec<String> {
-    let mut meta = Vec::new();
-    let activation = match skill.activation {
-        SkillActivation::Always => "always",
-        SkillActivation::OnDemand => "on-demand",
-    };
-    let invocable = if skill.user_invocable {
-        "user-invocable"
-    } else {
-        "model-invocable only"
-    };
-    meta.push(format!("Activation: {activation} ({invocable})"));
-    if !skill.on_files.is_empty() {
-        meta.push(format!("On files: {}", skill.on_files.join(", ")));
-    }
-    if !skill.on_tools.is_empty() {
-        meta.push(format!("On tools: {}", skill.on_tools.join(", ")));
-    }
-    if !skill.on_files.is_empty() && !skill.on_tools.is_empty() {
-        let mode = match skill.on_match {
-            SkillMatchMode::All => "all",
-            SkillMatchMode::Any => "any",
-        };
-        meta.push(format!("Match mode: {mode}"));
-    }
-    meta
 }
 
 fn is_classifier_plugin_name(name: &str) -> bool {

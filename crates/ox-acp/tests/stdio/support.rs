@@ -20,7 +20,6 @@ use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::{PluginCommand, PluginCommandArg, PluginManager, PluginManifest};
 use ox_core::session::SessionStore;
-use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT,
@@ -227,42 +226,6 @@ impl DoctorRunner for StubDoctorRunner {
     }
 }
 
-pub(super) fn make_test_skills(
-    root: &std::path::Path,
-    include_hidden: bool,
-) -> Result<Arc<SkillRegistry>> {
-    let skills_root = root.join("skills");
-    let visible_dir = skills_root.join("review");
-    std::fs::create_dir_all(&visible_dir)?;
-    std::fs::write(
-        visible_dir.join(SKILL_FILENAME),
-        indoc! {"
-            ---
-            name: review
-            description: Review code changes
-            user-invocable: true
-            ---
-            Check correctness and edge cases.
-        "},
-    )?;
-    if include_hidden {
-        let hidden_dir = skills_root.join("internal");
-        std::fs::create_dir_all(&hidden_dir)?;
-        std::fs::write(
-            hidden_dir.join(SKILL_FILENAME),
-            indoc! {"
-                ---
-                name: internal
-                description: Internal helper
-                user-invocable: false
-                ---
-                Internal only.
-            "},
-        )?;
-    }
-    Ok(Arc::new(SkillRegistry::discover(&[skills_root])))
-}
-
 pub(super) async fn connect_restartable_helper_plugin() -> Arc<ox_core::plugin::PluginClient> {
     let list_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let list_calls_cb = Arc::clone(&list_calls);
@@ -272,6 +235,7 @@ pub(super) async fn connect_restartable_helper_plugin() -> Arc<ox_core::plugin::
         description: "Ping helper".into(),
         default_keybinding: None,
         arguments: vec![],
+        inline_trigger: None,
     });
     Arc::new(
         ScriptedPlugin::new(manifest)
@@ -375,6 +339,7 @@ pub(super) async fn connect_dash_display_plugin() -> Arc<PluginManager> {
         description: "Show status".into(),
         default_keybinding: None,
         arguments: vec![],
+        inline_trigger: None,
     });
     let plugin = Arc::new(
         ScriptedPlugin::new(manifest)
@@ -414,6 +379,7 @@ pub(super) async fn connect_compact_and_prompt_plugins() -> Arc<PluginManager> {
             description: None,
             required: false,
         }],
+        inline_trigger: None,
     });
     let helper = Arc::new(
         ScriptedPlugin::new(helper_manifest)

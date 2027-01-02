@@ -233,7 +233,7 @@ impl AttachmentResolver {
         Ok(Message {
             role: message.role,
             content,
-            loaded_skills: message.loaded_skills.clone(),
+            context_tags: message.context_tags.clone(),
             compaction: message.compaction.clone(),
             display: message.display.clone(),
         })
@@ -593,7 +593,7 @@ pub fn decode_text_attachments_in_messages(
         resolved.push(Message {
             role: message.role,
             content,
-            loaded_skills: message.loaded_skills.clone(),
+            context_tags: message.context_tags.clone(),
             compaction: message.compaction.clone(),
             display: message.display.clone(),
         });

@@ -24,14 +24,13 @@ use tempfile::TempDir;
 use super::support::{
     StubDoctorRunner, TestHarness, assert_restarted_pong_updates, command_names,
     connect_compact_and_prompt_plugins, connect_dash_display_plugin,
-    connect_restartable_helper_plugin, make_test_model_resolver, make_test_skills,
-    make_two_provider_model_resolver, send_prompt_and_read_reply,
+    connect_restartable_helper_plugin, make_test_model_resolver, make_two_provider_model_resolver,
+    send_prompt_and_read_reply,
 };
 
 #[tokio::test]
 async fn available_commands_update_emitted_across_lifecycle_and_plugin_restart() -> Result<()> {
     let dir = TempDir::new()?;
-    let skills = make_test_skills(dir.path(), true)?;
     let plugins = Arc::new(PluginManager::from_clients(vec![
         connect_restartable_helper_plugin().await,
     ]));
@@ -53,7 +52,6 @@ async fn available_commands_update_emitted_across_lifecycle_and_plugin_restart()
         let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
             .wire(Arc::clone(&wire))
             .build()
-            .with_skills(Arc::clone(&skills))
             .with_plugins(Arc::clone(&plugins));
         let mut session = AcpSession::new(agent);
         if attach_doctor_cb.load(std::sync::atomic::Ordering::SeqCst) {
@@ -78,8 +76,7 @@ async fn available_commands_update_emitted_across_lifecycle_and_plugin_restart()
             "effort",
             "helper:ping",
             "mode",
-            "model",
-            "review"
+            "model"
         ]
     );
 
@@ -491,14 +488,12 @@ async fn in_flight_compact_allows_immediate_commands_and_cancellation() -> Resul
 }
 
 #[tokio::test]
-async fn queued_compact_skill_plugin_prompt_and_path_passthrough() -> Result<()> {
+async fn queued_compact_plugin_prompt_and_path_passthrough() -> Result<()> {
     let dir = TempDir::new()?;
-    let skills = make_test_skills(dir.path(), false)?;
     let plugins = connect_compact_and_prompt_plugins().await;
     let wire = Arc::new(ScriptedWire::from_turns([
         text_turn("turn 1 reply"),
         text_turn("turn 2 reply"),
-        text_turn("skill reply"),
         text_turn("plugin prompt reply"),
         text_turn("path reply"),
     ]));
@@ -517,7 +512,6 @@ async fn queued_compact_skill_plugin_prompt_and_path_passthrough() -> Result<()>
             .wire(Arc::clone(&wire_dyn))
             .config(cfg)
             .build()
-            .with_skills(Arc::clone(&skills))
             .with_plugins(Arc::clone(&plugins));
         Ok(AcpSession::new(agent))
     });
@@ -543,15 +537,10 @@ async fn queued_compact_skill_plugin_prompt_and_path_passthrough() -> Result<()>
     for (id, prompt, expected_reply) in [
         (
             5,
-            json!([{ "type": "text", "text": "/review src/lib.rs" }, image.clone()]),
-            "skill reply",
-        ),
-        (
-            6,
             json!([{ "type": "text", "text": "/helper:draft release notes" }, image]),
             "plugin prompt reply",
         ),
-        (7, json!("/Users/example/path"), "path reply"),
+        (6, json!("/Users/example/path"), "path reply"),
     ] {
         harness.send_prompt(id, &session_id, prompt).await?;
         assert_eq!(
@@ -562,19 +551,8 @@ async fn queued_compact_skill_plugin_prompt_and_path_passthrough() -> Result<()>
     }
 
     let recorded = wire.recorded_requests();
-    assert_eq!(recorded.len(), 5);
-    let skill_msg = recorded[2].messages.last().expect("skill user message");
-    assert_eq!(skill_msg.content.len(), 2);
-    assert!(matches!(
-        &skill_msg.content[0],
-        ContentBlock::Text { text } if text.contains("Check correctness and edge cases.") && text.contains("src/lib.rs")
-    ));
-    assert!(matches!(
-        &skill_msg.content[1],
-        ContentBlock::Attachment { media_type, .. } if media_type == "image/png"
-    ));
-
-    let plugin_msg = recorded[3].messages.last().expect("plugin user message");
+    assert_eq!(recorded.len(), 4);
+    let plugin_msg = recorded[2].messages.last().expect("plugin user message");
     assert_eq!(plugin_msg.content.len(), 2);
     assert!(matches!(
         &plugin_msg.content[0],
@@ -586,7 +564,7 @@ async fn queued_compact_skill_plugin_prompt_and_path_passthrough() -> Result<()>
     ));
 
     assert_eq!(
-        recorded[4]
+        recorded[3]
             .messages
             .last()
             .expect("path user message")
@@ -596,7 +574,7 @@ async fn queued_compact_skill_plugin_prompt_and_path_passthrough() -> Result<()>
         }]
     );
 
-    harness.send_rpc(8, "shutdown", None).await?;
-    assert_eq!(harness.read().await?["id"], 8);
+    harness.send_rpc(7, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 7);
     harness.finish().await
 }

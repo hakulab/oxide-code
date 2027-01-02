@@ -726,6 +726,7 @@ async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_comma
         description: "Usage statistics".to_owned(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let plugin = Arc::new(
         ScriptedPlugin::new(manifest)

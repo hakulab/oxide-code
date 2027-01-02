@@ -27,7 +27,6 @@ use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::{ForkPoint, RewindTarget, SessionStore};
-use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
@@ -527,54 +526,74 @@ fn post_compaction_fork_and_rewind_before_user_message_reload_history_from_sqlit
     );
 }
 
+async fn post_tool_tag_probe_plugin(
+    seen_post_tags: Arc<Mutex<Vec<Vec<String>>>>,
+) -> Arc<crate::plugin::PluginClient> {
+    let mut hook_manifest = test_manifest("skills-hook");
+    hook_manifest
+        .hooks
+        .push(crate::plugin::PluginHookSubscription {
+            event: HookEvent::PostToolUse,
+            matchers: Vec::new(),
+            on_error: crate::hooks::HookErrorPolicy::Allow,
+            stage: None,
+        });
+    Arc::new(
+        ScriptedPlugin::new(hook_manifest)
+            .on_request("hook/invoke", move |params| {
+                let active: Vec<String> = params["active_context_tags"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                seen_post_tags
+                    .lock()
+                    .expect("lock seen_post_tags")
+                    .push(active.clone());
+                if active.iter().any(|tag| tag == "skill:pinned-write") {
+                    ScriptedReply::Result(json!({}))
+                } else {
+                    ScriptedReply::Result(json!({
+                        "systemMessage": "PINNED_BODY",
+                        "hookSpecificOutput": { "contextTags": ["skill:pinned-write"] }
+                    }))
+                }
+            })
+            .connect()
+            .await
+            .expect("connect hook plugin"),
+    )
+}
+
 #[tokio::test]
-async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_active_and_matchers()
-{
+async fn auto_compact_preserves_preloaded_context_tags_and_refreshes_system_prompt() {
     let dir = tempdir().expect("create tempdir");
-    let skills_root = dir.path().join("skills");
-    let always_dir = skills_root.join("always-on");
-    let pinned_dir = skills_root.join("pinned-write");
-    std::fs::create_dir_all(&always_dir).expect("create always skill dir");
-    std::fs::create_dir_all(&pinned_dir).expect("create pinned skill dir");
-    std::fs::write(
-        always_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: always-on
-            description: Always active skill
-            activation: always
-            ---
-            ALWAYS_BODY
-        "},
-    )
-    .expect("write always-on skill");
-    std::fs::write(
-        pinned_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: pinned-write
-            description: Pinned and tool-matched skill
-            on-tools:
-              - write
-            ---
-            PINNED_BODY
-        "},
-    )
-    .expect("write pinned-write skill");
-    let skills = Arc::new(SkillRegistry::discover(&[skills_root]));
-    assert_eq!(skills.always_active().len(), 1);
 
     let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("initial-sys".to_owned());
-    cfg.pinned_skills = vec![
-        "always-on".to_owned(),
-        "pinned-write".to_owned(),
-        "pinned-write".to_owned(),
-        "missing-skill".to_owned(),
+    cfg.preloaded_context_tags = vec![
+        "skill:always-on".to_owned(),
+        "skill:pinned-write".to_owned(),
     ];
+
+    let seen_post_tags = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let hook_plugin = post_tool_tag_probe_plugin(Arc::clone(&seen_post_tags)).await;
 
     let wire = Arc::new(ScriptedWire::from_turns([
         high_usage_write_turn("out.txt"),
+        events_turn([
+            ResponseEvent::ToolCall {
+                id: "c_post".to_owned(),
+                name: "write".to_owned(),
+                arguments: json!({ "path": "out2.txt", "content": "after" }),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
         text_turn("All done."),
     ]));
     let plugins = compactor_plugin("## Goal\nCompacted summary").await;
@@ -583,8 +602,11 @@ async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_a
         .tools(stub_file_tools_registry())
         .config(cfg)
         .build()
-        .with_skills(skills)
+        .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![hook_plugin]))
         .with_plugins(plugins)
+        .with_permission_handler(Arc::new(super::FixedPermissionHandler(
+            crate::hooks::PermissionDecision::Allow,
+        )))
         .with_system_refresher(Arc::new(|_| (Some("fresh-sys".to_owned()), None)));
 
     let events: Vec<AgentEvent> = agent
@@ -599,13 +621,22 @@ async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_a
         .collect()
         .await;
 
-    let tool_result = events.iter().find_map(|event| match event {
-        AgentEvent::ToolResult { content, .. } => Some(content.as_str()),
-        _ => None,
-    });
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 2);
+    for (result, is_error) in tool_results {
+        assert!(!is_error, "write tool should succeed: {result}");
+        assert!(
+            !result.contains("PINNED_BODY"),
+            "hook should see preloaded context tag before and after compaction: {result}"
+        );
+    }
+    let observed = seen_post_tags.lock().expect("lock seen_post_tags");
+    assert_eq!(observed.len(), 2);
     assert!(
-        !tool_result.unwrap_or_default().contains("PINNED_BODY"),
-        "matcher should not re-inject already pinned skill into tool result"
+        observed
+            .iter()
+            .all(|tags| tags.iter().any(|tag| tag == "skill:pinned-write")),
+        "both pre- and post-compaction PostToolUse hooks must see skill:pinned-write: {observed:?}"
     );
     assert!(events.iter().any(|e| matches!(
         e,
@@ -616,24 +647,79 @@ async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_a
     )));
 
     let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
+    assert_eq!(requests[1].system.as_deref(), Some("fresh-sys"));
+    assert_eq!(requests[2].system.as_deref(), Some("fresh-sys"));
+}
 
-    let first_sys = requests[0].system.as_deref().expect("turn 1 system");
-    assert_eq!(
-        first_sys.matches("ALWAYS_BODY").count(),
-        0,
-        "preloaded always-active skill should not be duplicated by pinned_skills"
-    );
-    assert_eq!(first_sys.matches("PINNED_BODY").count(), 1);
+#[tokio::test]
+async fn agent_pre_compact_forwards_prefix_tags_and_pinned_context_and_attaches_preserved_block() {
+    let dir = tempdir().expect("create tempdir");
+    let captured = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let captured_cb = Arc::clone(&captured);
 
-    let second_sys = requests[1].system.as_deref().expect("turn 2 system");
-    assert!(second_sys.contains("fresh-sys"));
-    assert_eq!(
-        second_sys.matches("ALWAYS_BODY").count(),
-        0,
-        "preloaded always-active skill should stay deduplicated after compaction"
+    let mut hook_manifest = test_manifest("skills-compact");
+    hook_manifest
+        .hooks
+        .push(crate::plugin::PluginHookSubscription {
+            event: HookEvent::PreCompact,
+            matchers: Vec::new(),
+            on_error: crate::hooks::HookErrorPolicy::Allow,
+            stage: None,
+        });
+    let hook_plugin = Arc::new(
+        ScriptedPlugin::new(hook_manifest)
+            .on_request("hook/invoke", move |params| {
+                captured_cb.lock().expect("lock captured").push(params);
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "preservedContext": "<active-skills>\n<skill name=\"rust\">\nBody\n</skill>\n</active-skills>",
+                        "preservedContextTags": ["skill:rust"]
+                    }
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect pre-compact plugin"),
     );
-    assert_eq!(second_sys.matches("PINNED_BODY").count(), 1);
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.compaction.keep_recent_tokens = 1;
+    cfg.pinned_context = vec!["review".to_owned()];
+
+    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::new(ScriptedWire::from_turns([])))
+        .config(cfg)
+        .build()
+        .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![hook_plugin]))
+        .with_plugins(plugins);
+
+    let mut history = vec![
+        Message::user("first turn").with_context_tags(vec!["skill:rust".to_owned()]),
+        Message::assistant("first reply"),
+        Message::user("recent turn"),
+        Message::assistant("recent reply"),
+    ];
+    let outcome = agent
+        .compact(&mut history, CompactionTrigger::Manual, None)
+        .await
+        .expect("manual compaction succeeds");
+
+    let recorded = captured.lock().expect("lock captured");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["active_context_tags"], json!(["skill:rust"]));
+    assert_eq!(recorded[0]["pinned_context"], json!(["review"]));
+    assert_eq!(outcome.preserved_context_tags, vec!["skill:rust"]);
+    assert!(outcome.summary.contains("<active-skills>"));
+    assert_eq!(
+        history[0].content,
+        vec![crate::message::ContentBlock::Text {
+            text: outcome.summary.clone(),
+        }]
+    );
+    assert_eq!(history[0].context_tags, vec!["skill:rust"]);
 }
 
 #[test]
@@ -1107,25 +1193,8 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
 }
 
 #[tokio::test]
-async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_or_session_context()
-{
+async fn auto_compact_without_system_refresher_does_not_duplicate_session_context() {
     let dir = tempdir().expect("create tempdir");
-    let skill_dir = dir.path().join("skills").join("pinned-skill");
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: pinned-skill
-            description: Pinned skill for compaction regression test
-            on-tools:
-              - write
-            ---
-            PINNED_SKILL_BODY_MARKER
-        "},
-    )
-    .expect("write skill");
-    let skills = Arc::new(SkillRegistry::discover(&[dir.path().join("skills")]));
 
     let wire = Arc::new(ScriptedWire::from_turns([
         high_usage_write_turn("startup.txt"),
@@ -1140,7 +1209,7 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
 
     let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("STATIC_BASE_SYSTEM".into());
-    cfg.pinned_skills = vec!["pinned-skill".into()];
+    cfg.preloaded_context_tags = vec!["skill:pinned-skill".into()];
     cfg.session_mode = SessionMode::Yolo;
 
     let agent = AgentTestBuilder::new(dir.path())
@@ -1148,7 +1217,6 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
         .tools(stub_file_tools_registry())
         .config(cfg)
         .build()
-        .with_skills(skills)
         .with_hooks(hooks)
         .with_plugins(compactor_plugin("## Goal\nCompacted summary").await);
 
@@ -1175,20 +1243,11 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
     assert!(!tool_results[0].1);
     assert!(!tool_results[1].1);
     assert!(tool_results[1].0.contains("Wrote after-compact.txt"));
-    assert!(
-        !tool_results[1].0.contains("PINNED_SKILL_BODY_MARKER"),
-        "pinned skill must stay marked loaded after compaction without a system refresher"
-    );
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 3);
     let turn2_sys = requests[1].system.as_deref().expect("turn 2 system");
     assert!(turn2_sys.contains("STATIC_BASE_SYSTEM"));
-    assert_eq!(
-        turn2_sys.matches("PINNED_SKILL_BODY_MARKER").count(),
-        1,
-        "pinned skill must not be duplicated when system_refresher is None"
-    );
     assert_eq!(
         turn2_sys.matches("STARTUP_PACKET_MARKER").count(),
         1,

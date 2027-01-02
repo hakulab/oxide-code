@@ -55,24 +55,25 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ### Plugins
 
-| Document                                         | Topic                                                                              |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| [Official Plugins]                               | Shipped official plugins, installation, and auto-enable rules                      |
-| [Plugin Protocol]                                | Stdio NDJSON-RPC 2.0 plugin transport, lifecycle, and callbacks                    |
-| [Plugin Methods]                                 | Host-to-plugin capability request and response schemas                             |
-| [Plugin Callbacks]                               | Plugin-to-host `host/*` callback request and response schemas                      |
-| [Plugin UI]                                      | Shared render context, ANSI statusline and views, and tool cards                   |
-| [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | OpenAI ChatGPT / Codex OAuth 2.0 + PKCE and headless device-code authentication    |
-| [`ox-plugin-catalog`][ox-plugin-catalog]         | Dynamic `models.dev` and `/v1/models` catalog sync and `/models` slash command     |
-| [`ox-plugin-compaction`][ox-plugin-compaction]   | Summarization, file tracking, and prompt config                                    |
-| [`ox-plugin-goal`][ox-plugin-goal]               | Per-session autonomous goal loops and single-turn completeness gates               |
-| [`ox-plugin-guard`][ox-plugin-guard]             | Declarative TOML prompt and agent lifecycle hooks                                  |
-| [`ox-plugin-mcp`][ox-plugin-mcp]                 | Stdio and Streamable HTTP MCP bridge configuration                                 |
-| [`ox-plugin-memory`][ox-plugin-memory]           | External multi-harness persistent memory plugin (`hakulab/agent-memory`)           |
-| [`ox-plugin-schedule`][ox-plugin-schedule]       | One-shot timers, fixed intervals, timezone-aware cron, and deferred wake-up tools  |
-| [`ox-plugin-stats`][ox-plugin-stats]             | Hook-based telemetry (`TurnEnd` / `PostToolUse` → `stats.db`) and `/stats` reports |
-| [`ox-plugin-statusline`][ox-plugin-statusline]   | Shared daemon, styles, segments, and CLI / RPC                                     |
-| [`ox-plugin-tools`][ox-plugin-tools]             | Core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools                     |
+| Document                                         | Topic                                                                                                |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| [Official Plugins]                               | Shipped official plugins, installation, and auto-enable rules                                        |
+| [Plugin Protocol]                                | Stdio NDJSON-RPC 2.0 plugin transport, lifecycle, and callbacks                                      |
+| [Plugin Methods]                                 | Host-to-plugin capability request and response schemas                                               |
+| [Plugin Callbacks]                               | Plugin-to-host `host/*` callback request and response schemas                                        |
+| [Plugin UI]                                      | Shared render context, ANSI statusline and views, and tool cards                                     |
+| [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | OpenAI ChatGPT / Codex OAuth 2.0 + PKCE and headless device-code authentication                      |
+| [`ox-plugin-catalog`][ox-plugin-catalog]         | Dynamic `models.dev` and `/v1/models` catalog sync and `/models` slash command                       |
+| [`ox-plugin-compaction`][ox-plugin-compaction]   | Summarization, file tracking, and prompt config                                                      |
+| [`ox-plugin-goal`][ox-plugin-goal]               | Per-session autonomous goal loops and single-turn completeness gates                                 |
+| [`ox-plugin-guard`][ox-plugin-guard]             | Declarative TOML prompt and agent lifecycle hooks                                                    |
+| [`ox-plugin-mcp`][ox-plugin-mcp]                 | Stdio and Streamable HTTP MCP bridge configuration                                                   |
+| [`ox-plugin-memory`][ox-plugin-memory]           | External multi-harness persistent memory plugin (`hakulab/agent-memory`)                             |
+| [`ox-plugin-schedule`][ox-plugin-schedule]       | One-shot timers, fixed intervals, timezone-aware cron, and deferred wake-up tools                    |
+| [`ox-plugin-skills`][ox-plugin-skills]           | `SKILL.md` discovery, `load_skill`, `/skills`, inline `$skill` triggers, and compaction preservation |
+| [`ox-plugin-stats`][ox-plugin-stats]             | Hook-based telemetry (`TurnEnd` / `PostToolUse` → `stats.db`) and `/stats` reports                   |
+| [`ox-plugin-statusline`][ox-plugin-statusline]   | Shared daemon, styles, segments, and CLI / RPC                                                       |
+| [`ox-plugin-tools`][ox-plugin-tools]             | Core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools                                       |
 
 ## Architecture
 
@@ -113,6 +114,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [ox-plugin-mcp]: ../plugins/ox-plugin-mcp/README.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
 [ox-plugin-schedule]: ../plugins/ox-plugin-schedule/README.md
+[ox-plugin-skills]: ../plugins/ox-plugin-skills/README.md
 [ox-plugin-stats]: ../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md

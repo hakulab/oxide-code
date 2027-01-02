@@ -28,11 +28,11 @@ flowchart TD
 ```
 
 1. Trigger automatically when context usage crosses the configured threshold (when `[compaction].enabled = true`), or manually via `/compact`.
-2. Run `PreCompact` hooks to gather optional guidance.
+2. Run `PreCompact` hooks to gather optional guidance, `preservedContext`, and `preservedContextTags`.
 3. Walk backward to find a safe user-turn cut point.
-4. Rebuild active on-demand skills (`<active-skills>`) and collect recent subagent outputs from structured prior metadata and compacted turns, while reading plain `previous_summary`, `previous_modified_files`, and `previous_read_files` from host-tracked compaction metadata.
+4. Collect recent subagent outputs from structured prior metadata and compacted turns, while reading plain `previous_summary`, `previous_modified_files`, and `previous_read_files` from host-tracked compaction metadata.
 5. Dispatch `compaction/compact` to the active compaction plugin to summarize the older turns and extract structured file lists.
-6. Persist the plain Markdown summary and structured metadata in session storage, render the `<compaction-summary>` XML envelope one-way from that metadata with sections for modified and read files, active skills, subagent outputs, and the archived transcript, and refresh the system prompt with pinned skills and `SessionStart` context.
+6. Persist the plain Markdown summary and structured metadata in session storage, render the `<compaction-summary>` XML envelope one-way from that metadata with sections for modified and read files, optional `PreCompact` preserved context, subagent outputs, and the archived transcript, and refresh the system prompt with plugin prompt sections and `SessionStart` context.
 
 ## Triggers
 
@@ -81,12 +81,12 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 - **System prompt**: Compaction refreshes [system prompt sections][System Prompt], `AGENTS.md`, and `always` [skills][Skills] from disk. Compaction reloads pinned profile skills the next time the system prompt is built. It reuses the session's cached `SessionStart` hook context. These instructions stay outside the compacted message history.
 
-- **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
+- **Active on-demand skills (`<active-skills>`)**: Rebuilt by `ox-plugin-skills` during `PreCompact` and wrapped directly inside `<compaction-summary>`:
 
-  1. Collects host-tracked skill names recorded on compacted messages and any prior compaction summary, then reloads the skills from disk, skipping `always` and pinned skills already in the system prompt.
-  2. Shares the preserved-skills character budget across reloaded skill bodies, keeping small skills intact, truncating oversized skills to fit, and replacing skills below the minimum preserved-skill floor with `load_skill("<name>")` pointers.
+  1. Collects host-tracked `active_context_tags` recorded on compacted messages and any prior compaction summary, then reloads matching skills from disk, skipping `always` and `pinned_context` skills already in the system prompt.
+  2. Shares the preserved-skills character budget across reloaded skill bodies, keeping small skills intact, truncating oversized skills to fit, and replacing skills below the minimum preserved-skill floor with `load_skill("<name>")` pointers, returning the block in `preservedContext` and its tags in `preservedContextTags`.
 
-  After compaction, matcher deduplication is rebuilt from `always` skills, pinned skills, and host-tracked skills recorded on kept post-compaction turns (skipping the leading `<compaction-summary>`). Compacted-away `on-files` and `on-tools` skills re-fire when matching activity recurs, while skills recorded on kept recent turns stay deduplicated.
+  After compaction, `active_context_tags` deduplication is rebuilt from startup `preloaded_context_tags` and tags recorded on kept post-compaction turns (skipping the leading `<compaction-summary>`). Compacted-away `on-files` and `on-tools` skills re-fire when matching activity recurs, while skills recorded on kept recent turns stay deduplicated.
 
 - **Recent subagent outputs (`<subagent-outputs>`)**: Collected structurally by the host and rendered one-way inside `<compaction-summary>`:
 

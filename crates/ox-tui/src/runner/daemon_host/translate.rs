@@ -494,12 +494,14 @@ fn translate_available_commands_update(
                 .and_then(|meta| meta.get("requiresArgs"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let inline_trigger = meta.and_then(|meta| trimmed_non_empty(meta, "inlineTrigger"));
             Some(DaemonCommandSpec {
                 name,
                 description,
                 usage,
                 requires_args,
                 plugin_target,
+                inline_trigger,
             })
         })
         .collect();

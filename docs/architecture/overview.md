@@ -15,6 +15,7 @@ Domain capabilities run out of process as [plugins][Official Plugins]. See [Arch
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `crates/ox-sys`          | Leaf crate providing Unix OS primitives: environment helpers, filesystem helpers, process-group lifecycle management, OS sandboxing, Unix domain socket helpers, synchronization helpers, and XDG directory resolution. |
 | `crates/ox-oauth`        | Leaf crate providing shared OAuth 2.0 / PKCE primitives, endpoint URL validation, loopback callback server, token refresh helpers, and file-locked JSON token store with no `ox-core` or `reqwest` dependency.          |
+| `crates/ox-frontmatter`  | Leaf crate providing YAML 1.2 frontmatter parsing for Markdown documents with no `ox-core` or `ox-protocol` dependency.                                                                                                 |
 | `crates/ox-jsonrpc`      | Protocol-agnostic leaf crate providing JSON-RPC 2.0 wire types and NDJSON async framing helpers.                                                                                                                        |
 | `crates/ox-protocol`     | Wire DTO leaf crate providing shared plugin, tool display, and TUI plugin protocol types with no `ox-core`, `tokio`, or `ratatui` dependency.                                                                           |
 | `crates/ox-core`         | Frontend-agnostic core library: message types, provider configuration, wire adapters, tool registry, and extension hosts.                                                                                               |
@@ -70,6 +71,7 @@ flowchart TB
     ox_protocol["crates/ox-protocol"] --> ox_jsonrpc["crates/ox-jsonrpc"]
     ox_sys["crates/ox-sys"] --> ox_protocol
     ox_oauth["crates/ox-oauth"] --> ox_sys
+    ox_frontmatter["crates/ox-frontmatter"]
     ox_tui_ansi["crates/ox-tui-ansi"]
   end
 
@@ -89,6 +91,7 @@ flowchart TB
 - [`ox-core`][ox-core] runs sessions independently of the CLI and frontends.
 - [`ox-sys`][ox-sys] provides Unix OS primitives without depending on `ox-core`.
 - [`ox-oauth`][ox-oauth] provides shared OAuth 2.0 / PKCE helpers, endpoint URL validation, a loopback callback listener, and a file-locked JSON token store without depending on `ox-core` or `reqwest`.
+- [`ox-frontmatter`][ox-frontmatter] parses YAML 1.2 frontmatter from Markdown documents without depending on `ox-core` or `ox-protocol`.
 - [`ox-tui-ansi`][ox-tui-ansi] and [`ox-tui-svg`][ox-tui-svg] render Ratatui buffers independently of the rest of the workspace.
 - [`ox-protocol`][ox-protocol] defines wire types independently of `ox-core`. The core passes tool `display` and plugin `view` payloads through as opaque JSON for frontends to decode and clamp. See [Plugin Protocol] and [Plugin UI].
 - [`ox-jsonrpc`][ox-jsonrpc] handles JSON-RPC framing independently of the application protocols.
@@ -101,6 +104,7 @@ flowchart TB
 [ox-acp]: ../../crates/ox-acp/Cargo.toml
 [ox-core]: ../../crates/ox-core/Cargo.toml
 [ox-daemon]: ../../crates/ox-daemon/Cargo.toml
+[ox-frontmatter]: ../../crates/ox-frontmatter/Cargo.toml
 [ox-jsonrpc]: ../../crates/ox-jsonrpc/Cargo.toml
 [ox-oauth]: ../../crates/ox-oauth/Cargo.toml
 [ox-protocol]: ../../crates/ox-protocol/Cargo.toml

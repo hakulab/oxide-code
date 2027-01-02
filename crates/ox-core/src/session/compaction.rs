@@ -21,10 +21,10 @@ pub struct CompactionInsert<'a> {
     pub summary: &'a str,
     /// Compaction trigger (`"manual"` or `"auto"`).
     pub trigger: &'a str,
-    /// Host-tracked on-demand skills carried forward.
-    pub active_skills: &'a [String],
-    /// Pre-formatted `<active-skills>` XML block carried forward, if any.
-    pub active_skills_block: Option<&'a str>,
+    /// Host-tracked context tags carried forward.
+    pub preserved_context_tags: &'a [String],
+    /// Pre-formatted preserved context block carried forward, if any.
+    pub preserved_context: Option<&'a str>,
     /// Inclusive `(start_seq, end_seq)` range covered by the archived transcript.
     pub archived_seq_range: Option<(i64, i64)>,
     /// Preserved non-error subagent outputs.
@@ -269,7 +269,7 @@ fn insert_compaction_row(
     insert: &CompactionInsert<'_>,
     now: i64,
 ) -> Result<CompactionRecord, SessionError> {
-    let active_skills_json = serde_json::to_string(insert.active_skills)?;
+    let active_skills_json = serde_json::to_string(insert.preserved_context_tags)?;
     let subagent_outputs_json = serde_json::to_string(insert.subagent_outputs)?;
     let modified_files_json = serde_json::to_string(insert.modified_files)?;
     let read_files_json = serde_json::to_string(insert.read_files)?;
@@ -293,7 +293,7 @@ fn insert_compaction_row(
             active_skills_json,
             archived_start_seq,
             archived_end_seq,
-            insert.active_skills_block,
+            insert.preserved_context,
             subagent_outputs_json,
             modified_files_json,
             read_files_json,
@@ -308,10 +308,10 @@ fn insert_compaction_row(
         up_to_seq,
         summary: insert.summary.to_owned(),
         trigger: insert.trigger.to_owned(),
-        active_skills: insert.active_skills.to_vec(),
+        preserved_context_tags: insert.preserved_context_tags.to_vec(),
         archived_start_seq,
         archived_end_seq,
-        active_skills_block: insert.active_skills_block.map(ToOwned::to_owned),
+        preserved_context: insert.preserved_context.map(ToOwned::to_owned),
         subagent_outputs: insert.subagent_outputs.to_vec(),
         modified_files: insert.modified_files.to_vec(),
         read_files: insert.read_files.to_vec(),
@@ -376,7 +376,7 @@ fn read_compaction_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCompactio
 }
 
 fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, SessionError> {
-    let active_skills: Vec<String> = serde_json::from_str(&row.active_skills_raw)?;
+    let preserved_context_tags: Vec<String> = serde_json::from_str(&row.active_skills_raw)?;
     let subagent_outputs: Vec<CompactedSubagentOutput> =
         serde_json::from_str(&row.subagent_outputs_raw)?;
     let modified_files: Vec<String> = serde_json::from_str(&row.modified_files_raw)?;
@@ -387,10 +387,10 @@ fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, Sess
         up_to_seq: row.up_to_seq,
         summary: row.summary,
         trigger: row.trigger,
-        active_skills,
+        preserved_context_tags,
         archived_start_seq: row.archived_start_seq,
         archived_end_seq: row.archived_end_seq,
-        active_skills_block: row.active_skills_block,
+        preserved_context: row.active_skills_block,
         subagent_outputs,
         modified_files,
         read_files,

@@ -123,6 +123,7 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
     let prompt_params = PromptSectionsParams {
         cwd: app.cwd().map(PathBuf::from),
         trusted,
+        pinned_context: Vec::new(),
     };
     let tx = tx.clone();
     tokio::spawn(async move {
@@ -245,31 +246,19 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
                 PluginCommandOutputMode::System => app.push_system_message(output.content),
 
                 PluginCommandOutputMode::Prompt => {
-                    if app.root_session().is_read_only() {
-                        app.push_notice(
-                            BUSY_COMMAND_NOTICE_KEY,
-                            NoticeSeverity::Warn,
-                            "Session is attached in read-only observer mode.",
-                        );
-                    } else if app.root_is_busy() {
-                        app.push_notice(
-                            BUSY_COMMAND_NOTICE_KEY,
-                            NoticeSeverity::Warn,
-                            "Cannot submit plugin prompt while the agent is busy.",
-                        );
-                    } else if app.is_loading_plugins() {
-                        app.queue_pending_submit(
-                            vec![ContentBlock::Text {
-                                text: output.content,
-                            }],
-                            Vec::new(),
-                            None,
-                        );
-                    } else {
-                        active_idle_compact.cancel_and_clear();
-                        let messages = app.submit_user_message(output.content, Vec::new());
-                        start_agent_turn(app, messages, active_turn, host).await;
-                    }
+                    apply_prompt_plugin_output(
+                        app,
+                        PromptPluginSubmission {
+                            command: &outcome.command,
+                            args: &outcome.args,
+                            content: output.content,
+                            context_tags: output.context_tags,
+                        },
+                        active_turn,
+                        active_idle_compact,
+                        host,
+                    )
+                    .await;
                 }
             }
         }
@@ -282,6 +271,58 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
         }
     }
     false
+}
+
+struct PromptPluginSubmission<'a> {
+    command: &'a str,
+    args: &'a str,
+    content: String,
+    context_tags: Vec<String>,
+}
+
+async fn apply_prompt_plugin_output<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    submission: PromptPluginSubmission<'_>,
+    active_turn: &mut ActiveTurn,
+    active_idle_compact: &mut ActiveBackgroundOp,
+    host: &mut H,
+) {
+    if app.root_session().is_read_only() {
+        app.push_notice(
+            BUSY_COMMAND_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "Session is attached in read-only observer mode.",
+        );
+    } else if app.root_is_busy() {
+        app.push_notice(
+            BUSY_COMMAND_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "Cannot submit plugin prompt while the agent is busy.",
+        );
+    } else {
+        let prefix = app.command_prefix();
+        let args_trimmed = submission.args.trim();
+        let display = if args_trimmed.is_empty() {
+            format!("{prefix}{}", submission.command)
+        } else {
+            format!("{prefix}{} {args_trimmed}", submission.command)
+        };
+        let content_blocks = vec![ContentBlock::Text {
+            text: submission.content,
+        }];
+        let display_content = Some(vec![ContentBlock::Text { text: display }]);
+        if app.is_loading_plugins() {
+            app.queue_pending_submit(content_blocks, submission.context_tags, display_content);
+        } else {
+            active_idle_compact.cancel_and_clear();
+            let messages = app.submit_user_blocks_with_display(
+                content_blocks,
+                submission.context_tags,
+                display_content,
+            );
+            start_agent_turn(app, messages, active_turn, host).await;
+        }
+    }
 }
 
 pub(super) fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)
@@ -391,7 +432,7 @@ pub(in crate::runner) async fn apply_plugin_load_outcome<B, H>(
     {
         let messages = app.submit_user_blocks_with_display(
             pending.content,
-            pending.loaded_skills,
+            pending.context_tags,
             pending.display_content,
         );
         start_agent_turn(app, messages, active_turn, host).await;
@@ -615,6 +656,7 @@ pub(in crate::runner) fn spawn_service_restart<B, H>(
     let prompt_params = PromptSectionsParams {
         cwd: app.cwd().map(PathBuf::from),
         trusted: app.workspace_trusted(),
+        pinned_context: Vec::new(),
     };
     app.begin_service_restart(plugin.clone(), service.clone());
     let tx = tx.clone();

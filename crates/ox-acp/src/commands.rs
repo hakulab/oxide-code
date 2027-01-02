@@ -1,7 +1,6 @@
 //! ACP `available_commands_update` wire DTOs and headless slash-command helpers.
 
 use std::future::Future;
-use std::sync::Arc;
 
 use ox_core::client::format_reasoning_effort_unsupported;
 use ox_core::commands::{HeadlessCommandCatalog, collect_plugin_commands};
@@ -44,6 +43,8 @@ pub(crate) struct AvailableCommandMeta {
     pub(crate) command: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) requires_args: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) inline_trigger: Option<String>,
 }
 
 /// Converts a deterministic [`HeadlessCommandCatalog`] into ACP `availableCommands` wire entries.
@@ -57,11 +58,13 @@ pub(crate) fn available_commands_from_catalog(
         .map(|spec| {
             let plugin_target = spec.plugin_target();
             let meta =
-                (plugin_target.is_some() || spec.requires_args).then(|| AvailableCommandMeta {
-                    plugin: plugin_target.map(|target| target.plugin.clone()),
-                    command: plugin_target.map(|target| target.command.clone()),
-                    requires_args: spec.requires_args,
-                });
+                (plugin_target.is_some() || spec.requires_args || spec.inline_trigger.is_some())
+                    .then(|| AvailableCommandMeta {
+                        plugin: plugin_target.map(|target| target.plugin.clone()),
+                        command: plugin_target.map(|target| target.command.clone()),
+                        requires_args: spec.requires_args,
+                        inline_trigger: spec.inline_trigger.clone(),
+                    });
             AvailableCommand {
                 name: spec.name.clone(),
                 description: spec.description.clone(),
@@ -90,15 +93,13 @@ pub(crate) fn build_session_commands(
     session: &AcpSession,
 ) -> impl Future<Output = (HeadlessCommandCatalog, Value)> + Send + 'static {
     let has_doctor = session.doctor_runner().is_some();
-    let skills = Arc::clone(session.agent().skills());
     let plugins = session.agent().plugins().cloned();
     async move {
         let plugin_commands = match plugins.as_deref() {
             Some(plugins) => collect_plugin_commands(plugins).await,
             None => Vec::new(),
         };
-        let catalog =
-            HeadlessCommandCatalog::build(has_doctor, Some(skills.as_ref()), &plugin_commands);
+        let catalog = HeadlessCommandCatalog::build(has_doctor, &plugin_commands);
         let available = available_commands_from_catalog(&catalog);
         let update = build_available_commands_update(&available);
         (catalog, update)
@@ -266,6 +267,7 @@ mod tests {
                         description: None,
                         required: false,
                     }],
+                    inline_trigger: None,
                 },
                 PluginCommand {
                     name: "deploy".to_owned(),
@@ -283,10 +285,11 @@ mod tests {
                             required: true,
                         },
                     ],
+                    inline_trigger: None,
                 },
             ],
         )];
-        let catalog = HeadlessCommandCatalog::build(false, None, &plugins);
+        let catalog = HeadlessCommandCatalog::build(false, &plugins);
         let commands = available_commands_from_catalog(&catalog);
 
         let context = commands

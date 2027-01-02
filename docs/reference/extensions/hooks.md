@@ -108,6 +108,8 @@ Optional and event-specific fields are omitted when absent:
 | `reason`                         | `PermissionRequest`, `PromptWait` (`"permission_confirm"`), `SessionEnd`                | Optional reason string (`"close"` on explicit session closure)                                                                                                      |
 | `permission_stage`               | `PermissionRequest`                                                                     | Active evaluation stage (`"policy"` or `"classifier"`)                                                                                                              |
 | `trigger`, `custom_instructions` | `PreCompact`                                                                            | Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions                                                                                         |
+| `active_context_tags`            | `UserPromptSubmit`, `PostToolUse`, `PreCompact`                                         | Active context tags recorded on uncompacted turns (and prior compaction summaries on `PreCompact`)                                                                  |
+| `pinned_context`                 | `PreCompact`                                                                            | Pinned context items configured on the active agent profile                                                                                                         |
 | `turn`                           | `TurnEnd`                                                                               | 1-based turn counter                                                                                                                                                |
 | `model`, `provider`              | `TurnEnd`                                                                               | Active wire model identifier and optional provider name                                                                                                             |
 | `usage`                          | `TurnEnd`                                                                               | Token counts (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`) and optional `cost_usd` when reported by the provider |
@@ -141,12 +143,19 @@ Execution proceeds. If stdout is a valid JSON object, `ox` reads `systemMessage`
     "permissionDecision": "allow",
     // PermissionRequest only
     "permissionDecisionReason": "Approved by local policy.",
+    // Optional context tags introduced by the hook (omitted when empty)
+    "contextTags": ["skill:rust"],
+    // PreCompact only: verbatim preserved block and its represented tags
+    "preservedContext": "<active-skills>...</active-skills>",
+    "preservedContextTags": ["skill:rust"],
   },
 }
 ```
 
 - `updatedInput` replaces the tool input JSON on `PreToolUse` and chains into subsequent matching hooks.
 - `permissionDecision` (`"allow"`, `"deny"`, or `"ask"`) and optional `permissionDecisionReason` are honored on `PermissionRequest`. When a hook returns no `permissionDecision`, the request falls through to the next matching hook and then to the unified permission gate (see [Permissions]).
+- `contextTags` records session-scoped context tags (such as `"skill:<name>"`) on the user or tool-result message so subsequent hooks can deduplicate injections.
+- `preservedContext` and `preservedContextTags` (honored on `PreCompact`) supply a verbatim block rendered inside `<compaction-summary>` and its persisted tags in compaction metadata.
 - `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
 - Plain text or empty stdout on exit `0` is ignored.
 

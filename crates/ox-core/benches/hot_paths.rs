@@ -222,7 +222,7 @@ fn sample_compaction_metadata() -> CompactionMetadata {
         summary: "## Goal\nRefactor streaming parsers.".to_owned(),
         archived_session_id: Some("bench-session".to_owned()),
         archived_seq_range: Some((0, 47)),
-        active_skills_block: None,
+        preserved_context: None,
         subagent_outputs: Vec::new(),
         modified_files,
         read_files,

@@ -51,6 +51,7 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) sandbox: SandboxConfig,
     pub(crate) user_skills_dir: Option<PathBuf>,
     pub(crate) package_skill_dirs: Vec<PathBuf>,
+    pub(crate) skill_inline_trigger: Option<String>,
     pub(crate) prompt_dirs: Vec<PathBuf>,
     pub(crate) instruction_files: Vec<PathBuf>,
 }
@@ -74,6 +75,8 @@ impl WorkspaceExtensions {
         let referenced_auth_plugins =
             crate::workspace::collect_referenced_auth_plugins(&cfg.providers);
 
+        let skill_inline_trigger = extract_skill_inline_trigger(&cfg.tui).map(str::to_owned);
+
         Ok(Self {
             hooks: std::mem::take(&mut cfg.hooks),
             max_stop_blocks: cfg.max_stop_blocks,
@@ -87,10 +90,18 @@ impl WorkspaceExtensions {
             sandbox: std::mem::take(&mut cfg.sandbox),
             user_skills_dir: loaded.skills_dir.take(),
             package_skill_dirs,
+            skill_inline_trigger,
             prompt_dirs,
             instruction_files,
         })
     }
+}
+
+pub(crate) fn extract_skill_inline_trigger(tui: &toml::Table) -> Option<&str> {
+    tui.get("input")
+        .and_then(|value| value.get("triggers"))
+        .and_then(|value| value.get("skill"))
+        .and_then(toml::Value::as_str)
 }
 
 #[derive(Debug, Default)]
@@ -171,7 +182,8 @@ impl ResolvedRuntime {
             reasoning_effort: self.model.reasoning_effort,
             system: system.or_else(|| profile.and_then(|p| p.system_prompt.clone())),
             system_breakdown: None,
-            pinned_skills: profile.map(|p| p.skills.clone()).unwrap_or_default(),
+            pinned_context: profile.map(|p| p.skills.clone()).unwrap_or_default(),
+            preloaded_context_tags: Vec::new(),
             max_turns: max_turns.or_else(|| profile.and_then(|p| p.max_turns)),
             max_stop_blocks: self
                 .extensions
@@ -1814,7 +1826,7 @@ mod tests {
             Some("Package reviewer prompt.")
         );
         assert_eq!(untrusted_cfg.max_turns, Some(6));
-        assert_eq!(untrusted_cfg.pinned_skills, vec!["rust".to_owned()]);
+        assert_eq!(untrusted_cfg.pinned_context, vec!["rust".to_owned()]);
         assert_eq!(
             untrusted.subagent.profiles["reviewer"]
                 .description
@@ -1869,7 +1881,7 @@ mod tests {
             Some("Project reviewer prompt.")
         );
         assert_eq!(trusted_cfg.max_turns, Some(4));
-        assert_eq!(trusted_cfg.pinned_skills, vec!["security".to_owned()]);
+        assert_eq!(trusted_cfg.pinned_context, vec!["security".to_owned()]);
         assert_eq!(
             trusted.subagent.profiles["reviewer"].description.as_deref(),
             Some("Project reviewer")

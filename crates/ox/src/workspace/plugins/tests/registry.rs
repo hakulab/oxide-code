@@ -2,92 +2,24 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use indoc::indoc;
 use ox_core::agent::{ASK_USER_TOOL_NAME, DEFAULT_MAX_STOP_BLOCKS};
 use ox_core::catalog::ModelCatalog;
 use ox_core::client::Wire;
 use ox_core::config::AgentProfile;
 use ox_core::hooks::HookRunner;
 use ox_core::plugin::PluginManifest;
-use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
-use ox_core::trust::TrustDecision;
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
 use super::super::{
     SessionToolOverlay, SubagentWiring, build_tool_registry, build_tool_registry_with_overlay,
 };
 use super::EmptyWire;
-use crate::workspace::prompt::discover_skills;
-
-#[tokio::test]
-async fn build_tools_and_plugins_registers_load_skill_only_when_skills_exist() {
-    let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
-
-    for has_skills in [false, true] {
-        let dir = TempDir::new().expect("create temp dir");
-        let skills = if has_skills {
-            let skill_dir = dir.path().join(".ox").join("skills").join("helper");
-            std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-            std::fs::write(
-                skill_dir.join("SKILL.md"),
-                indoc! {"
-                    ---
-                    name: helper
-                    description: Helper skill
-                    ---
-                    Help body.
-                "},
-            )
-            .expect("write SKILL.md");
-            discover_skills(dir.path(), TrustDecision::Allowed, None, &[])
-        } else {
-            Arc::new(SkillRegistry::default())
-        };
-
-        let hooks = HookRunner::new(Vec::new());
-        let resolver = stub_model_resolver(&wire);
-        let (tools, _spawner) = build_tool_registry(
-            &[],
-            &skills,
-            None,
-            SubagentWiring {
-                wire: &wire,
-                wire_model: TEST_MODEL,
-                max_turns: None,
-                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
-                max_parallel_tool_calls: None,
-                max_parallel_tool_calls_handle: None,
-                trusted: None,
-                hooks: &hooks,
-                model_resolver: resolver,
-                profiles: Arc::new(BTreeMap::new()),
-                permission_handler: None,
-                session_mode: None,
-                mailbox: None,
-                session_store: None,
-                team: None,
-            },
-        );
-
-        assert!(
-            tools.get("invoke_subagent").is_none(),
-            "has_skills={has_skills}"
-        );
-        assert_eq!(
-            tools.get("load_skill").is_some(),
-            has_skills,
-            "has_skills={has_skills}"
-        );
-    }
-}
 
 #[test]
 fn build_tool_registry_registers_invoke_subagent_only_when_profiles_exist() {
     let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
-    let skills = Arc::new(SkillRegistry::default());
     let hooks = HookRunner::new(Vec::new());
 
     for has_profiles in [false, true] {
@@ -99,7 +31,6 @@ fn build_tool_registry_registers_invoke_subagent_only_when_profiles_exist() {
 
         let (tools, _spawner) = build_tool_registry(
             &[],
-            &skills,
             None,
             SubagentWiring {
                 wire: &wire,
@@ -128,30 +59,24 @@ fn build_tool_registry_registers_invoke_subagent_only_when_profiles_exist() {
     }
 }
 
-#[test]
-fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
-    let dir = TempDir::new().expect("create temp dir");
-    let skill_dir = dir.path().join(".ox").join("skills").join("helper");
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: helper
-            description: Helper skill
-            ---
-            Help body.
-        "},
-    )
-    .expect("write SKILL.md");
-    let skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
+#[tokio::test]
+async fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
+    let read_only_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            tools: vec![stub_tool_def("read_plugin_tool", "read-only plugin tool")],
+            ..PluginManifest::new("ro-plugin", "0.1.0")
+        })
+        .connect()
+        .await
+        .expect("connect ro plugin"),
+    );
+    let clients = vec![Arc::clone(&read_only_plugin)];
     let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
     let hooks = HookRunner::new(Vec::new());
 
     let build_for_profile = |profile: &AgentProfile, mailbox| {
         build_tool_registry(
-            &[],
-            &skills,
+            &clients,
             Some(profile),
             SubagentWiring {
                 wire: &wire,
@@ -177,12 +102,12 @@ fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
     };
 
     let no_invoke_profile = AgentProfile {
-        tools: Some(vec!["load_skill".to_owned()]),
+        tools: Some(vec!["read_plugin_tool".to_owned()]),
         read_only: true,
         ..AgentProfile::default()
     };
     let (tools, _spawner) = build_for_profile(&no_invoke_profile, None);
-    assert!(tools.get("load_skill").is_some());
+    assert!(tools.get("read_plugin_tool").is_some());
     assert!(tools.get("invoke_subagent").is_none());
 
     let read_only_profile = AgentProfile {
@@ -194,7 +119,7 @@ fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
         &read_only_profile,
         Some(Arc::new(ox_core::mailbox::AgentMailbox::new())),
     );
-    assert!(tools.get("load_skill").is_some());
+    assert!(tools.get("read_plugin_tool").is_some());
     assert!(tools.get("list_peers").is_some());
     assert!(tools.get("invoke_subagent").is_none());
     assert!(tools.get("send_message").is_none());
@@ -204,15 +129,16 @@ fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
         ..AgentProfile::default()
     };
     let (tools, _spawner) = build_for_profile(&with_invoke_profile, None);
-    assert!(tools.get("load_skill").is_none());
+    assert!(tools.get("read_plugin_tool").is_none());
     assert!(tools.get("invoke_subagent").is_some());
+
+    _ = read_only_plugin.shutdown().await;
 }
 
 #[tokio::test]
 async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_before_profile_filter()
 {
     let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
-    let skills = Arc::new(SkillRegistry::default());
     let hooks = HookRunner::default();
 
     let workspace_manifest = PluginManifest {
@@ -274,7 +200,6 @@ async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_befo
 
     let (tools, _spawner) = build_tool_registry_with_overlay(
         &[Arc::clone(&workspace_plugin)],
-        &skills,
         Some(&profile),
         Some(&overlay),
         SubagentWiring {

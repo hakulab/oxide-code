@@ -276,6 +276,7 @@ impl McpBridge {
                             mode: PluginCommandOutputMode::Markdown,
                             view: None,
                             manifest: None,
+                            context_tags: Vec::new(),
                         });
                     }
                 }
@@ -303,6 +304,7 @@ impl McpBridge {
                     mode: PluginCommandOutputMode::Markdown,
                     view: None,
                     manifest: Some(manifest),
+                    context_tags: Vec::new(),
                 })
             }
 
@@ -325,6 +327,7 @@ impl McpBridge {
                     mode: PluginCommandOutputMode::Markdown,
                     view: None,
                     manifest: Some(manifest),
+                    context_tags: Vec::new(),
                 })
             }
 
@@ -395,6 +398,7 @@ impl McpBridge {
             mode: PluginCommandOutputMode::Markdown,
             view: None,
             manifest: Some(manifest),
+            context_tags: Vec::new(),
         })
     }
 }
@@ -544,6 +548,7 @@ pub(super) fn mcp_management_command() -> PluginCommand {
                 required: false,
             },
         ],
+        inline_trigger: None,
     }
 }
 

@@ -321,6 +321,7 @@ async fn evaluate_matched_rule(
 
     match evaluate_rule(rule, ctx.params, ctx.peer, ctx.cancel).await {
         RuleOutcome::Evaluated(result) => {
+            let result = *result;
             lock_unpoisoned(ctx.circuit_breaker).record_success(&circuit_key);
             let permission_decision = result
                 .hook_specific_output
@@ -405,7 +406,7 @@ fn apply_error_policy(policy: GuardErrorPolicy, message: String) -> Option<Plugi
 }
 
 enum RuleOutcome {
-    Evaluated(PluginHookResult),
+    Evaluated(Box<PluginHookResult>),
     Cancelled,
     Failed(anyhow::Error),
 }
@@ -491,7 +492,7 @@ async fn evaluate_rule(
             .map(crate::verdict::GuardVerdict::into_hook_result)
     };
     match parsed {
-        Ok(result) => RuleOutcome::Evaluated(result),
+        Ok(result) => RuleOutcome::Evaluated(Box::new(result)),
         Err(err) => RuleOutcome::Failed(err),
     }
 }

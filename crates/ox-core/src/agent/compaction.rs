@@ -14,8 +14,8 @@ use super::{
 };
 use crate::compaction::{
     CompactOutput, CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
-    MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, compact_messages, find_cut_point,
-    render_compaction_summary,
+    MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, collect_prefix_context_tags, compact_messages,
+    find_cut_point, render_compaction_summary,
 };
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
@@ -113,7 +113,6 @@ impl Agent {
         let output = Box::pin(run_compaction(
             &self.runtime,
             &self.config,
-            &self.config.pinned_skills,
             messages,
             trigger,
             focus,
@@ -138,7 +137,6 @@ impl Agent {
             let result = Box::pin(run_compaction_cancellable(
                 &runtime,
                 &config,
-                &config.pinned_skills,
                 &messages,
                 trigger,
                 focus.as_deref(),
@@ -210,7 +208,6 @@ impl Agent {
             MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
         );
         self.reset_context_fill();
-        lock_unpoisoned(&self.runtime.session_start_state).pinned_skills = None;
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
         output.outcome
@@ -267,15 +264,9 @@ impl LoopState {
                 max_attempts,
             });
 
-            let pinned_skills = if self.ctx.runtime.system_refresher.is_some() {
-                self.config.pinned_skills.as_slice()
-            } else {
-                self.injected_pinned_skills.as_slice()
-            };
             let Some(result) = run_compaction_cancellable(
                 &self.ctx.runtime,
                 &self.config,
-                pinned_skills,
                 &self.messages,
                 CompactionTrigger::Auto,
                 None,
@@ -365,8 +356,7 @@ impl LoopState {
         );
         let refreshed =
             refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config);
-        lock_unpoisoned(&self.ctx.runtime.session_start_state).pinned_skills = None;
-        self.sync_system_and_loaded_skills(refreshed);
+        self.sync_system_and_context_tags(refreshed);
         {
             let mut state = lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
             state.last_context_fill = 0;
@@ -385,7 +375,6 @@ impl LoopState {
 async fn run_compaction_cancellable(
     runtime: &AgentRuntime,
     config: &AgentConfig,
-    pinned_skills: &[String],
     messages: &[Message],
     trigger: CompactionTrigger,
     focus: Option<&str>,
@@ -397,7 +386,6 @@ async fn run_compaction_cancellable(
         result = run_compaction(
             runtime,
             config,
-            pinned_skills,
             messages,
             trigger,
             focus,
@@ -413,22 +401,37 @@ async fn sleep_cancellable(delay: Duration, cancel: Option<&CancellationToken>) 
     }
 }
 
+#[derive(Default)]
+pub(super) struct PreCompactHookOutput {
+    pub(super) guidance: Option<String>,
+    pub(super) preserved_context: Option<String>,
+    pub(super) preserved_context_tags: Vec<String>,
+}
+
 async fn run_compaction(
     runtime: &AgentRuntime,
     config: &AgentConfig,
-    pinned_skills: &[String],
     messages: &[Message],
     trigger: CompactionTrigger,
     focus: Option<&str>,
 ) -> Result<CompactOutput, CompactionError> {
+    let cut = find_cut_point(messages, config.compaction.keep_recent_tokens)
+        .ok_or(CompactionError::NothingToCompact)?;
+    let prefix_tags: Vec<String> = collect_prefix_context_tags(&messages[..cut])
+        .into_iter()
+        .collect();
     let session_id = runtime.session_id();
-    let hook_guidance = run_pre_compact_hooks(
+    let hook_output = run_pre_compact_hooks(
         &runtime.hooks,
-        &runtime.tool_ctx.cwd,
-        runtime.tool_ctx.trusted,
-        session_id.as_deref(),
-        trigger,
-        focus,
+        PreCompactHookRequest {
+            cwd: &runtime.tool_ctx.cwd,
+            trusted: runtime.tool_ctx.trusted,
+            session_id: session_id.as_deref(),
+            trigger,
+            custom_instructions: focus,
+            active_context_tags: prefix_tags,
+            pinned_context: config.pinned_context.clone(),
+        },
     )
     .await;
     let req = CompactRequest {
@@ -437,12 +440,12 @@ async fn run_compaction(
         trusted: runtime.tool_ctx.trusted.unwrap_or(false),
         session_id: session_id.as_deref(),
         config: &config.compaction,
-        skills: &runtime.skills,
-        pinned_skills,
         plugins: runtime.plugins.as_deref(),
         trigger,
         focus,
-        hook_guidance: hook_guidance.as_deref(),
+        hook_guidance: hook_output.guidance.as_deref(),
+        hook_preserved_context: hook_output.preserved_context.as_deref(),
+        hook_preserved_context_tags: &hook_output.preserved_context_tags,
     };
     let prior = messages.first().and_then(Message::compaction_metadata);
     compact_messages(&req, messages, prior).await
@@ -462,27 +465,44 @@ fn refresh_system_prompt(
     }
 }
 
+pub(super) struct PreCompactHookRequest<'a> {
+    pub(super) cwd: &'a Path,
+    pub(super) trusted: Option<bool>,
+    pub(super) session_id: Option<&'a str>,
+    pub(super) trigger: CompactionTrigger,
+    pub(super) custom_instructions: Option<&'a str>,
+    pub(super) active_context_tags: Vec<String>,
+    pub(super) pinned_context: Vec<String>,
+}
+
 pub(super) async fn run_pre_compact_hooks(
     hooks: &HookRunner,
-    cwd: &Path,
-    trusted: Option<bool>,
-    session_id: Option<&str>,
-    trigger: CompactionTrigger,
-    custom_instructions: Option<&str>,
-) -> Option<String> {
+    req: PreCompactHookRequest<'_>,
+) -> PreCompactHookOutput {
     if !hooks.has_hooks_for(HookEvent::PreCompact) {
-        return None;
+        return PreCompactHookOutput::default();
     }
     let input = HookInput::pre_compact(
-        cwd,
-        session_id.map(ToOwned::to_owned),
-        Some(trigger.as_str().to_owned()),
-        custom_instructions.map(ToOwned::to_owned),
+        req.cwd,
+        req.session_id.map(ToOwned::to_owned),
+        Some(req.trigger.as_str().to_owned()),
+        req.custom_instructions.map(ToOwned::to_owned),
     )
-    .with_trusted(trusted);
+    .with_trusted(req.trusted)
+    .with_active_context_tags(req.active_context_tags)
+    .with_pinned_context(req.pinned_context);
     match hooks.run(&input).await {
-        HookOutcome::Allow { system_message, .. } => system_message,
-        HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+        HookOutcome::Allow {
+            system_message,
+            preserved_context,
+            preserved_context_tags,
+            ..
+        } => PreCompactHookOutput {
+            guidance: system_message,
+            preserved_context,
+            preserved_context_tags,
+        },
+        HookOutcome::Block { .. } | HookOutcome::Error { .. } => PreCompactHookOutput::default(),
     }
 }
 
@@ -523,8 +543,8 @@ fn persist_compaction_in_store(
         &CompactionInsert {
             summary: &output.outcome.metadata.summary,
             trigger: output.outcome.trigger.as_str(),
-            active_skills: &output.outcome.active_skills,
-            active_skills_block: output.outcome.metadata.active_skills_block.as_deref(),
+            preserved_context_tags: &output.outcome.preserved_context_tags,
+            preserved_context: output.outcome.metadata.preserved_context.as_deref(),
             archived_seq_range: None,
             subagent_outputs: &output.outcome.metadata.subagent_outputs,
             modified_files: &output.outcome.metadata.modified_files,
@@ -543,7 +563,7 @@ fn persist_compaction_in_store(
     output.outcome.summary.clone_from(&rendered);
     if let Some(first) = output.next_messages.first_mut() {
         *first = Message::user(rendered)
-            .with_loaded_skills(output.outcome.active_skills.clone())
+            .with_context_tags(output.outcome.preserved_context_tags.clone())
             .with_compaction(output.outcome.metadata.clone());
     }
     Ok(())

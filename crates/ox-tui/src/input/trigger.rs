@@ -7,10 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use ox_core::config::{CONCURRENCY_PRESETS, CONCURRENCY_UNLIMITED};
-use ox_core::message::ContentBlock;
-use ox_core::skills::SkillRegistry;
-use unicode_general_category::{GeneralCategory, get_general_category};
-use unicode_width::UnicodeWidthChar as _;
+use ox_protocol::prompt::is_inline_trigger_start;
 use walkdir::WalkDir;
 
 use crate::input::command::CommandRegistry;
@@ -90,7 +87,6 @@ pub struct TriggerCandidate {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TriggerContext<'a> {
     pub(crate) commands: &'a CommandRegistry,
-    pub(crate) skills: Option<&'a SkillRegistry>,
     pub(crate) cwd: Option<&'a Path>,
 }
 
@@ -223,7 +219,7 @@ impl TriggerRouter {
             }
             let source_candidates = match source {
                 TriggerSource::Command => command_candidates(prefix, query, ctx),
-                TriggerSource::Skill => skill_candidates(prefix, query, ctx),
+                TriggerSource::Skill => inline_command_candidates(prefix, query, ctx),
                 TriggerSource::File => file_candidates(prefix, query, cached_files.as_deref()),
             };
             for candidate in source_candidates {
@@ -246,44 +242,6 @@ impl TriggerRouter {
             selected: 0,
             scroll_offset: Cell::new(0),
         })
-    }
-
-    /// Prepends `<skill>` blocks for unique `user_invocable` `<skill><name>` tokens across text
-    /// blocks in order of first appearance, returning the loaded skill names and a snapshot of the
-    /// raw blocks before expansion when at least one skill expanded. Prepends into `content[0]`
-    /// when it is a text block, otherwise inserts a leading text block. Leaves unknown tokens and
-    /// shell-prefixed inputs untouched.
-    pub(crate) fn expand_inline_skills_in_blocks(
-        &self,
-        content: &mut Vec<ContentBlock>,
-        skills: &SkillRegistry,
-    ) -> (Vec<String>, Option<Vec<ContentBlock>>) {
-        if let Some(ContentBlock::Text { text }) = content.first()
-            && text.trim_start().starts_with(self.config.shell)
-        {
-            return (Vec::new(), None);
-        }
-
-        let (blocks, loaded_skills) = collect_inline_skill_blocks(
-            content.iter().filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            }),
-            self.config.skill,
-            skills,
-        );
-        if blocks.is_empty() {
-            return (Vec::new(), None);
-        }
-
-        let raw_content = content.clone();
-        let joined = blocks.join("\n\n");
-        if let Some(ContentBlock::Text { text }) = content.first_mut() {
-            *text = format!("{joined}\n\n{text}");
-        } else {
-            content.insert(0, ContentBlock::Text { text: joined });
-        }
-        (loaded_skills, Some(raw_content))
     }
 
     #[cfg(test)]
@@ -470,20 +428,32 @@ fn command_match_rank(name: &str, aliases: &[&str], needle: &str) -> Option<u8> 
     is_subsequence(&lower, needle).then_some(5)
 }
 
-fn skill_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
-    let Some(skills) = ctx.skills else {
-        return Vec::new();
-    };
+fn inline_command_candidates(
+    prefix: char,
+    query: &str,
+    ctx: &TriggerContext<'_>,
+) -> Vec<TriggerCandidate> {
+    let mut prefix_buf = [0u8; 4];
+    let prefix_str = prefix.encode_utf8(&mut prefix_buf);
     let needle = query.to_ascii_lowercase();
-    let mut matches: Vec<TriggerCandidate> = skills
-        .user_invocable()
+    let mut matches: Vec<TriggerCandidate> = ctx
+        .commands
+        .specs()
         .into_iter()
-        .filter(|skill| skill.name.to_ascii_lowercase().contains(&needle))
-        .map(|skill| TriggerCandidate {
-            label: skill.name.clone(),
-            insert_text: format!("{prefix}{}", skill.name),
-            description: skill.description.clone(),
-            source_tag: "[skill]",
+        .filter(|spec| spec.inline_trigger.as_deref() == Some(prefix_str))
+        .filter_map(|spec| {
+            let name = spec
+                .plugin_target()
+                .map_or(spec.name.as_str(), |target| target.command.as_str());
+            if !name.to_ascii_lowercase().contains(&needle) {
+                return None;
+            }
+            Some(TriggerCandidate {
+                label: name.to_owned(),
+                insert_text: format!("{prefix}{name}"),
+                description: spec.description.clone(),
+                source_tag: "[skill]",
+            })
         })
         .collect();
     sort_by_prefix_then_label(&mut matches, &needle);
@@ -566,120 +536,21 @@ fn cmp_label_case_insensitive(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// Collects `<skill>` blocks and loaded skill names for unique `user_invocable` `<trigger><name>`
-/// tokens across `texts` in order of first appearance, ignoring unknown tokens.
-#[must_use]
-fn collect_inline_skill_blocks<'a>(
-    texts: impl IntoIterator<Item = &'a str>,
-    trigger: char,
-    skills: &SkillRegistry,
-) -> (Vec<String>, Vec<String>) {
-    let mut seen: HashSet<&'a str> = HashSet::new();
-    let mut blocks = Vec::new();
-    let mut loaded_skills = Vec::new();
-
-    for text in texts {
-        for (idx, ch) in text.char_indices() {
-            if ch != trigger || !is_inline_trigger_start(text, idx, trigger) {
-                continue;
-            }
-
-            let name_start = idx + ch.len_utf8();
-            let rest = &text[name_start..];
-            let raw_len = rest
-                .char_indices()
-                .find(|(_, c)| !is_skill_name_char(*c, trigger))
-                .map_or(rest.len(), |(i, _)| i);
-            let name = rest[..raw_len].trim_end_matches([':', '.']);
-            if name.is_empty() {
-                continue;
-            }
-
-            let after = rest[raw_len..].chars().next();
-            if !is_inline_skill_trailing_boundary(after) || !seen.insert(name) {
-                continue;
-            }
-            let Some(meta) = skills.get(name) else {
-                continue;
-            };
-            if !meta.user_invocable {
-                continue;
-            }
-            let Ok(body) = skills.load_body(name) else {
-                continue;
-            };
-            loaded_skills.push(name.to_owned());
-            blocks.push(ox_core::skills::format_skill_block(name, body.trim()));
-        }
-    }
-
-    (blocks, loaded_skills)
-}
-
-fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
-    let prev_ok = text[..idx]
-        .chars()
-        .next_back()
-        .is_none_or(|prev| prev != trigger && is_inline_trigger_leading_boundary(prev));
-    let next_repeats = text[idx + trigger.len_utf8()..].starts_with(trigger);
-    prev_ok && !next_repeats
-}
-
-fn is_inline_trigger_leading_boundary(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(ch, '(' | '[' | '{' | '<' | ',' | ';' | ':')
-        || is_wide_or_unicode_punctuation(ch)
-}
-
-fn is_skill_name_char(ch: char, trigger: char) -> bool {
-    ch != trigger && (ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
-}
-
-fn is_inline_skill_trailing_boundary(next: Option<char>) -> bool {
-    next.is_none_or(|ch| {
-        ch.is_whitespace()
-            || matches!(
-                ch,
-                ')' | ']' | '}' | '>' | '!' | '?' | '"' | '\'' | '`' | ',' | ';' | ':'
-            )
-            || is_wide_or_unicode_punctuation(ch)
-    })
-}
-
-fn is_wide_or_unicode_punctuation(ch: char) -> bool {
-    ch.width() == Some(2)
-        || (!ch.is_ascii()
-            && matches!(
-                get_general_category(ch),
-                GeneralCategory::OpenPunctuation
-                    | GeneralCategory::ClosePunctuation
-                    | GeneralCategory::InitialPunctuation
-                    | GeneralCategory::FinalPunctuation
-                    | GeneralCategory::OtherPunctuation
-                    | GeneralCategory::DashPunctuation
-            ))
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
-    use indoc::{formatdoc, indoc};
-    use ox_core::skills::SkillRegistry;
     use tempfile::TempDir;
 
-    use super::{
-        ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, collect_inline_skill_blocks,
-    };
-    use crate::input::command::CommandRegistry;
+    use super::{ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter};
+    use crate::input::command::{CommandRegistry, DaemonCommandSpec, PluginCommandTarget};
     use crate::style::config::TuiTriggerConfig;
-    use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
+    use crate::test_support::{mock_plugin, plugin_cmd};
 
     #[test]
     fn shared_prefix_merges_commands_and_skills_at_line_start_and_skills_only_inline() {
         let temp = TempDir::new().expect("tempdir");
-        let skills = sample_skills(temp.path());
-        let commands = CommandRegistry::with_builtins();
+        let commands = sample_commands_with_inline_skills('/');
         let cfg = TuiTriggerConfig {
             command: '/',
             shell: '!',
@@ -690,7 +561,6 @@ mod tests {
         let router = TriggerRouter::from_config(&cfg);
         let ctx = TriggerContext {
             commands: &commands,
-            skills: Some(&skills),
             cwd: Some(temp.path()),
         };
 
@@ -752,32 +622,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn collect_inline_skill_blocks_deduplicates_across_segments_and_filters_non_invocable() {
-        let temp = TempDir::new().expect("tempdir");
-        let skills = sample_skills(temp.path());
-
-        let (unknown, unknown_names) =
-            collect_inline_skill_blocks(["echo $HOME and $PATH"], '$', &skills);
-        assert_eq!(unknown, Vec::<String>::new());
-        assert_eq!(unknown_names, Vec::<String>::new());
-
-        let (blocks, loaded_skills) = collect_inline_skill_blocks(
-            [
-                "please $review, and $internal-only!",
-                "also 用$review检查 then $help: and $UNKNOWN",
-            ],
-            '$',
-            &skills,
-        );
-        assert_eq!(blocks.len(), 2);
-        assert!(blocks[0].starts_with(r#"<skill name="review">"#));
-        assert!(blocks[0].contains("Inspect all modified files carefully."));
-        assert!(blocks[1].starts_with(r#"<skill name="help">"#));
-        assert!(blocks[1].contains("Skill help body."));
-        assert_eq!(loaded_skills, vec!["review", "help"]);
-    }
-
     #[tokio::test]
     async fn slash_completion_matches_plugin_commands_by_full_name_suffix_and_fuzzy_query() {
         let metrics = mock_plugin(
@@ -794,7 +638,6 @@ mod tests {
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
         let ctx = TriggerContext {
             commands: &commands,
-            skills: None,
             cwd: None,
         };
 
@@ -848,7 +691,6 @@ mod tests {
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
         let ctx = TriggerContext {
             commands: &commands,
-            skills: None,
             cwd: None,
         };
 
@@ -912,7 +754,6 @@ mod tests {
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
         let ctx = TriggerContext {
             commands: &commands,
-            skills: None,
             cwd: Some(temp.path()),
         };
 
@@ -1001,13 +842,18 @@ mod tests {
             skill: ':',
             ..TuiTriggerConfig::default()
         };
+        let colon_commands = sample_commands_with_inline_skills(':');
+        let colon_ctx = TriggerContext {
+            commands: &colon_commands,
+            cwd: ctx.cwd,
+        };
         let colon_router = TriggerRouter::from_config(&colon_cfg);
         for (name, input, expected_start) in [
             ("custom colon skill at start", ":review", 0),
             ("custom colon skill after cjk", "用:review", "用".len()),
         ] {
             let active = colon_router
-                .detect(input, input.len(), &ctx)
+                .detect(input, input.len(), &colon_ctx)
                 .unwrap_or_else(|| panic!("{name}: `{input}` should activate colon skill"));
             assert_eq!(active.prefix, ':', "{name}");
             assert_eq!(active.start_byte, expected_start, "{name}");
@@ -1147,179 +993,6 @@ mod tests {
     }
 
     #[test]
-    fn expand_inline_skills_expands_unique_known_tokens_and_preserves_unknowns() {
-        let temp = TempDir::new().expect("tempdir");
-        let skills = sample_skills(temp.path());
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-
-        let (untouched, untouched_skills) =
-            expand_text_blocks(&router, "echo $HOME and $PATH", &skills);
-        assert_eq!(untouched, "echo $HOME and $PATH");
-        assert_eq!(untouched_skills, Vec::<String>::new());
-
-        let (expanded, loaded_skills) =
-            expand_text_blocks(&router, "please $review this and $review $HOME", &skills);
-        assert_eq!(expanded.matches(r#"<skill name="review">"#).count(), 1);
-        assert!(expanded.contains("Inspect all modified files carefully."));
-        assert!(expanded.ends_with("please $review this and $review $HOME"));
-        assert_eq!(loaded_skills, vec!["review"]);
-    }
-
-    #[test]
-    fn expand_inline_skills_handles_cjk_punctuation_skill_name_shapes_and_dedup() {
-        let temp = TempDir::new().expect("tempdir");
-        _ = sample_skills(temp.path());
-        for (dir, name) in [
-            ("code-review", "code-review"),
-            ("my_skill", "my_skill"),
-            ("ops-review", "ops:review"),
-            ("ox-review", "ox.review"),
-        ] {
-            write_test_skill(
-                temp.path(),
-                dir,
-                &formatdoc! {"
-                    ---
-                    name: {name}
-                    description: Skill {name}
-                    ---
-
-                    Body for {name}.
-                "},
-            );
-        }
-        let skills = SkillRegistry::discover(&[temp.path().to_path_buf()]);
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-
-        let (cjk, cjk_skills) = expand_text_blocks(&router, "用$review检查一下", &skills);
-        assert_eq!(cjk.matches(r#"<skill name="review">"#).count(), 1);
-        assert!(cjk.ends_with("用$review检查一下"));
-        assert_eq!(cjk_skills, vec!["review"]);
-
-        let (multi, multi_skills) =
-            expand_text_blocks(&router, "用$review，再用$help！再来$review。", &skills);
-        let review_pos = multi
-            .find(r#"<skill name="review">"#)
-            .expect("review block");
-        let help_pos = multi.find(r#"<skill name="help">"#).expect("help block");
-        assert!(
-            review_pos < help_pos,
-            "blocks must preserve first appearance order"
-        );
-        assert_eq!(multi.matches(r#"<skill name="review">"#).count(), 1);
-        assert_eq!(multi.matches(r#"<skill name="help">"#).count(), 1);
-        assert_eq!(multi_skills, vec!["review", "help"]);
-
-        for (input, expected_name) in [
-            ("($review)", "review"),
-            ("（$review）", "review"),
-            ("«$review»", "review"),
-            ("—$review—", "review"),
-            ("用$review（只看安全）", "review"),
-            ("用$review「严格模式」", "review"),
-            ("用$review【重点】", "review"),
-            ("Please run $review.", "review"),
-            ("$review...", "review"),
-            ("$review.检查", "review"),
-            ("Please run $review: check this", "review"),
-            ("$review.rs 用$review", "review"),
-            ("run $code-review now", "code-review"),
-            ("run $my_skill now", "my_skill"),
-            ("run $ops:review now", "ops:review"),
-            ("run $ox.review now", "ox.review"),
-            ("run $ox.review.", "ox.review"),
-        ] {
-            let (expanded, loaded_skills) = expand_text_blocks(&router, input, &skills);
-            let marker = format!(r#"<skill name="{expected_name}">"#);
-            assert_eq!(
-                expanded.matches(&marker).count(),
-                1,
-                "`{input}` should expand `{expected_name}` once"
-            );
-            assert_eq!(loaded_skills, vec![expected_name]);
-        }
-
-        let colon_cfg = TuiTriggerConfig {
-            skill: ':',
-            ..TuiTriggerConfig::default()
-        };
-        let colon_router = TriggerRouter::from_config(&colon_cfg);
-        for input in [":review", "用:review"] {
-            let (expanded, loaded_skills) = expand_text_blocks(&colon_router, input, &skills);
-            assert_eq!(
-                expanded.matches(r#"<skill name="review">"#).count(),
-                1,
-                "`{input}` should expand with custom colon trigger"
-            );
-            assert_eq!(loaded_skills, vec!["review"]);
-        }
-    }
-
-    #[test]
-    fn expand_inline_skills_suppresses_ambiguous_and_non_invocable_tokens() {
-        let temp = TempDir::new().expect("tempdir");
-        let skills = sample_skills(temp.path());
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-        let colon_cfg = TuiTriggerConfig {
-            skill: ':',
-            ..TuiTriggerConfig::default()
-        };
-        let colon_router = TriggerRouter::from_config(&colon_cfg);
-
-        assert_eq!(
-            expand_text_blocks(&colon_router, "::review", &skills),
-            ("::review".to_owned(), Vec::new())
-        );
-
-        for input in [
-            "$review(bar)",
-            "$review.(bar)",
-            "$review:(bar)",
-            "$review./foo",
-            "$review:/foo",
-            "$review.rs",
-            "$review._helper",
-            "$review/foo",
-            "a$review",
-            "$$review",
-            "FOO=$review",
-            "café$review",
-            "!$review",
-            "!echo $review",
-            "  !echo $review",
-            r#"echo "$review""#,
-            "echo '$review'",
-            "`$review`",
-            "https://example.com?$review",
-            "\u{200B}$review",
-            "\u{2060}$review",
-            "$internal-only",
-        ] {
-            assert_eq!(
-                expand_text_blocks(&router, input, &skills),
-                (input.to_owned(), Vec::new()),
-                "`{input}` must stay untouched"
-            );
-        }
-    }
-
-    fn expand_text_blocks(
-        router: &TriggerRouter,
-        text: &str,
-        skills: &SkillRegistry,
-    ) -> (String, Vec<String>) {
-        let mut content = vec![super::ContentBlock::Text {
-            text: text.to_owned(),
-        }];
-        let (loaded, raw) = router.expand_inline_skills_in_blocks(&mut content, skills);
-        assert_eq!(raw.is_some(), !loaded.is_empty());
-        let [super::ContentBlock::Text { text }] = content.as_slice() else {
-            panic!("expected single text block, got {content:?}");
-        };
-        (text.clone(), loaded)
-    }
-
-    #[test]
     fn walk_workspace_files_terminates_on_symlink_cycle() {
         let temp = TempDir::new().expect("tempdir");
         std::fs::create_dir_all(temp.path().join("src")).unwrap();
@@ -1416,7 +1089,6 @@ mod tests {
     struct TestWorkspace {
         temp: TempDir,
         commands: CommandRegistry,
-        skills: SkillRegistry,
         router: TriggerRouter,
     }
 
@@ -1425,13 +1097,11 @@ mod tests {
             let temp = TempDir::new().expect("tempdir");
             std::fs::create_dir_all(temp.path().join("src")).expect("create src");
             std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
-            let skills = sample_skills(temp.path());
-            let commands = CommandRegistry::with_builtins();
+            let commands = sample_commands_with_inline_skills('$');
             let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
             Self {
                 temp,
                 commands,
-                skills,
                 router,
             }
         }
@@ -1439,7 +1109,6 @@ mod tests {
         fn ctx(&self) -> TriggerContext<'_> {
             TriggerContext {
                 commands: &self.commands,
-                skills: Some(&self.skills),
                 cwd: Some(self.temp.path()),
             }
         }
@@ -1519,7 +1188,6 @@ mod tests {
         let commands = CommandRegistry::with_builtins();
         let ctx = TriggerContext {
             commands: &commands,
-            skills: None,
             cwd: None,
         };
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
@@ -1573,44 +1241,32 @@ mod tests {
         assert_eq!(four.candidates[0].label, "4");
     }
 
-    fn sample_skills(root: &std::path::Path) -> SkillRegistry {
-        write_test_skill(
-            root,
-            "review",
-            indoc! {"
-                ---
-                name: review
-                description: Review changes for correctness
-                ---
-
-                Inspect all modified files carefully.
-            "},
-        );
-        write_test_skill(
-            root,
-            "help",
-            indoc! {"
-                ---
-                name: help
-                description: Skill colliding with /help
-                ---
-
-                Skill help body.
-            "},
-        );
-        write_test_skill(
-            root,
-            "internal-only",
-            indoc! {"
-                ---
-                name: internal-only
-                description: Hidden from direct user invocation
-                user-invocable: false
-                ---
-
-                Internal skill body.
-            "},
-        );
-        SkillRegistry::discover(&[root.to_path_buf()])
+    fn sample_commands_with_inline_skills(trigger: char) -> CommandRegistry {
+        let mut commands = CommandRegistry::with_builtins();
+        _ = commands.replace_daemon_commands(vec![
+            DaemonCommandSpec {
+                name: "skills:review".to_owned(),
+                description: "Review changes for correctness".to_owned(),
+                usage: None,
+                requires_args: false,
+                plugin_target: Some(PluginCommandTarget {
+                    plugin: "skills".to_owned(),
+                    command: "review".to_owned(),
+                }),
+                inline_trigger: Some(trigger.to_string()),
+            },
+            DaemonCommandSpec {
+                name: "skills:help".to_owned(),
+                description: "Skill colliding with /help".to_owned(),
+                usage: None,
+                requires_args: false,
+                plugin_target: Some(PluginCommandTarget {
+                    plugin: "skills".to_owned(),
+                    command: "help".to_owned(),
+                }),
+                inline_trigger: Some(trigger.to_string()),
+            },
+        ]);
+        commands
     }
 }

@@ -431,6 +431,10 @@ pub struct SessionInvokePluginCommandResult {
     /// Whether the plugin refreshed its manifest during command execution.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manifest_refreshed: bool,
+    /// Context tags introduced into the session when [`Self::mode`] is
+    /// [`PluginCommandOutputMode::Prompt`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_tags: Vec<String>,
 }
 
 /// Pure ACP `session/prompt` content block input for encoding without `ox-acp` or `ox-core`.

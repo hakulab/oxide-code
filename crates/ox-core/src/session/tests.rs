@@ -1207,8 +1207,8 @@ fn fork_session_rewrites_archived_transcript_session_pointer_to_fork_id() {
             &super::CompactionInsert {
                 summary: "## Goal\nArchived parent transcript.",
                 trigger: "manual",
-                active_skills: &active_skills,
-                active_skills_block: Some(active_skills_block),
+                preserved_context_tags: &active_skills,
+                preserved_context: Some(active_skills_block),
                 archived_seq_range: Some((0, 1)),
                 subagent_outputs: &subagent_outputs,
                 modified_files: &modified_files,
@@ -1237,9 +1237,9 @@ fn fork_session_rewrites_archived_transcript_session_pointer_to_fork_id() {
         .expect("forked session should retain compaction record");
     assert_eq!(forked_compaction.archived_start_seq, Some(0));
     assert_eq!(forked_compaction.archived_end_seq, Some(1));
-    assert_eq!(forked_compaction.active_skills, active_skills);
+    assert_eq!(forked_compaction.preserved_context_tags, active_skills);
     assert_eq!(
-        forked_compaction.active_skills_block.as_deref(),
+        forked_compaction.preserved_context.as_deref(),
         Some(active_skills_block)
     );
     assert_eq!(forked_compaction.subagent_outputs, subagent_outputs);
@@ -2611,20 +2611,20 @@ fn derive_session_title_from_message_extracts_and_truncates_text_blocks() {
 }
 
 #[test]
-fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_rewind() {
+fn context_tags_and_compaction_preserved_tags_round_trip_across_resume_fork_and_rewind() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
         .create_session("s-skills", "Skills", TEST_MODEL, "/tmp")
         .expect("create session");
 
-    let msg0 = Message::user("first").with_loaded_skills(vec!["rust".into()]);
+    let msg0 = Message::user("first").with_context_tags(vec!["rust".into()]);
     let stored0 = store
         .append_message("s-skills", &msg0)
         .expect("append msg0");
-    assert_eq!(stored0.message.loaded_skills, vec!["rust"]);
+    assert_eq!(stored0.message.context_tags, vec!["rust"]);
 
     let msg1 = Message::assistant("reply");
-    let msg2 = Message::user("second").with_loaded_skills(vec!["sql".into()]);
+    let msg2 = Message::user("second").with_context_tags(vec!["sql".into()]);
     store
         .append_turn_messages(
             "s-skills",
@@ -2634,12 +2634,12 @@ fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_
         )
         .expect("append turn messages");
 
-    // Divergent loaded_skills on an already-persisted prefix must be rejected as ConcurrentWrite.
+    // Divergent context_tags on an already-persisted prefix must be rejected as ConcurrentWrite.
     let err = store
         .append_turn_messages(
             "s-skills",
             &[
-                Message::user("first").with_loaded_skills(vec!["different".into()]),
+                Message::user("first").with_context_tags(vec!["different".into()]),
                 msg1.clone(),
                 msg2.clone(),
                 Message::assistant("reply 2"),
@@ -2647,18 +2647,18 @@ fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_
             3,
             false,
         )
-        .expect_err("mismatched loaded_skills must conflict");
+        .expect_err("mismatched context_tags must conflict");
     assert!(matches!(err, SessionError::ConcurrentWrite { .. }));
 
     let loaded = store.load_messages("s-skills").expect("load messages");
-    assert_eq!(loaded[0].message.loaded_skills, vec!["rust"]);
-    assert_eq!(loaded[1].message.loaded_skills, Vec::<String>::new());
-    assert_eq!(loaded[2].message.loaded_skills, vec!["sql"]);
+    assert_eq!(loaded[0].message.context_tags, vec!["rust"]);
+    assert_eq!(loaded[1].message.context_tags, Vec::<String>::new());
+    assert_eq!(loaded[2].message.context_tags, vec!["sql"]);
     assert_eq!(
         store
             .hydrate_message(&loaded[0].message)
             .expect("hydrate")
-            .loaded_skills,
+            .context_tags,
         vec!["rust"]
     );
 
@@ -2666,17 +2666,17 @@ fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_
     let insert = super::CompactionInsert {
         summary: "Compacted",
         trigger: "manual",
-        active_skills: &rust_skill,
+        preserved_context_tags: &rust_skill,
         ..Default::default()
     };
     let record = store
         .record_compaction_structured("s-skills", 1, &insert)
-        .expect("record compaction with skills");
-    assert_eq!(record.active_skills, rust_skill);
+        .expect("record compaction with tags");
+    assert_eq!(record.preserved_context_tags, rust_skill);
     assert_eq!(
         record.to_summary_message(),
         Message::user("<compaction-summary>\nCompacted\n</compaction-summary>")
-            .with_loaded_skills(rust_skill.clone())
+            .with_context_tags(rust_skill.clone())
             .with_compaction(record.metadata())
     );
 
@@ -2685,10 +2685,10 @@ fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_
     let forked = store.fork_session("s-skills", ForkPoint::Head).unwrap();
     let forked_active = store.load_active_messages(&forked.id).unwrap();
     assert_eq!(forked_active.len(), 2);
-    assert_eq!(forked_active[0].loaded_skills, vec!["rust"]);
-    assert_eq!(forked_active[1].loaded_skills, vec!["sql"]);
+    assert_eq!(forked_active[0].context_tags, vec!["rust"]);
+    assert_eq!(forked_active[1].context_tags, vec!["sql"]);
     let forked_compaction = store.latest_compaction(&forked.id).unwrap().unwrap();
-    assert_eq!(forked_compaction.active_skills, vec!["rust"]);
+    assert_eq!(forked_compaction.preserved_context_tags, vec!["rust"]);
 
     store
         .rewind("s-skills", RewindTarget::AfterUserTurn(0))
@@ -2696,22 +2696,22 @@ fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_
     assert!(store.latest_compaction("s-skills").unwrap().is_none());
     let rewound = store.load_active_messages("s-skills").unwrap();
     assert_eq!(rewound.len(), 1);
-    assert_eq!(rewound[0].loaded_skills, vec!["rust"]);
+    assert_eq!(rewound[0].context_tags, vec!["rust"]);
 }
 
 fn assert_compacted_skill_queries(store: &SessionStore, session_id: &str, rust_skill: &[String]) {
     let sql_skill = vec!["sql".to_owned()];
     let active = store.load_active_messages(session_id).unwrap();
     assert_eq!(active.len(), 2);
-    assert_eq!(active[0].loaded_skills, rust_skill);
-    assert_eq!(active[1].loaded_skills, sql_skill);
+    assert_eq!(active[0].context_tags, rust_skill);
+    assert_eq!(active[1].context_tags, sql_skill);
     let (recent, has_summary) = store.load_recent_messages(session_id, 5).unwrap();
     assert!(has_summary);
-    assert_eq!(recent[0].loaded_skills, rust_skill);
-    assert_eq!(recent[1].loaded_skills, sql_skill);
+    assert_eq!(recent[0].context_tags, rust_skill);
+    assert_eq!(recent[1].context_tags, sql_skill);
     let epoch_msgs = store.load_epoch_messages(session_id, 0, 2).unwrap();
-    assert_eq!(epoch_msgs[0].loaded_skills, rust_skill);
-    assert_eq!(epoch_msgs[2].loaded_skills, sql_skill);
+    assert_eq!(epoch_msgs[0].context_tags, rust_skill);
+    assert_eq!(epoch_msgs[2].context_tags, sql_skill);
 }
 
 #[test]
@@ -2741,7 +2741,7 @@ fn message_display_persists_deduplicates_blobs_hydrates_forks_and_titles() {
         attachment,
     ];
     let msg = Message::user_blocks(expanded_blocks)
-        .with_loaded_skills(vec!["review".into()])
+        .with_context_tags(vec!["review".into()])
         .with_display(crate::message::MessageDisplay::UserPrompt {
             content: raw_blocks.clone(),
         });
@@ -2810,7 +2810,7 @@ fn append_turn_messages_persists_display_and_detects_display_mismatch() {
         text: "first $review".into(),
     }];
     let first = Message::user("<skill name=\"review\">Body</skill>\n\nfirst $review")
-        .with_loaded_skills(vec!["review".into()])
+        .with_context_tags(vec!["review".into()])
         .with_display(crate::message::MessageDisplay::UserPrompt { content: first_raw });
     store.append_message("s-turn", &first).expect("append");
 
@@ -2834,7 +2834,7 @@ fn append_turn_messages_persists_display_and_detects_display_mismatch() {
         },
         follow_attachment,
     ])
-    .with_loaded_skills(vec!["review".into()])
+    .with_context_tags(vec!["review".into()])
     .with_display(crate::message::MessageDisplay::UserPrompt {
         content: follow_raw.clone(),
     });
@@ -2854,7 +2854,7 @@ fn append_turn_messages_persists_display_and_detects_display_mismatch() {
     assert_eq!(hydrated[2].display_content(), follow_raw.as_slice());
 
     let mismatched = Message::user_blocks(first.content)
-        .with_loaded_skills(first.loaded_skills)
+        .with_context_tags(first.context_tags)
         .with_display(crate::message::MessageDisplay::UserPrompt {
             content: vec![ContentBlock::Text {
                 text: "different raw".into(),

@@ -52,6 +52,7 @@ pub fn goal_command_spec() -> PluginCommand {
             ),
             required: false,
         }],
+        inline_trigger: None,
     }
 }
 
@@ -181,6 +182,7 @@ fn cmd_status(
             mode: PluginCommandOutputMode::Markdown,
             view: None,
             manifest: None,
+            context_tags: Vec::new(),
         },
         GoalLifecycleEffect::None,
     ))
@@ -267,6 +269,7 @@ fn cmd_resume(
             mode: PluginCommandOutputMode::Prompt,
             view: None,
             manifest: None,
+            context_tags: Vec::new(),
         },
         effect,
     ))
@@ -330,6 +333,7 @@ fn cmd_start(
             mode: PluginCommandOutputMode::Prompt,
             view: None,
             manifest: None,
+            context_tags: Vec::new(),
         },
         effect,
     ))
@@ -422,6 +426,7 @@ fn system_output(message: impl Into<String>) -> PluginCommandOutput {
         mode: PluginCommandOutputMode::System,
         view: None,
         manifest: None,
+        context_tags: Vec::new(),
     }
 }
 

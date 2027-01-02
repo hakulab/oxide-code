@@ -92,9 +92,9 @@ where
     match action {
         AppAction::Submit {
             content,
-            loaded_skills,
+            context_tags,
             display_content,
-        } => handle_submit_action(ctx, content, loaded_skills, display_content).await,
+        } => handle_submit_action(ctx, content, context_tags, display_content).await,
         AppAction::Steer { message, mode } => handle_steer_action(ctx, message, mode),
         AppAction::RecallPendingSteering => ctx.host.recall_daemon_steering(),
         AppAction::PromotePendingSteering => ctx.host.promote_daemon_steering(),

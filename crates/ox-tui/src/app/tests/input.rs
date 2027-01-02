@@ -70,7 +70,7 @@ fn handle_key_edits_input_and_submits() {
             content: vec![ContentBlock::Text {
                 text: "é\n2".into(),
             }],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     );
@@ -218,7 +218,7 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
                 content: vec![ContentBlock::Text {
                     text: prompt.into(),
                 }],
-                loaded_skills: Vec::new(),
+                context_tags: Vec::new(),
                 display_content: None,
             })
         );
@@ -258,7 +258,7 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
                 content: vec![ContentBlock::Text {
                     text: prompt.into(),
                 }],
-                loaded_skills: Vec::new(),
+                context_tags: Vec::new(),
                 display_content: None,
             })
         );
@@ -323,7 +323,7 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
                 content: vec![ContentBlock::Text {
                     text: prompt.into(),
                 }],
-                loaded_skills: Vec::new(),
+                context_tags: Vec::new(),
                 display_content: None,
             })
         );
@@ -740,13 +740,13 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     assert_eq!(app.input(), "see: [◫ File #3: pasted-3.txt]");
     let Some(AppAction::Submit {
         content,
-        loaded_skills,
+        context_tags,
         ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected Submit action");
     };
-    assert_eq!(loaded_skills, Vec::<String>::new());
+    assert_eq!(context_tags, Vec::<String>::new());
     assert_eq!(
         content,
         vec![
@@ -804,7 +804,7 @@ fn folded_paste_survives_clear_and_undo_on_submit() {
                 )
                 .expect("expected text attachment"),
             ],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     );
@@ -832,7 +832,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
             content: vec![ContentBlock::Text {
                 text: "other message".into(),
             }],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     );
@@ -851,7 +851,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
                 )
                 .expect("expected text attachment"),
             ],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     );
@@ -881,14 +881,14 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     let action = app.handle_key(key(KeyCode::Enter));
     let Some(AppAction::Submit {
         content,
-        loaded_skills,
+        context_tags,
         ..
     }) = action
     else {
         panic!("expected attachment-only Submit action");
     };
     assert_eq!(content.len(), 1);
-    assert_eq!(loaded_skills, Vec::<String>::new());
+    assert_eq!(context_tags, Vec::<String>::new());
     assert_eq!(app.input(), "");
 
     let messages = app.submit_user_blocks(content.clone());
@@ -2187,7 +2187,7 @@ fn killed_attachment_token_survives_other_submit_and_resolves_after_yank() {
             content: vec![ContentBlock::Text {
                 text: "unrelated prompt".into(),
             }],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     );
@@ -2293,108 +2293,9 @@ fn editor_round_trip_keeps_moved_attachments_prunes_removed_and_expands_pastes()
             content: vec![ContentBlock::Text {
                 text: "[◫ Image #2: drop.png]".into(),
             }],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
-    );
-}
-
-#[test]
-fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment_filenames() {
-    let temp = tempfile::TempDir::new().expect("tempdir");
-    crate::test_support::write_test_skill(
-        temp.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Review body.
-        "},
-    );
-    crate::test_support::write_test_skill(
-        temp.path(),
-        "decoy",
-        indoc! {"
-            ---
-            name: decoy
-            description: Should not trigger from attachment filename
-            ---
-
-            Decoy body.
-        "},
-    );
-
-    let skills = std::sync::Arc::new(ox_core::skills::SkillRegistry::discover(&[temp
-        .path()
-        .to_path_buf()]));
-    let mut app = test_app().with_skills(&skills);
-
-    type_text(&mut app, "please $review ");
-    app.attach_bytes(b"img", "image/png", Some("$decoy.png".into()));
-    type_text(&mut app, " and $review again");
-
-    let Some(AppAction::Submit {
-        content,
-        loaded_skills,
-        ..
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected Submit action");
-    };
-    assert_eq!(loaded_skills, vec!["review"]);
-    assert_eq!(content.len(), 3);
-    let ContentBlock::Text { text: first_text } = &content[0] else {
-        panic!("expected combined skill and leading text block at index 0");
-    };
-    assert_eq!(first_text.matches(r#"<skill name="review">"#).count(), 1);
-    assert!(!first_text.contains("decoy"));
-    assert!(first_text.ends_with("\n\nplease $review "));
-    assert!(matches!(
-        content[1],
-        ContentBlock::Attachment {
-            ref filename,
-            ..
-        } if filename.as_deref() == Some("$decoy.png")
-    ));
-    assert_eq!(
-        content[2],
-        ContentBlock::Text {
-            text: " and $review again".into(),
-        }
-    );
-
-    app.attach_bytes(b"img", "image/png", Some("first.png".into()));
-    type_text(&mut app, " run $review");
-    let Some(AppAction::Submit {
-        content: att_first,
-        loaded_skills: att_first_skills,
-        ..
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected attachment-first Submit action");
-    };
-    assert_eq!(att_first_skills, vec!["review"]);
-    assert_eq!(att_first.len(), 3);
-    let ContentBlock::Text { text: skill_block } = &att_first[0] else {
-        panic!("expected prepended skill block at index 0");
-    };
-    assert_eq!(skill_block.matches(r#"<skill name="review">"#).count(), 1);
-    assert!(skill_block.contains("Review body."));
-    assert!(matches!(
-        att_first[1],
-        ContentBlock::Attachment {
-            ref filename,
-            ..
-        } if filename.as_deref() == Some("first.png")
-    ));
-    assert_eq!(
-        att_first[2],
-        ContentBlock::Text {
-            text: " run $review".into(),
-        }
     );
 }
 
@@ -3029,13 +2930,13 @@ fn clear_input_clears_attachments_and_folded_paste_with_undo() {
 
     let Some(AppAction::Submit {
         content,
-        loaded_skills,
+        context_tags,
         ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected Submit action after undo");
     };
-    assert_eq!(loaded_skills, Vec::<String>::new());
+    assert_eq!(context_tags, Vec::<String>::new());
     assert_eq!(content.len(), 3);
     assert_eq!(
         content[0],

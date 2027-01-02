@@ -47,10 +47,10 @@ impl App {
     pub fn submit_user_blocks_with_display(
         &mut self,
         content: Vec<ContentBlock>,
-        loaded_skills: Vec<String>,
+        context_tags: Vec<String>,
         display_content: Option<Vec<ContentBlock>>,
     ) -> Vec<Message> {
-        let mut message = Message::user_blocks(content).with_loaded_skills(loaded_skills);
+        let mut message = Message::user_blocks(content).with_context_tags(context_tags);
         if let Some(display_content) = display_content {
             message = message.with_display(MessageDisplay::UserPrompt {
                 content: display_content,

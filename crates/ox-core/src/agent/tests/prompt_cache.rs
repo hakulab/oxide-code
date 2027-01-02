@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
-use indoc::formatdoc;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -14,7 +13,6 @@ use crate::hooks::{HookEvent, HookRunner};
 use crate::message::Message;
 use crate::prompt::SystemPromptBuilder;
 use crate::session::SessionStore;
-use crate::skills::{Skill, SkillActivation, SkillMatchMode, SkillRegistry};
 use crate::test_support::{
     AgentTestBuilder, ScriptedWire, StubTool, TEST_MODEL, command_hook, mock_hook_command,
     text_turn, tool_call_turn,
@@ -282,23 +280,9 @@ async fn deferred_tool_activation_preserves_eager_and_meta_prefix_with_uppercase
 }
 
 #[tokio::test]
-async fn multi_run_persists_deferred_tools_caches_session_start_and_pinned_skills_and_resets() {
+async fn multi_run_persists_deferred_tools_caches_session_start_and_resets() {
     let dir = tempdir().expect("create tempdir");
     let counter_path = dir.path().join("session_start_count.txt");
-    let skill_path = dir.path().join("pinned.md");
-    write_pinned_skill(&skill_path, "PINNED_V1");
-
-    let mut skills = SkillRegistry::new();
-    skills.register(Skill {
-        name: "pinned-guide".to_owned(),
-        description: "Pinned guide".to_owned(),
-        path: skill_path.clone(),
-        activation: SkillActivation::OnDemand,
-        user_invocable: true,
-        on_files: Vec::new(),
-        on_tools: Vec::new(),
-        on_match: SkillMatchMode::Any,
-    });
 
     let hooks = HookRunner::new(vec![command_hook(
         HookEvent::SessionStart,
@@ -325,7 +309,6 @@ async fn multi_run_persists_deferred_tools_caches_session_start_and_pinned_skill
 
     let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.system = Some("Base system".to_owned());
-    cfg.pinned_skills = vec!["pinned-guide".to_owned()];
 
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("open session store"),
@@ -346,13 +329,11 @@ async fn multi_run_persists_deferred_tools_caches_session_start_and_pinned_skill
         .config(cfg)
         .build()
         .with_hooks(hooks)
-        .with_skills(Arc::new(skills))
         .with_session(Arc::clone(&store), "session-a");
 
     run_prompt_and_expect_done(&agent, "Prompt 1").await;
     assert!(active_deferred_tool_names(&agent).contains("GitHub__list_issues"));
 
-    write_pinned_skill(&skill_path, "PINNED_V2");
     run_prompt_and_expect_done(&agent, "Prompt 2").await;
 
     agent.set_session(Arc::clone(&store), "session-b");
@@ -374,12 +355,9 @@ async fn multi_run_persists_deferred_tools_caches_session_start_and_pinned_skill
 
     let run2_sys = requests[2].system.as_deref().expect("run 2 system");
     assert!(run2_sys.contains("START_1"));
-    assert!(run2_sys.contains("PINNED_V1"));
-    assert!(!run2_sys.contains("PINNED_V2"));
 
     let run3_sys = requests[3].system.as_deref().expect("run 3 system");
     assert!(run3_sys.contains("START_2"));
-    assert!(run3_sys.contains("PINNED_V2"));
     assert!(
         !requests[3]
             .tools
@@ -591,137 +569,6 @@ async fn manual_compaction_prunes_active_deferred_tools_to_budget() {
     );
 }
 
-#[tokio::test]
-async fn manual_compaction_invalidates_pinned_skill_cache_for_next_run() {
-    let dir = tempdir().expect("create tempdir");
-    let skill_path = dir.path().join("pinned.md");
-    write_pinned_skill(&skill_path, "PINNED_V1");
-
-    let mut skills = SkillRegistry::new();
-    skills.register(Skill {
-        name: "pinned-guide".to_owned(),
-        description: "Pinned guide".to_owned(),
-        path: skill_path.clone(),
-        activation: SkillActivation::OnDemand,
-        user_invocable: true,
-        on_files: Vec::new(),
-        on_tools: Vec::new(),
-        on_match: SkillMatchMode::Any,
-    });
-
-    let wire = Arc::new(ScriptedWire::from_turns([
-        text_turn("Run 1 done."),
-        text_turn("Run 2 done."),
-    ]));
-
-    let mut cfg = AgentConfig::new(TEST_MODEL);
-    cfg.system = Some("Base system".to_owned());
-    cfg.pinned_skills = vec!["pinned-guide".to_owned()];
-    cfg.compaction.keep_recent_tokens = 1;
-
-    let mut agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .config(cfg)
-        .build()
-        .with_skills(Arc::new(skills))
-        .with_plugins(compactor_plugin("## Summary\nManual compaction.").await);
-
-    run_prompt_and_expect_done(&agent, "First prompt").await;
-
-    write_pinned_skill(&skill_path, "PINNED_V2");
-    let mut messages = vec![
-        Message::user("turn 1"),
-        Message::assistant("reply 1"),
-        Message::user("turn 2"),
-        Message::assistant("reply 2"),
-    ];
-    _ = agent
-        .compact(&mut messages, CompactionTrigger::Manual, None)
-        .await
-        .expect("manual compaction should succeed");
-
-    run_prompt_and_expect_done(&agent, "Post-compaction prompt").await;
-
-    let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 2);
-    let before_sys = requests[0].system.as_deref().expect("before system");
-    let after_sys = requests[1].system.as_deref().expect("after system");
-    assert!(before_sys.contains("PINNED_V1"));
-    assert!(after_sys.contains("PINNED_V2"), "got: {after_sys}");
-    assert!(!after_sys.contains("PINNED_V1"), "got: {after_sys}");
-}
-
-#[tokio::test]
-async fn auto_compaction_refreshes_pinned_skill_cache_for_new_epoch() {
-    let dir = tempdir().expect("create tempdir");
-    let skill_path = dir.path().join("pinned.md");
-    write_pinned_skill(&skill_path, "PINNED_V1");
-
-    let mut skills = SkillRegistry::new();
-    skills.register(Skill {
-        name: "pinned-guide".to_owned(),
-        description: "Pinned guide".to_owned(),
-        path: skill_path.clone(),
-        activation: SkillActivation::OnDemand,
-        user_invocable: true,
-        on_files: Vec::new(),
-        on_tools: Vec::new(),
-        on_match: SkillMatchMode::Any,
-    });
-
-    let mut cfg = AgentConfig::new(TEST_MODEL);
-    cfg.system = Some("Base system".to_owned());
-    cfg.pinned_skills = vec!["pinned-guide".to_owned()];
-    cfg.context_window = Some(10_000);
-    cfg.compaction.enabled = true;
-    cfg.compaction.auto_compact_pct = 80;
-    cfg.compaction.reserve_tokens = 1_000;
-    cfg.compaction.keep_recent_tokens = 0;
-
-    let wire = Arc::new(ScriptedWire::from_turns([
-        high_usage_write_turn("out.txt"),
-        text_turn("Epoch 2 done."),
-    ]));
-
-    let skill_path_for_refresh = skill_path.clone();
-    let agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .tools(stub_file_tools_registry())
-        .config(cfg)
-        .build()
-        .with_skills(Arc::new(skills))
-        .with_plugins(compactor_plugin("## Summary\nAuto compaction.").await)
-        .with_system_refresher(Arc::new(move |_| {
-            write_pinned_skill(&skill_path_for_refresh, "PINNED_V2");
-            (Some("Refreshed base system".into()), None)
-        }));
-
-    let events: Vec<AgentEvent> = agent
-        .run(
-            vec![
-                Message::user("earlier turn"),
-                Message::assistant("earlier reply"),
-                Message::user("write out.txt"),
-            ],
-            RunOptions::default(),
-        )
-        .collect()
-        .await;
-    assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
-    );
-
-    let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 2);
-    let epoch1_sys = requests[0].system.as_deref().expect("epoch 1 system");
-    let epoch2_sys = requests[1].system.as_deref().expect("epoch 2 system");
-    assert!(epoch1_sys.contains("PINNED_V1"));
-    assert!(epoch2_sys.contains("PINNED_V2"), "got: {epoch2_sys}");
-    assert!(!epoch2_sys.contains("PINNED_V1"), "got: {epoch2_sys}");
-}
-
 #[derive(Debug)]
 struct SerializedProviderRequest {
     provider: &'static str,
@@ -837,20 +684,6 @@ async fn run_prompt_and_expect_done(agent: &Agent, prompt: &str) {
             .any(|ev| matches!(ev, AgentEvent::Done { .. })),
         "prompt `{prompt}` should finish with Done"
     );
-}
-
-fn write_pinned_skill(path: &std::path::Path, body: &str) {
-    std::fs::write(
-        path,
-        formatdoc! {"
-            ---
-            name: pinned-guide
-            description: Pinned guide
-            ---
-            {body}
-        "},
-    )
-    .expect("write pinned skill");
 }
 
 fn active_deferred_tool_names(agent: &Agent) -> BTreeSet<String> {

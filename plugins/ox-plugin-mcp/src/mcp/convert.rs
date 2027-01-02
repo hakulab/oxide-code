@@ -29,6 +29,7 @@ pub(super) fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult
         is_error,
         display,
         file_changes: Vec::new(),
+        context_tags: Vec::new(),
     }
 }
 
@@ -44,6 +45,7 @@ pub(super) fn convert_get_prompt_result(result: GetPromptResult) -> PluginComman
         mode: PluginCommandOutputMode::Prompt,
         view: None,
         manifest: None,
+        context_tags: Vec::new(),
     }
 }
 

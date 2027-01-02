@@ -61,7 +61,7 @@ Persistence-backed session methods (`session/list`, `session/load`, `session/res
 | `_session/detach_task`                 | Client → Server | Requests foreground-to-background promotion for the active turn's armed tool call (request or notification)                                                                                         |
 | `_session/context_metadata`            | Client → Server | Returns static session context metadata covering prompt token breakdown, tool schema tokens, tool counts, and compaction thresholds                                                                 |
 | `_session/inject_context`              | Client → Server | Appends a user context message to an idle live session without starting a turn or overwriting its title, persisting to SQLite when enabled                                                          |
-| `_session/invoke_plugin_command`       | Client → Server | Invokes a session plugin slash command with optional TUI `render` context and returns `{ mode, content, view, manifestRefreshed }` privately to the calling client                                  |
+| `_session/invoke_plugin_command`       | Client → Server | Invokes a session plugin slash command with optional TUI `render` context and returns `{ mode, content, view, manifestRefreshed, contextTags }` privately to the calling client                     |
 | `session/cancel`                       | Client → Server | Cancels the session's active and queued prompts, or acknowledges an idle session                                                                                                                    |
 | `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a single active or queued prompt matching `params.requestId` or `params.id` (no-op when unmatched)                                                                                          |
 | `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                                                           |
@@ -126,7 +126,7 @@ In addition to `steering`, `initialize` advertises `rewind`, `compact`, `btw`, `
 
 - **`_session/inject_context`**: Appends `{ sessionId, content }` as a user message to an idle live session without starting a turn or overwriting the session title, persists it to SQLite when persistence is enabled, updates snapshot replay history, and resolves with `{ messageCount }`. Rejects read-only observers and returns `-32600` while a turn is running.
 
-- **`_session/invoke_plugin_command`**: Invokes a plugin command on `sessionId` with `{ plugin, command, args, render }` without mutating conversation history or broadcasting `session/update` chunks to other clients, returning `{ mode, content, view, manifestRefreshed }` directly to the caller. Executes concurrently while a prompt turn is active, refreshes the session's plugin manifest when the plugin reports one, and allows read-only observers.
+- **`_session/invoke_plugin_command`**: Invokes a plugin command on `sessionId` with `{ plugin, command, args, render }` without mutating conversation history or broadcasting `session/update` chunks to other clients, returning `{ mode, content, view, manifestRefreshed, contextTags }` directly to the caller. Executes concurrently while a prompt turn is active, refreshes the session's plugin manifest when the plugin reports one, and allows read-only observers.
 
 ## Session Modes and Configuration Options
 
@@ -145,12 +145,12 @@ Immediately after responding to `session/new`, `session/load`, `session/resume`,
 
 When a plugin restarts, `ox acp` refreshes plugin commands via [`command/list`][Plugin Methods] (falling back to manifest declarations) and re-emits `available_commands_update` across live sessions using that plugin.
 
-Advertised commands include the headless built-in [commands][Commands] (defined in [`commands.rs`][commands-rs]), user-invocable [skills][Skills] (`/<skill>`), and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix). TUI-only commands are omitted.
+Advertised commands include the headless built-in [commands][Commands] (defined in [`commands.rs`][commands-rs]) and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix), including `user-invocable` [skills][Skills] exposed by `ox-plugin-skills` with `_meta.inlineTrigger`. TUI-only commands are omitted.
 
 When `session/prompt` begins with a cataloged slash command:
 
 - **Immediate commands**: `/context`, `/doctor`, `/mode`, `/model`, `/effort`, and plugin commands returning Markdown or system text execute immediately, even while another prompt turn is in flight, without mutating conversation history or waiting behind queued prompts. They emit an `agent_message_chunk` (plus `current_mode_update` or `config_option_update` when configuration changes) and resolve with `stopReason = "end_turn"`.
-- **Queued commands**: `/compact`, user-invocable skills, and plugin commands returning prompt text serialize FIFO behind any active turn. Skill and plugin prompt expansions replace the leading text block while preserving trailing attachments.
+- **Queued commands**: `/compact` and plugin commands returning prompt text serialize FIFO behind any active turn. Plugin prompt expansions replace the leading text block while preserving trailing attachments and forwarding returned `context_tags`.
 - **Pass-through**: Uncataloged inputs starting with `/` (such as `/Users/example/path`) pass through to the model untouched.
 
 ## Permissions

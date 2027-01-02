@@ -57,6 +57,8 @@ pub struct ToolOutput {
     pub display: Option<Value>,
     /// Pre-edit file snapshots recorded by mutating tools during this invocation.
     pub file_changes: Vec<FileChangeSnapshot>,
+    /// Context tags introduced into the session by this tool invocation.
+    pub context_tags: Vec<String>,
 }
 
 impl ToolOutput {
@@ -67,6 +69,7 @@ impl ToolOutput {
             is_error: false,
             display: None,
             file_changes: Vec::new(),
+            context_tags: Vec::new(),
         }
     }
 
@@ -77,6 +80,7 @@ impl ToolOutput {
             is_error: true,
             display: None,
             file_changes: Vec::new(),
+            context_tags: Vec::new(),
         }
     }
 
@@ -91,6 +95,13 @@ impl ToolOutput {
     #[must_use]
     pub fn with_file_changes(mut self, file_changes: Vec<FileChangeSnapshot>) -> Self {
         self.file_changes = file_changes;
+        self
+    }
+
+    /// Attaches context tags introduced by this tool output.
+    #[must_use]
+    pub fn with_context_tags(mut self, context_tags: Vec<String>) -> Self {
+        self.context_tags = context_tags;
         self
     }
 }

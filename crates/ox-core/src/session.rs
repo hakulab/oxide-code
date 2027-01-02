@@ -325,14 +325,14 @@ pub struct CompactionRecord {
     pub summary: String,
     /// Compaction trigger (`"manual"` or `"auto"`).
     pub trigger: String,
-    /// Host-tracked on-demand skills carried forward by this compaction summary.
-    pub active_skills: Vec<String>,
+    /// Host-tracked context tags carried forward by this compaction summary.
+    pub preserved_context_tags: Vec<String>,
     /// First inclusive `messages.seq` covered by the archived transcript, if recorded.
     pub archived_start_seq: Option<i64>,
     /// Last inclusive `messages.seq` covered by the archived transcript, if recorded.
     pub archived_end_seq: Option<i64>,
-    /// Pre-formatted `<active-skills>` XML block carried across compaction, if recorded.
-    pub active_skills_block: Option<String>,
+    /// Pre-formatted preserved context block carried across compaction, if recorded.
+    pub preserved_context: Option<String>,
     /// Preserved non-error subagent outputs carried across compaction.
     pub subagent_outputs: Vec<CompactedSubagentOutput>,
     /// Sorted file paths modified during compacted turns.
@@ -352,7 +352,7 @@ impl CompactionRecord {
             summary: self.summary.clone(),
             archived_session_id: archived_seq_range.map(|_| self.session_id.clone()),
             archived_seq_range,
-            active_skills_block: self.active_skills_block.clone(),
+            preserved_context: self.preserved_context.clone(),
             subagent_outputs: self.subagent_outputs.clone(),
             modified_files: self.modified_files.clone(),
             read_files: self.read_files.clone(),
@@ -366,7 +366,7 @@ impl CompactionRecord {
         let metadata = self.metadata();
         let rendered = render_compaction_summary(&metadata);
         Message::user(rendered)
-            .with_loaded_skills(self.active_skills.clone())
+            .with_context_tags(self.preserved_context_tags.clone())
             .with_compaction(metadata)
     }
 }
@@ -899,7 +899,7 @@ impl SessionStore {
             message: Message {
                 role: message.role,
                 content: inserted.content,
-                loaded_skills: message.loaded_skills.clone(),
+                context_tags: message.context_tags.clone(),
                 compaction: message.compaction.clone(),
                 display: inserted.display,
             },
@@ -963,7 +963,7 @@ impl SessionStore {
         Ok(Message {
             role: message.role,
             content,
-            loaded_skills: message.loaded_skills.clone(),
+            context_tags: message.context_tags.clone(),
             compaction: message.compaction.clone(),
             display,
         })
@@ -1034,7 +1034,7 @@ impl SessionStore {
             ) = row?;
             let role = role_from_str(&role_raw)?;
             let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-            let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
+            let context_tags: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
             let display = decode_message_display(&session_id, display_raw.as_deref());
             messages.push(StoredMessage {
                 id,
@@ -1043,7 +1043,7 @@ impl SessionStore {
                 message: Message {
                     role,
                     content,
-                    loaded_skills,
+                    context_tags,
                     compaction: None,
                     display,
                 },
@@ -1408,7 +1408,7 @@ fn insert_message_row(
     let role = role_to_str(message.role);
     let persisted_content = store_message_blobs(tx, &message.content, now)?;
     let content_json = serde_json::to_string(&persisted_content)?;
-    let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
+    let context_tags_json = serde_json::to_string(&message.context_tags)?;
     let (persisted_display, display_json) =
         persist_message_display(tx, message.display.as_deref(), now)?;
     tx.execute(
@@ -1423,7 +1423,7 @@ fn insert_message_row(
             seq,
             role,
             content_json,
-            loaded_skills_json,
+            context_tags_json,
             display_json,
             now
         ],
@@ -1563,12 +1563,12 @@ fn decode_message_rows(
         let (role_raw, content_raw, loaded_skills_raw, display_raw) = row?;
         let role = role_from_str(&role_raw)?;
         let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-        let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
+        let context_tags: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
         let display = decode_message_display(session_id, display_raw.as_deref());
         messages.push(Message {
             role,
             content,
-            loaded_skills,
+            context_tags,
             compaction: None,
             display,
         });
@@ -1602,7 +1602,7 @@ fn decode_message_display(session_id: &str, raw: Option<&str>) -> Option<Box<Mes
 }
 
 fn messages_match(persisted: &Message, incoming: &Message) -> bool {
-    if persisted.role != incoming.role || persisted.loaded_skills != incoming.loaded_skills {
+    if persisted.role != incoming.role || persisted.context_tags != incoming.context_tags {
         return false;
     }
     if let (Some(lhs), Some(rhs)) = (&persisted.compaction, &incoming.compaction) {

@@ -7,19 +7,20 @@ sidebar:
 
 `oxide-code` ships with official out-of-process plugins running over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline), alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory:
 
-| Plugin                                           | Capabilities                                                                                                   |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | Authenticates OpenAI ChatGPT / Codex subscriptions via OAuth 2.0 + PKCE and headless device-code login         |
-| [`ox-plugin-catalog`][ox-plugin-catalog]         | Syncs model metadata and pricing from `models.dev` and provider `/v1/models` endpoints via `/models`           |
-| [`ox-plugin-compaction`][ox-plugin-compaction]   | Summarizes long conversations initially and incrementally during compaction                                    |
-| [`ox-plugin-goal`][ox-plugin-goal]               | Runs configurable per-session goal loops and single-turn completeness gates over `Stop` hooks                  |
-| [`ox-plugin-guard`][ox-plugin-guard]             | Evaluates declarative TOML file-edit policies, prompt checks, and subagent guard hooks                         |
-| [`ox-plugin-mcp`][ox-plugin-mcp]                 | Bridges local stdio and remote Streamable HTTP MCP servers as tools, slash commands, and deferred tool indexes |
-| [`ox-plugin-memory`][ox-plugin-memory]           | Persistent cross-harness memory from [`hakulab/agent-memory`][ox-plugin-memory]                                |
-| [`ox-plugin-schedule`][ox-plugin-schedule]       | Provides `/schedule` and deferred model tools for one-shot timers, fixed intervals, and timezone-aware cron    |
-| [`ox-plugin-stats`][ox-plugin-stats]             | Provides `/stats` with SQLite usage and cost reports plus a contextual TUI hint                                |
-| [`ox-plugin-statusline`][ox-plugin-statusline]   | Renders styled TUI statuslines over a shared Unix-socket daemon or stdio                                       |
-| [`ox-plugin-tools`][ox-plugin-tools]             | Provides `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools with drift tracking and cancellation        |
+| Plugin                                           | Capabilities                                                                                                           |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | Authenticates OpenAI ChatGPT / Codex subscriptions via OAuth 2.0 + PKCE and headless device-code login                 |
+| [`ox-plugin-catalog`][ox-plugin-catalog]         | Syncs model metadata and pricing from `models.dev` and provider `/v1/models` endpoints via `/models`                   |
+| [`ox-plugin-compaction`][ox-plugin-compaction]   | Summarizes long conversations initially and incrementally during compaction                                            |
+| [`ox-plugin-goal`][ox-plugin-goal]               | Runs configurable per-session goal loops and single-turn completeness gates over `Stop` hooks                          |
+| [`ox-plugin-guard`][ox-plugin-guard]             | Evaluates declarative TOML file-edit policies, prompt checks, and subagent guard hooks                                 |
+| [`ox-plugin-mcp`][ox-plugin-mcp]                 | Bridges local stdio and remote Streamable HTTP MCP servers as tools, slash commands, and deferred tool indexes         |
+| [`ox-plugin-memory`][ox-plugin-memory]           | Persistent cross-harness memory from [`hakulab/agent-memory`][ox-plugin-memory]                                        |
+| [`ox-plugin-schedule`][ox-plugin-schedule]       | Provides `/schedule` and deferred model tools for one-shot timers, fixed intervals, and timezone-aware cron            |
+| [`ox-plugin-skills`][ox-plugin-skills]           | Discovers `SKILL.md` skills and exposes `load_skill`, `/skills`, inline `$skill` triggers, and compaction preservation |
+| [`ox-plugin-stats`][ox-plugin-stats]             | Provides `/stats` with SQLite usage and cost reports plus a contextual TUI hint                                        |
+| [`ox-plugin-statusline`][ox-plugin-statusline]   | Renders styled TUI statuslines over a shared Unix-socket daemon or stdio                                               |
+| [`ox-plugin-tools`][ox-plugin-tools]             | Provides `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools with drift tracking and cancellation                |
 
 ## Installing and Locating Binaries
 
@@ -46,6 +47,7 @@ Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_C
 | `compaction`  | `ox-plugin-compaction`  | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
 | `memory`      | `ox-plugin-memory`      | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `schedule`    | `ox-plugin-schedule`    | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
+| `skills`      | `ox-plugin-skills`      | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `stats`       | `ox-plugin-stats`       | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `tools`       | `ox-plugin-tools`       | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
 | `auth-openai` | `ox-plugin-auth-openai` | Core | Host default (`30000`)                     | Enabled when any provider sets `auth_plugin = "auth-openai"` or `[[plugins]]` declares it |
@@ -90,6 +92,7 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 [ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
 [ox-plugin-schedule]: ../../../plugins/ox-plugin-schedule/README.md
+[ox-plugin-skills]: ../../../plugins/ox-plugin-skills/README.md
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md

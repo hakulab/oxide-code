@@ -1,0 +1,31 @@
+[package]
+name = "ox-plugin-skills"
+description = "Official SKILL.md discovery, loading, inline triggers, and compaction preservation plugin for oxide-code"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+globset.workspace = true
+indoc.workspace = true
+ox-frontmatter.workspace = true
+ox-jsonrpc.workspace = true
+ox-protocol.workspace = true
+ox-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

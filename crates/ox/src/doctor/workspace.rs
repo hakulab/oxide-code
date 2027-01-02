@@ -8,14 +8,12 @@ use futures_util::{StreamExt as _, stream};
 use ox_core::config::LoadedConfig;
 use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginConfig, PluginDiagnostic, PluginDiagnosticStatus,
-    PluginHookSubscription,
+    PluginHookSubscription, PluginServiceState, PluginServiceStatus,
 };
 use ox_core::prompt::{AGENTS_FILENAME, SystemPromptBuilder, load_instructions};
-use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 
 use super::{CheckStatus, DiagnosticCheck};
-use crate::workspace::collect_skill_roots;
 
 pub(super) const MAX_DOCTOR_PLUGIN_PROBES: usize = 8;
 
@@ -31,6 +29,7 @@ pub(super) struct PluginProbeResult {
     pub(super) manifest_name: Option<String>,
     pub(super) permission_classifier: bool,
     pub(super) hooks: Vec<PluginHookSubscription>,
+    pub(super) services: Vec<PluginServiceStatus>,
     pub(super) status: PluginProbeStatus,
 }
 
@@ -79,49 +78,68 @@ pub(super) fn check_instructions(
     }
 }
 
-pub(super) fn check_skills(
-    loaded_config: Option<&LoadedConfig>,
-    workdir: &Path,
-    trust: TrustDecision,
-    include_global_roots: bool,
-) -> DiagnosticCheck {
-    let user_skills_dir = loaded_config.and_then(|loaded| loaded.skills_dir.as_deref());
-    let package_skill_dirs = loaded_config
-        .map(LoadedConfig::package_skill_dirs)
-        .unwrap_or_default();
-
-    let roots = collect_skill_roots(
-        workdir,
-        trust,
-        user_skills_dir,
-        &package_skill_dirs,
-        include_global_roots,
-    );
-    let discovery = SkillRegistry::discover_with_diagnostics(&roots);
-    let details: Vec<String> = discovery
-        .diagnostics
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-
-    if discovery.diagnostics.is_empty() {
-        DiagnosticCheck {
+pub(super) fn check_skills_from_plugins(probes: &[PluginProbeResult]) -> DiagnosticCheck {
+    let Some(probe) = probes.iter().find(|probe| {
+        probe.config_name == "skills" || probe.manifest_name.as_deref() == Some("skills")
+    }) else {
+        return DiagnosticCheck {
             name: "skills".to_owned(),
             status: CheckStatus::Pass,
-            summary: format!("{} skill(s) discovered", discovery.registry.len()),
-            details,
-        }
-    } else {
-        DiagnosticCheck {
+            summary: "0 skill(s) discovered (skills plugin not enabled)".to_owned(),
+            details: Vec::new(),
+        };
+    };
+
+    if let PluginProbeStatus::Failed(reason) = &probe.status {
+        return DiagnosticCheck {
             name: "skills".to_owned(),
             status: CheckStatus::Warn,
-            summary: format!(
-                "{} skill(s) discovered with {} error(s)",
-                discovery.registry.len(),
-                discovery.diagnostics.len()
-            ),
-            details,
-        }
+            summary: "skills plugin failed to initialize".to_owned(),
+            details: vec![reason.clone()],
+        };
+    }
+
+    let Some(service) = probe
+        .services
+        .iter()
+        .find(|service| service.name == "skills")
+    else {
+        return DiagnosticCheck {
+            name: "skills".to_owned(),
+            status: CheckStatus::Pass,
+            summary: "0 skill(s) discovered".to_owned(),
+            details: Vec::new(),
+        };
+    };
+
+    let status = match service.state {
+        PluginServiceState::Ready => CheckStatus::Pass,
+        PluginServiceState::Degraded
+        | PluginServiceState::AuthRequired
+        | PluginServiceState::Unknown => CheckStatus::Warn,
+        PluginServiceState::Failed => CheckStatus::Fail,
+    };
+    let summary = service
+        .summary
+        .clone()
+        .unwrap_or_else(|| "0 skill(s) discovered".to_owned());
+    let details = service
+        .error
+        .as_deref()
+        .map(|err| {
+            err.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    DiagnosticCheck {
+        name: "skills".to_owned(),
+        status,
+        summary,
+        details,
     }
 }
 
@@ -244,6 +262,7 @@ async fn probe_plugin(
                 manifest_name: None,
                 permission_classifier: false,
                 hooks: Vec::new(),
+                services: Vec::new(),
                 status: PluginProbeStatus::Failed(reason),
             },
         );
@@ -262,6 +281,7 @@ async fn probe_plugin(
             let manifest_name = manifest.name.clone();
             let permission_classifier = manifest.capabilities.permission_classifier;
             let hooks = manifest.hooks.clone();
+            let services = manifest.services.clone();
             let mut checks = Vec::with_capacity(1 + manifest.diagnostics.len());
             checks.push(DiagnosticCheck {
                 name: check_name,
@@ -281,6 +301,7 @@ async fn probe_plugin(
                     manifest_name: Some(manifest_name),
                     permission_classifier,
                     hooks,
+                    services,
                     status: PluginProbeStatus::Ready,
                 },
             )
@@ -300,6 +321,7 @@ async fn probe_plugin(
                     manifest_name: None,
                     permission_classifier: false,
                     hooks: Vec::new(),
+                    services: Vec::new(),
                     status: PluginProbeStatus::Failed(reason),
                 },
             )

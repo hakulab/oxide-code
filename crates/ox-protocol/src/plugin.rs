@@ -421,6 +421,10 @@ pub struct PromptSectionsParams {
     /// Whether the host trusts `cwd` to load project-local instructions or configuration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
+    /// Optional pinned context identifiers requested for preload (for example subagent profile
+    /// skill names).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_context: Vec<String>,
 }
 
 /// Result returned by a plugin in response to `prompt/sections`.
@@ -430,6 +434,9 @@ pub struct PromptSectionsResult {
     /// Dynamic system prompt sections returned by the plugin.
     #[serde(default)]
     pub sections: Vec<PromptSection>,
+    /// Context tags preloaded into the session by the returned prompt sections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_tags: Vec<String>,
 }
 
 /// Parameters sent to a plugin when converting an attachment via `attachment/convert`.
@@ -656,6 +663,9 @@ pub struct ToolCallResult {
     /// Pre-edit file snapshots recorded by mutating tools during this call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_changes: Vec<FileChangeSnapshot>,
+    /// Context tags introduced into the session by this tool result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_tags: Vec<String>,
 }
 
 fn default_tool_arguments() -> Value {

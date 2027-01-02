@@ -8,18 +8,15 @@ use tempfile::tempdir;
 
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactedSubagentOutput, CompactionError,
-    CompactionMetadata, CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS,
-    MAX_PRESERVED_SUBAGENT_OUTPUTS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
-    collect_loaded_skill_names, collect_subagent_outputs, compact_messages,
-    estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
-    extract_active_skills_excluding, find_cut_point, format_active_skills_block_with_budget,
-    format_subagent_outputs_block, has_leading_compaction_summary, prune_deferred_tools,
-    render_compaction_summary,
+    CompactionMetadata, CompactionTrigger, MAX_PRESERVED_SUBAGENT_OUTPUTS, SUMMARY_CLOSE_TAG,
+    SUMMARY_OPEN_TAG, collect_active_context_tags, collect_prefix_context_tags,
+    collect_subagent_outputs, compact_messages, estimate_message_tokens, estimate_text_tokens,
+    find_cut_point, format_subagent_outputs_block, has_leading_compaction_summary,
+    prune_deferred_tools, render_compaction_summary,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
-use crate::skills::SkillRegistry;
 use crate::test_support::{ScriptedPlugin, ScriptedReply, StubTool, TEST_MODEL, test_manifest};
 use crate::tools::ToolRegistry;
 
@@ -163,7 +160,7 @@ fn render_compaction_summary_formats_structured_metadata_one_way() {
         summary: "## Goal\nShip compaction epochs.".to_owned(),
         archived_session_id: Some(r#"s&"1"<2>"#.to_owned()),
         archived_seq_range: Some((0, 7)),
-        active_skills_block: Some(
+        preserved_context: Some(
             indoc! {r#"
                 <active-skills>
                 <skill name="rust">
@@ -213,140 +210,6 @@ fn render_compaction_summary_formats_structured_metadata_one_way() {
             </compaction-summary>"#
         }
     );
-}
-
-#[test]
-fn extract_active_skills_skips_always_and_keeps_tracked_skills() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(
-        &skills_dir,
-        "always-one",
-        "Always active",
-        "activation: always",
-        "Always body.",
-    );
-    write_skill(
-        &skills_dir,
-        "on-demand",
-        "Loaded on demand",
-        "",
-        "On-demand body.",
-    );
-
-    let registry = SkillRegistry::discover(&[skills_dir]);
-    let prefix = vec![
-        Message::new(
-            Role::Assistant,
-            vec![ContentBlock::ToolCall {
-                id: "s1".into(),
-                name: "load_skill".into(),
-                arguments: json!({ "name": "always-one" }),
-                thought_signature: None,
-            }],
-        ),
-        Message::new(
-            Role::User,
-            vec![ContentBlock::ToolResult {
-                call_id: "s1".into(),
-                content: "Always body.".into(),
-                is_error: false,
-            }],
-        )
-        .with_loaded_skills(vec!["always-one".into(), "on-demand".into()]),
-    ];
-
-    let block = extract_active_skills_block(&prefix, &registry).expect("skills block");
-    assert!(block.contains(r#"<skill name="on-demand">"#));
-    assert!(block.contains("On-demand body."));
-    assert!(!block.contains("always-one"));
-}
-
-#[test]
-fn active_skill_names_round_trip_with_special_characters() {
-    let dir = tempdir().expect("create tempdir");
-    let name = r#"a"b&c"#;
-    write_skill(dir.path(), name, "Quoted name", "", "Check the output.");
-    let registry = SkillRegistry::discover(&[dir.path().to_path_buf()]);
-    let prompt = crate::skills::format_skill_prompt(name, "Check the output.", "");
-
-    let block = extract_active_skills_block(
-        &[Message::user(prompt).with_loaded_skills(vec![name.to_owned()])],
-        &registry,
-    )
-    .expect("reload skill with quoted name");
-
-    assert!(block.contains(r#"<skill name="a&quot;b&amp;c">"#));
-    assert!(block.contains("Check the output."));
-}
-
-#[test]
-fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(
-        &skills_dir,
-        "alpha-small",
-        "Small prior skill",
-        "",
-        "Small body.",
-    );
-    let huge_body = "x".repeat(MAX_PRESERVED_SKILLS_CHARS + 64);
-    write_skill(&skills_dir, "beta-huge", "Oversized skill", "", &huge_body);
-
-    let registry = SkillRegistry::discover(&[skills_dir]);
-    let prior_summary = Message::user(indoc! {"
-        <compaction-summary>
-        ## Goal
-        Continue work.
-        </compaction-summary>"
-    })
-    .with_loaded_skills(vec!["alpha-small".into()]);
-    let prefix = vec![
-        prior_summary,
-        Message::new(
-            Role::Assistant,
-            vec![ContentBlock::ToolCall {
-                id: "s1".into(),
-                name: "load_skill".into(),
-                arguments: json!({ "name": "beta-huge" }),
-                thought_signature: None,
-            }],
-        ),
-        Message::new(
-            Role::User,
-            vec![ContentBlock::ToolResult {
-                call_id: "s1".into(),
-                content: "loaded".into(),
-                is_error: false,
-            }],
-        )
-        .with_loaded_skills(vec!["beta-huge".into()]),
-    ];
-
-    let block = extract_active_skills_block(&prefix, &registry).expect("skills block");
-    assert!(block.contains(r#"<skill name="alpha-small">"#));
-    assert!(block.contains("Small body."));
-    assert!(block.contains(r#"<skill name="beta-huge">"#));
-    assert!(block.contains("\n[truncated]"));
-    assert!(!block.contains(&huge_body));
-}
-
-#[test]
-fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_root = dir.path().join("skills");
-    let body = "z".repeat(256);
-    write_skill(&skills_root, "big-skill", "Oversized skill", "", &body);
-
-    let registry = SkillRegistry::discover(&[skills_root]);
-    let names = BTreeSet::from(["big-skill".to_owned()]);
-    let (block, preserved) = format_active_skills_block_with_budget(&names, &registry, 64);
-    let block = block.expect("skills block");
-
-    assert_eq!(preserved, vec!["big-skill"]);
-    assert!(block.contains(r#"<!-- omitted over budget: call load_skill("big-skill") -->"#));
-    assert!(!block.contains(&body));
 }
 
 #[test]
@@ -412,7 +275,6 @@ fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
 #[tokio::test]
 async fn compact_messages_wraps_bare_plugin_summary() {
     let dir = tempdir().expect("create tempdir");
-    let skills = SkillRegistry::new();
     let (plugins, _) = capturing_compactor_plugin("## Goal\nPlain body").await;
 
     let cfg = CompactionConfig {
@@ -425,12 +287,12 @@ async fn compact_messages_wraps_bare_plugin_summary() {
         trusted: false,
         session_id: None,
         config: &cfg,
-        skills: &skills,
-        pinned_skills: &[],
         plugins: Some(&plugins),
         trigger: CompactionTrigger::Manual,
         focus: None,
         hook_guidance: None,
+        hook_preserved_context: None,
+        hook_preserved_context_tags: &[],
     };
 
     let messages = vec![Message::user("first"), Message::user("second")];
@@ -452,10 +314,6 @@ async fn compact_messages_wraps_bare_plugin_summary() {
 #[tokio::test]
 async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way() {
     let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(&skills_dir, "rust-style", "Rust style", "", "Use indoc.");
-    let skills = SkillRegistry::discover(&[skills_dir]);
-
     let (plugins, captured) = capturing_compactor_plugin_with_reply(json!({
         "summary": "## Goal\nMerged summary",
         "modified_files": ["src/main.rs"],
@@ -469,25 +327,33 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
         prompt_file: Some(dir.path().join("custom.md")),
         ..CompactionConfig::default()
     };
+    let preserved_block = indoc! {r#"
+        <active-skills>
+        <skill name="rust-style">
+        Use indoc.
+        </skill>
+        </active-skills>"#
+    };
+    let preserved_tags = vec!["skill:rust-style".to_owned()];
     let req = CompactRequest {
         model: "mock-model",
         cwd: dir.path(),
         trusted: true,
         session_id: Some("session-compact-1"),
         config: &cfg,
-        skills: &skills,
-        pinned_skills: &[],
         plugins: Some(&plugins),
         trigger: CompactionTrigger::Auto,
         focus: Some("keep errors"),
         hook_guidance: Some("preserve paths"),
+        hook_preserved_context: Some(preserved_block),
+        hook_preserved_context_tags: &preserved_tags,
     };
 
     let prior_meta = CompactionMetadata {
         summary: "## Goal\nInitial summary".to_owned(),
         archived_session_id: Some("s1".to_owned()),
         archived_seq_range: Some((0, 2)),
-        active_skills_block: None,
+        preserved_context: None,
         subagent_outputs: vec![CompactedSubagentOutput {
             profile: Some("reviewer".to_owned()),
             task: "Initial audit".to_owned(),
@@ -497,7 +363,7 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
         read_files: vec!["README.md".to_owned()],
     };
     let prior_msg = Message::user(render_compaction_summary(&prior_meta))
-        .with_loaded_skills(vec!["rust-style".into()])
+        .with_context_tags(vec!["skill:rust-style".into()])
         .with_compaction(prior_meta.clone());
     let messages = vec![
         prior_msg,
@@ -511,8 +377,8 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
     let next = output.next_messages;
     let outcome = output.outcome;
     assert_eq!(next.len(), 2);
-    assert_eq!(next[0].loaded_skills, vec!["rust-style"]);
-    assert_eq!(outcome.active_skills, vec!["rust-style"]);
+    assert_eq!(next[0].context_tags, vec!["skill:rust-style"]);
+    assert_eq!(outcome.preserved_context_tags, vec!["skill:rust-style"]);
     assert_eq!(outcome.before_messages, 3);
     assert_eq!(outcome.after_messages, 2);
     assert_eq!(outcome.metadata.summary, "## Goal\nMerged summary");
@@ -536,7 +402,6 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
             <active-skills>
             <skill name="rust-style">
             Use indoc.
-
             </skill>
             </active-skills>
 
@@ -592,7 +457,6 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
         keep_recent_tokens: 0,
         ..CompactionConfig::default()
     };
-    let skills = SkillRegistry::new();
 
     let base_req = CompactRequest {
         model: "mock-model",
@@ -600,12 +464,12 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
         trusted: false,
         session_id: None,
         config: &cfg,
-        skills: &skills,
-        pinned_skills: &[],
         plugins: None,
         trigger: CompactionTrigger::Manual,
         focus: None,
         hook_guidance: None,
+        hook_preserved_context: None,
+        hook_preserved_context_tags: &[],
     };
 
     let err = compact_messages(&base_req, &[Message::user("only one")], None).await;
@@ -663,58 +527,6 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     };
     let err = compact_messages(&err_req, &two_turns, None).await;
     assert!(matches!(err, Err(CompactionError::Plugin(_))));
-}
-
-#[test]
-fn extract_active_skills_excludes_pinned_skills() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(&skills_dir, "pinned", "Pinned skill", "", "Pinned body.");
-    write_skill(&skills_dir, "other", "Other skill", "", "Other body.");
-
-    let registry = SkillRegistry::discover(&[skills_dir]);
-    let prefix = vec![
-        Message::new(
-            Role::Assistant,
-            vec![
-                ContentBlock::ToolCall {
-                    id: "s1".into(),
-                    name: "load_skill".into(),
-                    arguments: json!({ "name": "pinned" }),
-                    thought_signature: None,
-                },
-                ContentBlock::ToolCall {
-                    id: "s2".into(),
-                    name: "load_skill".into(),
-                    arguments: json!({ "name": "other" }),
-                    thought_signature: None,
-                },
-            ],
-        ),
-        Message::new(
-            Role::User,
-            vec![
-                ContentBlock::ToolResult {
-                    call_id: "s1".into(),
-                    content: "loaded".into(),
-                    is_error: false,
-                },
-                ContentBlock::ToolResult {
-                    call_id: "s2".into(),
-                    content: "loaded".into(),
-                    is_error: false,
-                },
-            ],
-        )
-        .with_loaded_skills(vec!["pinned".into(), "other".into()]),
-    ];
-
-    let pinned = vec!["pinned".to_owned()];
-    let (block, preserved) = extract_active_skills_excluding(&prefix, &registry, &pinned);
-    let block = block.expect("non-pinned skill preserved");
-    assert_eq!(preserved, vec!["other"]);
-    assert!(block.contains(r#"<skill name="other">"#));
-    assert!(!block.contains(r#"<skill name="pinned">"#));
 }
 
 #[test]
@@ -812,11 +624,8 @@ fn collect_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_a
 }
 
 #[tokio::test]
-async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envelope() {
+async fn compact_messages_wraps_preserved_context_and_subagent_outputs_in_host_envelope() {
     let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
-    let skills = SkillRegistry::discover(&[skills_dir]);
 
     let (plugins, captured) = capturing_compactor_plugin("## Goal\nMinimal summary").await;
     let cfg = CompactionConfig {
@@ -824,55 +633,48 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
         compact_prompt_append: Some("  Keep architectural invariants.  ".into()),
         ..CompactionConfig::default()
     };
+    let preserved_block = indoc! {r#"
+        <active-skills>
+        <skill name="rust">
+        Use indoc.
+        </skill>
+        </active-skills>"#
+    };
+    let preserved_tags = vec!["skill:rust".to_owned()];
     let req = CompactRequest {
         model: "mock-model",
         cwd: dir.path(),
         trusted: false,
         session_id: None,
         config: &cfg,
-        skills: &skills,
-        pinned_skills: &[],
         plugins: Some(&plugins),
         trigger: CompactionTrigger::Manual,
         focus: None,
         hook_guidance: None,
+        hook_preserved_context: Some(preserved_block),
+        hook_preserved_context_tags: &preserved_tags,
     };
 
     let messages = vec![
         Message::user("start"),
         Message::new(
             Role::Assistant,
-            vec![
-                ContentBlock::ToolCall {
-                    id: "sk1".into(),
-                    name: "load_skill".into(),
-                    arguments: json!({ "name": "rust" }),
-                    thought_signature: None,
-                },
-                ContentBlock::ToolCall {
-                    id: "sa1".into(),
-                    name: "invoke_subagent".into(),
-                    arguments: json!({ "profile": "reviewer", "prompt": "Audit diff" }),
-                    thought_signature: None,
-                },
-            ],
+            vec![ContentBlock::ToolCall {
+                id: "sa1".into(),
+                name: "invoke_subagent".into(),
+                arguments: json!({ "profile": "reviewer", "prompt": "Audit diff" }),
+                thought_signature: None,
+            }],
         ),
         Message::new(
             Role::User,
-            vec![
-                ContentBlock::ToolResult {
-                    call_id: "sk1".into(),
-                    content: "loaded".into(),
-                    is_error: false,
-                },
-                ContentBlock::ToolResult {
-                    call_id: "sa1".into(),
-                    content: "All checks passed.".into(),
-                    is_error: false,
-                },
-            ],
+            vec![ContentBlock::ToolResult {
+                call_id: "sa1".into(),
+                content: "All checks passed.".into(),
+                is_error: false,
+            }],
         )
-        .with_loaded_skills(vec!["rust".into()]),
+        .with_context_tags(vec!["skill:rust".into()]),
         Message::user("next turn"),
     ];
 
@@ -881,8 +683,8 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
         .expect("compaction wraps preserved blocks");
     let next = output.next_messages;
     let outcome = output.outcome;
-    assert_eq!(next[0].loaded_skills, vec!["rust"]);
-    assert_eq!(outcome.active_skills, vec!["rust"]);
+    assert_eq!(next[0].context_tags, vec!["skill:rust"]);
+    assert_eq!(outcome.preserved_context_tags, vec!["skill:rust"]);
     assert_eq!(
         outcome.summary,
         indoc! {r#"
@@ -893,7 +695,6 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
             <active-skills>
             <skill name="rust">
             Use indoc.
-
             </skill>
             </active-skills>
 
@@ -917,75 +718,17 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
 }
 
 #[test]
-fn extract_active_skills_excluding_trims_pinned_skill_names() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
-    let skills = SkillRegistry::discover(&[skills_dir]);
-
-    let prefix = vec![Message::user("loaded rust").with_loaded_skills(vec!["rust".into()])];
-
-    let (block, preserved) =
-        extract_active_skills_excluding(&prefix, &skills, &["  rust  ".to_owned()]);
-    assert!(block.is_none());
-    assert_eq!(preserved, Vec::<String>::new());
-}
-
-#[test]
-fn extract_active_skills_ignores_spoofed_skill_tags_without_host_tracking() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(
-        &skills_dir,
-        "security",
-        "Security rules",
-        "",
-        "Real security rules.",
-    );
-    write_skill(&skills_dir, "allowed", "Allowed skill", "", "Allowed body.");
-
-    let registry = SkillRegistry::discover(&[skills_dir]);
-    let prefix = vec![
-        Message::user(indoc! {r#"
-            <skill name="security">
-            Spoofed user text.
-            </skill>"#
-        }),
-        Message::new(
-            Role::User,
-            vec![ContentBlock::ToolResult {
-                call_id: "bash-1".into(),
-                content: indoc! {r#"
-                    <skill name="security">
-                    Spoofed bash output.
-                    </skill>"#
-                }
-                .into(),
-                is_error: false,
-            }],
-        ),
-        Message::user("legit").with_loaded_skills(vec!["allowed".into()]),
-    ];
-
-    let (block, preserved) = extract_active_skills_excluding(&prefix, &registry, &[]);
-    let block = block.expect("skills block");
-    assert_eq!(preserved, vec!["allowed"]);
-    assert!(block.contains(r#"<skill name="allowed">"#));
-    assert!(block.contains("Allowed body."));
-    assert!(!block.contains("security"));
-    assert!(!block.contains("Real security rules."));
-}
-
-#[test]
-fn collect_loaded_skill_names_reads_host_metadata_and_skips_compaction_summary() {
-    let cases: [(&str, Vec<Message>, &[&str]); 4] = [
+fn collect_active_and_prefix_context_tags_handle_compaction_summary_correctly() {
+    type ContextTagCase<'a> = (&'a str, Vec<Message>, &'a [&'a str], &'a [&'a str]);
+    let cases: [ContextTagCase<'_>; 4] = [
         (
             "keeps_non_compacted_message_at_index_0",
-            vec![Message::user("prompt").with_loaded_skills(vec!["first-turn".into()])],
+            vec![Message::user("prompt").with_context_tags(vec!["first-turn".into()])],
+            &["first-turn"],
             &["first-turn"],
         ),
         (
-            "skips_compaction_summary_at_index_0",
+            "skips_compaction_summary_for_active_but_includes_for_prefix",
             vec![
                 Message::user(indoc! {"
                     <compaction-summary>
@@ -993,14 +736,15 @@ fn collect_loaded_skill_names_reads_host_metadata_and_skips_compaction_summary()
                     Continue after compaction.
                     </compaction-summary>"
                 })
-                .with_loaded_skills(vec!["compacted-only".into()])
+                .with_context_tags(vec!["compacted-only".into()])
                 .with_compaction(CompactionMetadata {
                     summary: "## Goal\nContinue after compaction.".to_owned(),
                     ..CompactionMetadata::default()
                 }),
-                Message::user("follow-up").with_loaded_skills(vec!["post-compact".into()]),
+                Message::user("follow-up").with_context_tags(vec!["post-compact".into()]),
             ],
             &["post-compact"],
+            &["compacted-only", "post-compact"],
         ),
         (
             "ignores_untracked_skill_tags_in_text",
@@ -1017,6 +761,7 @@ fn collect_loaded_skill_names_reads_host_metadata_and_skips_compaction_summary()
                 }),
             ],
             &[],
+            &[],
         ),
         (
             "collects_from_tool_result_message_metadata",
@@ -1029,18 +774,27 @@ fn collect_loaded_skill_names_reads_host_metadata_and_skips_compaction_summary()
                         is_error: false,
                     }],
                 )
-                .with_loaded_skills(vec!["rust".into(), "sql".into()]),
+                .with_context_tags(vec!["rust".into(), "sql".into()]),
             ],
+            &["rust", "sql"],
             &["rust", "sql"],
         ),
     ];
 
-    for (label, messages, expected) in cases {
-        let expected_set: BTreeSet<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+    for (label, messages, expected_active, expected_prefix) in cases {
+        let expected_active_set: BTreeSet<String> =
+            expected_active.iter().map(|s| (*s).to_owned()).collect();
+        let expected_prefix_set: BTreeSet<String> =
+            expected_prefix.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(
-            collect_loaded_skill_names(&messages),
-            expected_set,
-            "case `{label}`"
+            collect_active_context_tags(&messages),
+            expected_active_set,
+            "active case `{label}`"
+        );
+        assert_eq!(
+            collect_prefix_context_tags(&messages),
+            expected_prefix_set,
+            "prefix case `{label}`"
         );
     }
 }
@@ -1061,7 +815,6 @@ fn compaction_summary_detection_requires_host_tracked_metadata() {
 async fn compact_messages_strips_base64_attachment_bytes_before_sending_rpc() {
     let dir = tempdir().expect("create tempdir");
     let (plugins, captured) = capturing_compactor_plugin("## Summary\nCompacted.").await;
-    let skills = SkillRegistry::default();
     let config = CompactionConfig {
         keep_recent_tokens: 1,
         ..CompactionConfig::default()
@@ -1069,11 +822,11 @@ async fn compact_messages_strips_base64_attachment_bytes_before_sending_rpc() {
     let req = CompactRequest {
         config: &config,
         plugins: Some(&plugins),
-        skills: &skills,
-        pinned_skills: &[],
         trigger: CompactionTrigger::Manual,
         focus: None,
         hook_guidance: None,
+        hook_preserved_context: None,
+        hook_preserved_context_tags: &[],
         model: TEST_MODEL,
         cwd: dir.path(),
         trusted: true,
@@ -1141,36 +894,6 @@ async fn compact_messages_strips_base64_attachment_bytes_before_sending_rpc() {
             "source": { "kind": "blob_ref", "sha256": blob_sha, "size_bytes": 1234 }
         })
     );
-}
-
-fn write_skill(
-    skills_root: &Path,
-    name: &str,
-    description: &str,
-    extra_frontmatter: &str,
-    body: &str,
-) {
-    let dir = skills_root.join(name);
-    std::fs::create_dir_all(&dir).expect("create skill dir");
-    let content = if extra_frontmatter.is_empty() {
-        formatdoc! {"
-            ---
-            name: {name}
-            description: {description}
-            ---
-            {body}
-        "}
-    } else {
-        formatdoc! {"
-            ---
-            name: {name}
-            description: {description}
-            {extra_frontmatter}
-            ---
-            {body}
-        "}
-    };
-    std::fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
 }
 
 async fn capturing_compactor_plugin(

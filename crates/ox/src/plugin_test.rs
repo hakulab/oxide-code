@@ -595,10 +595,11 @@ async fn check_prompt_sections(client: &PluginClient) -> CheckResult {
     let params = PromptSectionsParams {
         cwd: None,
         trusted: Some(false),
+        pinned_context: Vec::new(),
     };
     match client.prompt_sections(&params).await {
-        Ok(sections) => {
-            if let Some(bad) = sections.iter().find(|s| s.name.trim().is_empty()) {
+        Ok(result) => {
+            if let Some(bad) = result.sections.iter().find(|s| s.name.trim().is_empty()) {
                 return CheckResult {
                     name: "capability:prompt_sections".into(),
                     status: CheckStatus::Fail,
@@ -610,7 +611,7 @@ async fn check_prompt_sections(client: &PluginClient) -> CheckResult {
                 name: "capability:prompt_sections".into(),
                 status: CheckStatus::Pass,
                 duration_ms: elapsed_ms(start),
-                detail: format!("{} prompt section(s) validated", sections.len()),
+                detail: format!("{} prompt section(s) validated", result.sections.len()),
             }
         }
 
@@ -1358,6 +1359,7 @@ mod tests {
                         is_error: true,
                         display: None,
                         file_changes: Vec::new(),
+                        context_tags: Vec::new(),
                     })
                     .unwrap(),
                 )
@@ -1377,6 +1379,7 @@ mod tests {
                         is_error: false,
                         display: None,
                         file_changes: Vec::new(),
+                        context_tags: Vec::new(),
                     })
                     .unwrap(),
                 )
@@ -1406,6 +1409,7 @@ mod tests {
             description: "Say hello".into(),
             default_keybinding: None,
             arguments: Vec::new(),
+            inline_trigger: None,
         });
         let client = ScriptedPlugin::new(with_cmd.clone())
             .on_request("command/list", |_| {
@@ -1587,6 +1591,7 @@ mod tests {
             description: "Hello".into(),
             default_keybinding: None,
             arguments: Vec::new(),
+            inline_trigger: None,
         });
         let client = ScriptedPlugin::new(with_cmd)
             .on_request("command/invoke", |_| {

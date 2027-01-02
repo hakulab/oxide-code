@@ -26,14 +26,12 @@ use self::hooks::{
     TurnEndTelemetry, last_role_text, message_text, run_session_end_for_runtime,
     run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
-use self::tools::{
-    ToolBatchParams, ToolBatchResult, execute_tools, load_pinned_skills, preloaded_skills,
-};
+use self::tools::{ToolBatchParams, ToolBatchResult, execute_tools};
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
 use crate::catalog::{CatalogModel, ModelPricing, ResolvedModelMetadata};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
-use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
+use crate::compaction::{CompactionTrigger, collect_active_context_tags};
 use crate::config::{AttachmentsConfig, CompactionConfig};
 use crate::hooks::{
     HookOutcome, HookRunner, HookUsage, PermissionDecision, SESSION_END_REASON_CLOSE,
@@ -45,7 +43,6 @@ use crate::prompt::PromptTokenBreakdown;
 use crate::session::{
     SessionError, SessionLease, SessionStore, generate_session_id, with_session_store,
 };
-use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
 use crate::tools::{
     ToolContext, ToolRegistry, exit_plan_mode_spec, format_deferred_tools_section,
@@ -116,8 +113,11 @@ pub struct AgentConfig {
     pub system: Option<String>,
     /// Optional per-source estimated token breakdown for [`Self::system`].
     pub system_breakdown: Option<PromptTokenBreakdown>,
-    /// Skill names pinned at session start from the attached [`SkillRegistry`].
-    pub pinned_skills: Vec<String>,
+    /// Pinned context identifiers configured for this session (forwarded to `prompt/sections`
+    /// and `PreCompact` hooks).
+    pub pinned_context: Vec<String>,
+    /// Context tags already preloaded into the system prompt at session start.
+    pub preloaded_context_tags: Vec<String>,
     /// Optional maximum number of model turns before stopping (`None` means unlimited).
     pub max_turns: Option<usize>,
     /// Maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks allowed
@@ -146,7 +146,8 @@ impl AgentConfig {
             reasoning_effort: None,
             system: None,
             system_breakdown: None,
-            pinned_skills: Vec::new(),
+            pinned_context: Vec::new(),
+            preloaded_context_tags: Vec::new(),
             max_turns: None,
             max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             max_parallel_tool_calls: None,
@@ -467,19 +468,11 @@ impl ActiveDeferredToolsState {
     }
 }
 
-/// Cached pinned skill names and rendered system block for a session epoch.
-#[derive(Debug, Clone, Default)]
-struct CachedPinnedSkills {
-    names: Vec<String>,
-    block: Option<String>,
-}
-
-/// Session-scoped `SessionStart` hook and pinned-skill cache persisted across [`Agent::run`] calls.
+/// Session-scoped `SessionStart` hook cache persisted across [`Agent::run`] calls.
 #[derive(Debug, Default)]
 struct SessionStartState {
     completed: bool,
     context: Option<String>,
-    pinned_skills: Option<CachedPinnedSkills>,
 }
 
 struct LateBoundSession {
@@ -517,7 +510,6 @@ pub(super) struct AgentRuntime {
     include_deferred_catalog: bool,
     pub(super) tool_ctx: ToolContext,
     pub(super) hooks: HookRunner,
-    pub(super) skills: Arc<SkillRegistry>,
     pub(super) plugins: Option<Arc<PluginManager>>,
     pub(super) system_refresher: Option<SystemPromptRefresher>,
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
@@ -657,7 +649,6 @@ impl Agent {
                 include_deferred_catalog: false,
                 tool_ctx,
                 hooks: HookRunner::default(),
-                skills: Arc::new(SkillRegistry::new()),
                 plugins: None,
                 system_refresher: None,
                 permission_handler: None,
@@ -688,13 +679,6 @@ impl Agent {
     #[must_use]
     pub fn with_hooks(mut self, hooks: HookRunner) -> Self {
         self.runtime.hooks = hooks;
-        self
-    }
-
-    /// Attaches a [`SkillRegistry`] for matcher-driven skill loading and pre-loaded tracking.
-    #[must_use]
-    pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
-        self.runtime.skills = skills;
         self
     }
 
@@ -863,6 +847,11 @@ impl Agent {
         &self.config
     }
 
+    /// Replaces the preloaded context tags seeded from startup prompt sections.
+    pub fn set_preloaded_context_tags(&mut self, tags: Vec<String>) {
+        self.config.preloaded_context_tags = tags;
+    }
+
     /// Returns the working directory bound to this agent's tool context.
     pub fn workdir(&self) -> &std::path::Path {
         &self.runtime.tool_ctx.cwd
@@ -919,11 +908,6 @@ impl Agent {
     /// Returns whether the workspace bound to this agent is trusted, if known.
     pub const fn trusted(&self) -> Option<bool> {
         self.runtime.tool_ctx.trusted
-    }
-
-    /// Returns the [`SkillRegistry`] attached to this agent.
-    pub const fn skills(&self) -> &Arc<SkillRegistry> {
-        &self.runtime.skills
     }
 
     /// Returns the [`PluginManager`] attached to this agent, if any.
@@ -1208,8 +1192,7 @@ impl Agent {
                 cancelled_messages,
                 turns: 0,
                 stop_block_count: 0,
-                loaded_skills: HashSet::new(),
-                injected_pinned_skills: Vec::new(),
+                active_context_tags: HashSet::new(),
                 session_start_context: None,
             }
             .run(),
@@ -1279,8 +1262,7 @@ struct LoopState {
     cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
     turns: usize,
     stop_block_count: usize,
-    loaded_skills: HashSet<String>,
-    injected_pinned_skills: Vec<String>,
+    active_context_tags: HashSet<String>,
     session_start_context: Option<String>,
 }
 
@@ -1304,9 +1286,11 @@ impl LoopState {
             .await;
         }
 
+        self.sync_system_and_context_tags(false);
         let start = run_session_start_hooks(
             &self.ctx,
             &mut self.messages,
+            &mut self.active_context_tags,
             self.prompt_origin,
             self.external_cancel.as_ref(),
         )
@@ -1320,7 +1304,7 @@ impl LoopState {
             return;
         }
         self.session_start_context = start.session_start_context;
-        self.sync_system_and_loaded_skills(true);
+        self.sync_system_and_context_tags(true);
         discard_stale_unlinked_snapshots(&self.ctx).await;
 
         while self.has_remaining_turns() {
@@ -1346,36 +1330,17 @@ impl LoopState {
         });
     }
 
-    fn sync_system_and_loaded_skills(&mut self, apply_system_additions: bool) {
-        self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
-        if apply_system_additions {
-            let cached = {
-                let mut state = lock_unpoisoned(&self.ctx.runtime.session_start_state);
-                state
-                    .pinned_skills
-                    .get_or_insert_with(|| {
-                        load_pinned_skills(
-                            &self.ctx.runtime.skills,
-                            &self.config.pinned_skills,
-                            &self.loaded_skills,
-                        )
-                    })
-                    .clone()
-            };
-            self.injected_pinned_skills = cached.names;
-            if let Some(block) = cached.block.as_deref() {
-                append_system_context(&mut self.config.system, block);
-            }
-            if let Some(session_ctx) = self.session_start_context.as_deref() {
-                append_system_context(&mut self.config.system, session_ctx);
-            }
+    fn sync_system_and_context_tags(&mut self, apply_system_additions: bool) {
+        if apply_system_additions && let Some(session_ctx) = self.session_start_context.as_deref() {
+            append_system_context(&mut self.config.system, session_ctx);
         }
-        self.loaded_skills
-            .extend(self.injected_pinned_skills.iter().cloned());
-        // Seed after pinned injection so a skill already tracked in history still pins into the
-        // system prompt.
-        self.loaded_skills
-            .extend(collect_loaded_skill_names(&self.messages));
+        self.active_context_tags = self
+            .config
+            .preloaded_context_tags
+            .iter()
+            .cloned()
+            .chain(collect_active_context_tags(&self.messages))
+            .collect();
     }
 
     fn has_remaining_turns(&self) -> bool {
@@ -1581,12 +1546,12 @@ impl LoopState {
         let last_assistant_message = last_role_text(&self.messages, Role::Assistant);
         let ToolBatchResult {
             tool_results,
-            batch_loaded_skills,
+            batch_context_tags,
             closed,
         } = execute_tools(
             &self.ctx,
             ToolBatchParams {
-                loaded_skills: &mut self.loaded_skills,
+                active_context_tags: &mut self.active_context_tags,
                 tool_calls,
                 last_assistant_message: last_assistant_message.as_deref(),
                 user_prompt: self.latest_user_prompt.as_deref(),
@@ -1599,12 +1564,12 @@ impl LoopState {
         .await;
 
         if closed || is_cancelled(self.external_cancel.as_ref()) {
-            self.append_cancelled_tool_results(&call_ids, tool_results, batch_loaded_skills);
+            self.append_cancelled_tool_results(&call_ids, tool_results, batch_context_tags);
             return StepOutcome::Aborted;
         }
 
         self.messages
-            .push(Message::new(Role::User, tool_results).with_loaded_skills(batch_loaded_skills));
+            .push(Message::new(Role::User, tool_results).with_context_tags(batch_context_tags));
 
         if self.has_remaining_turns() && self.inject_steering().await.is_err() {
             return StepOutcome::Aborted;
@@ -1617,7 +1582,7 @@ impl LoopState {
         &mut self,
         tool_call_ids: &[String],
         tool_results: Vec<ContentBlock>,
-        batch_loaded_skills: Vec<String>,
+        batch_context_tags: Vec<String>,
     ) {
         let mut by_call_id: HashMap<String, ContentBlock> = tool_results
             .into_iter()
@@ -1640,7 +1605,7 @@ impl LoopState {
             .collect();
         if !ordered.is_empty() {
             self.messages
-                .push(Message::new(Role::User, ordered).with_loaded_skills(batch_loaded_skills));
+                .push(Message::new(Role::User, ordered).with_context_tags(batch_context_tags));
         }
     }
 }

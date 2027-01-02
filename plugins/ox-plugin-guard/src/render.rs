@@ -141,6 +141,8 @@ const SUPPORTED_FIELDS: &[&str] = &[
     "is_subagent",
     "agent_profile",
     "recent_messages",
+    "active_context_tags",
+    "pinned_context",
 ];
 
 /// Renders `template` by replacing `{{field}}` placeholders with values from `hook_input`.
@@ -326,6 +328,8 @@ mod tests {
                     text: "run tests".to_owned(),
                 }],
             }],
+            active_context_tags: vec!["skill:review".to_owned()],
+            pinned_context: vec!["review".to_owned()],
         };
 
         let encoded = serde_json::to_value(&full_input).expect("serialize HookInput");

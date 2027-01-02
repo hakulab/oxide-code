@@ -836,7 +836,7 @@ fn steering_message_preserves_display_metadata_into_message() {
         text: "run $review".into(),
     }];
     let steering = SteeringMessage::text("<skill name=\"review\">body</skill>\n\nrun $review")
-        .with_loaded_skills(vec!["review".into()])
+        .with_context_tags(vec!["review".into()])
         .with_display(crate::message::MessageDisplay::UserPrompt {
             content: raw.clone(),
         });
@@ -844,7 +844,7 @@ fn steering_message_preserves_display_metadata_into_message() {
     assert_eq!(steering.display_content(), raw.as_slice());
     let cloned_msg = steering.to_message();
     assert_eq!(cloned_msg.display_content(), raw.as_slice());
-    assert_eq!(cloned_msg.loaded_skills, vec!["review"]);
+    assert_eq!(cloned_msg.context_tags, vec!["review"]);
 
     let consumed_msg = steering.clone().into_message();
     assert_eq!(consumed_msg, cloned_msg);
@@ -1502,7 +1502,12 @@ async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_conte
                 text: "steer-hook-context".into(),
             },
         ],
-    );
+    )
+    .with_display(crate::message::MessageDisplay::UserPrompt {
+        content: vec![ContentBlock::Text {
+            text: "Also check formatting.".into(),
+        }],
+    });
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {

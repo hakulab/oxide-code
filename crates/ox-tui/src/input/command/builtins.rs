@@ -36,6 +36,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
             requires_args: true,
             source: CommandSource::BuiltIn,
             execution: CommandExecution::Immediate,
+            inline_trigger: None,
         },
         handle_btw_command,
     );
@@ -295,6 +296,7 @@ fn register_spec<F>(
             requires_args: false,
             source: CommandSource::BuiltIn,
             execution,
+            inline_trigger: None,
         },
         handler,
     );

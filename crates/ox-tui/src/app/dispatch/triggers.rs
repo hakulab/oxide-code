@@ -107,7 +107,6 @@ impl App {
         let session = self.sessions.active_mut();
         let ctx = TriggerContext {
             commands: &self.commands,
-            skills: self.env.skills.as_deref(),
             cwd: session.meta.cwd.as_deref().map(Path::new),
         };
         let detected = router.detect_with_file_cache(

@@ -446,7 +446,7 @@ impl Tool for InvokeSubagentTool {
         spec.system_prompt = parsed
             .system_prompt
             .or_else(|| profile.and_then(|p| p.system_prompt.clone()));
-        spec.pinned_skills = profile.map(|p| p.skills.clone()).unwrap_or_default();
+        spec.pinned_context = profile.map(|p| p.skills.clone()).unwrap_or_default();
         spec.allowed_tools = intersect_allowed_tools(
             profile.and_then(|p| p.tools.as_deref()),
             parsed.allowed_tools,

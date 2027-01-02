@@ -160,7 +160,7 @@ impl App {
     pub(crate) fn queue_pending_submit(
         &mut self,
         content: Vec<ContentBlock>,
-        loaded_skills: Vec<String>,
+        context_tags: Vec<String>,
         display_content: Option<Vec<ContentBlock>>,
     ) {
         if let Some(existing) = self.sessions.root_mut().pending_submit.as_mut() {
@@ -174,15 +174,15 @@ impl App {
                 existing.display_content = Some(existing_display);
             }
             append_content_blocks(&mut existing.content, content);
-            for skill in loaded_skills {
-                if !existing.loaded_skills.contains(&skill) {
-                    existing.loaded_skills.push(skill);
+            for tag in context_tags {
+                if !existing.context_tags.contains(&tag) {
+                    existing.context_tags.push(tag);
                 }
             }
         } else {
             self.sessions.root_mut().pending_submit = Some(PendingSubmit {
                 content,
-                loaded_skills,
+                context_tags,
                 display_content,
             });
         }

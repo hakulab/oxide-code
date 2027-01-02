@@ -1,10 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use indoc::indoc;
-use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 use ox_core::test_support::TEST_MODEL;
-use tempfile::TempDir;
 
 use super::{
     CommandContext, CommandEffect, CommandExecution, CommandRegistry, CommandSource,
@@ -13,7 +10,7 @@ use super::{
 };
 use crate::app::TranscriptEntry;
 use crate::input::overlay::Overlay;
-use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
+use crate::test_support::{mock_plugin, plugin_cmd};
 
 #[test]
 fn with_builtins_dispatches_overlay_and_session_commands() {
@@ -309,68 +306,6 @@ fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
 }
 
 #[test]
-fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_prompts() {
-    let temp = TempDir::new().expect("tempdir");
-    write_sample_skills(temp.path());
-
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut registry = CommandRegistry::with_builtins();
-    assert_eq!(registry.register_skills(&skills), 1);
-
-    assert_eq!(
-        registry.dispatch_stateless("/exit"),
-        Some(CommandEffect::Quit)
-    );
-    assert!(
-        registry
-            .specs()
-            .iter()
-            .any(|spec| spec.name == "review"
-                && spec.description == "Review changes for correctness")
-    );
-    assert!(!registry.specs().iter().any(|spec| spec.name == "always-on"));
-    assert!(!registry.specs().iter().any(|spec| spec.name == "hidden"));
-
-    assert_eq!(
-        registry.dispatch_stateless("/review"),
-        Some(CommandEffect::SubmitPrompt {
-            text: indoc! {r#"
-                <skill name="review">
-                Inspect all modified files carefully.
-                </skill>"#
-            }
-            .into(),
-            loaded_skills: vec!["review".into()],
-            display_text: Some("/review".into()),
-        })
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/review focus on error handling"),
-        Some(CommandEffect::SubmitPrompt {
-            text: indoc! {r#"
-                <skill name="review">
-                Inspect all modified files carefully.
-                </skill>
-
-                focus on error handling"#
-            }
-            .into(),
-            loaded_skills: vec!["review".into()],
-            display_text: Some("/review focus on error handling".into()),
-        })
-    );
-
-    std::fs::remove_file(temp.path().join("review").join(SKILL_FILENAME))
-        .expect("remove skill file");
-    let Some(CommandEffect::Local(LocalEffect::SystemMessage(err))) =
-        registry.dispatch_stateless("/review")
-    else {
-        panic!("expected error system message");
-    };
-    assert!(err.contains("failed to load skill `review`"));
-}
-
-#[test]
 fn copy_slash_command_parses_message_and_code_block_variants() {
     let registry = CommandRegistry::with_builtins();
     let entries = vec![TranscriptEntry::Assistant(
@@ -662,11 +597,7 @@ async fn dispatch_resolves_unique_plugin_suffix_and_reports_ambiguous_suffix() {
 }
 
 #[tokio::test]
-async fn register_plugin_commands_normalizes_names_and_preserves_exact_skills() {
-    let temp = TempDir::new().expect("tempdir");
-    write_sample_skills(temp.path());
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-
+async fn register_plugin_commands_normalizes_names_and_preserves_exact_commands() {
     let messy = mock_plugin(
         "  My  Plugin ",
         vec![
@@ -682,7 +613,9 @@ async fn register_plugin_commands_normalizes_names_and_preserves_exact_skills() 
         mock_plugin("My-Plugin", vec![plugin_cmd("My-Cmd", "Second plugin")]).await;
 
     let mut registry = CommandRegistry::with_builtins();
-    assert_eq!(registry.register_skills(&skills), 1);
+    registry.register("review", "Built-in review", |args| {
+        CommandEffect::system_message(format!("exact:{args}"))
+    });
 
     assert_eq!(
         registry.register_plugin_commands(&[messy, empty_ns, duplicate_qualified]),
@@ -700,16 +633,10 @@ async fn register_plugin_commands_normalizes_names_and_preserves_exact_skills() 
     );
     assert_eq!(registry.dispatch_stateless("/My-Cmd arg"), expected_my_cmd);
 
-    assert!(matches!(
+    assert_eq!(
         registry.dispatch_stateless("/review src"),
-        Some(CommandEffect::SubmitPrompt {
-            text,
-            loaded_skills,
-            display_text,
-        }) if text.contains(r#"<skill name="review">"#)
-            && loaded_skills == vec!["review"]
-            && display_text.as_deref() == Some("/review src")
-    ));
+        Some(CommandEffect::system_message("exact:src"))
+    );
     assert_eq!(
         registry.dispatch_stateless("/My-Plugin:review src"),
         Some(CommandEffect::InvokePluginCommand {
@@ -780,34 +707,16 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
         );
     }
 
-    let dir = TempDir::new().expect("tempdir");
-    write_test_skill(
-        dir.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review code
-            user-invocable: true
-            ---
-            Review carefully.
-        "},
-    );
-    let skills = Arc::new(SkillRegistry::discover(&[dir.path().to_path_buf()]));
-    assert_eq!(registry.register_skills(&skills), 1);
+    registry.register("review", "Exact review command", |_| {
+        CommandEffect::system_message("exact review")
+    });
 
     let alpha = mock_plugin("alpha", vec![plugin_cmd("review", "Alpha review")]).await;
     assert_eq!(registry.register_plugin_commands(&[alpha]), 1);
-    assert!(matches!(
+    assert_eq!(
         registry.dispatch_stateless("/review"),
-        Some(CommandEffect::SubmitPrompt {
-            text,
-            loaded_skills,
-            display_text,
-        }) if text.contains("Review carefully.")
-            && loaded_skills == vec!["review"]
-            && display_text.as_deref() == Some("/review")
-    ));
+        Some(CommandEffect::system_message("exact review"))
+    );
     assert_eq!(
         registry.dispatch_stateless("/alpha:review"),
         Some(CommandEffect::InvokePluginCommand {
@@ -824,16 +733,10 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
             .iter()
             .any(|spec| matches!(spec.source, CommandSource::Plugin(_)))
     );
-    assert!(matches!(
+    assert_eq!(
         registry.dispatch_stateless("/review"),
-        Some(CommandEffect::SubmitPrompt {
-            text,
-            loaded_skills,
-            display_text,
-        }) if text.contains("Review carefully.")
-            && loaded_skills == vec!["review"]
-            && display_text.as_deref() == Some("/review")
-    ));
+        Some(CommandEffect::system_message("exact review"))
+    );
 
     let gamma = mock_plugin("gamma", vec![plugin_cmd("stats", "Gamma stats")]).await;
     assert_eq!(registry.register_plugin_commands(&[gamma]), 1);
@@ -845,70 +748,6 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
             args: String::new(),
         })
     );
-}
-
-fn write_sample_skills(root: &Path) {
-    for (dir, content) in [
-        (
-            "review",
-            indoc! {"
-                ---
-                name: review
-                description: Review changes for correctness
-                ---
-
-                Inspect all modified files carefully.
-            "},
-        ),
-        (
-            "always-on",
-            indoc! {"
-                ---
-                name: always-on
-                description: Always active skill
-                activation: always
-                ---
-
-                Always active body.
-            "},
-        ),
-        (
-            "hidden",
-            indoc! {"
-                ---
-                name: hidden
-                description: Hidden on-demand skill
-                user-invocable: false
-                ---
-
-                Hidden body.
-            "},
-        ),
-        (
-            "help",
-            indoc! {"
-                ---
-                name: help
-                description: Collides with built-in command
-                ---
-
-                Shadowed body.
-            "},
-        ),
-        (
-            "exit",
-            indoc! {"
-                ---
-                name: exit
-                description: Collides with built-in alias
-                ---
-
-                Shadowed alias body.
-            "},
-        ),
-    ] {
-        write_test_skill(root, dir, content);
-    }
 }
 
 #[test]
@@ -965,6 +804,7 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
                 plugin: "ox-plugin-stats".to_owned(),
                 command: "stats".to_owned(),
             }),
+            inline_trigger: None,
         },
         DaemonCommandSpec {
             name: "deploy:release".to_owned(),
@@ -975,6 +815,7 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
                 plugin: "deploy".to_owned(),
                 command: "release".to_owned(),
             }),
+            inline_trigger: None,
         },
         DaemonCommandSpec {
             name: "review".to_owned(),
@@ -982,6 +823,7 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
             usage: None,
             requires_args: true,
             plugin_target: None,
+            inline_trigger: None,
         },
         DaemonCommandSpec {
             name: "ns:skill".to_owned(),
@@ -989,6 +831,7 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
             usage: None,
             requires_args: false,
             plugin_target: None,
+            inline_trigger: None,
         },
     ]);
     assert_eq!(count, 4);
@@ -1038,7 +881,7 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
         registry.dispatch_stateless("/review diff"),
         Some(CommandEffect::SubmitPrompt {
             text: "/review diff".to_owned(),
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_text: None,
         })
     );
@@ -1046,7 +889,7 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
         registry.dispatch_stateless("/ns:skill check"),
         Some(CommandEffect::SubmitPrompt {
             text: "/ns:skill check".to_owned(),
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_text: None,
         })
     );

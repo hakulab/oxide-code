@@ -58,6 +58,13 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
+        name: "skills",
+        binary: "ox-plugin-skills",
+        policy: AutoEnablePolicy::Always,
+        default_timeout_ms: None,
+        default_startup_timeout_ms: None,
+    },
+    OfficialPluginSpec {
         name: "stats",
         binary: "ox-plugin-stats",
         policy: AutoEnablePolicy::Always,
@@ -493,4 +500,121 @@ pub(in crate::workspace) fn inject_tools_sandbox_config(
         }
     }
     Ok(())
+}
+
+pub(crate) struct SkillsConfigInjection<'a> {
+    pub(crate) workdir: &'a Path,
+    pub(crate) trust: TrustDecision,
+    pub(crate) user_skills_dir: Option<&'a Path>,
+    pub(crate) package_skill_dirs: &'a [PathBuf],
+    pub(crate) include_global_roots: Option<bool>,
+    pub(crate) inline_trigger: Option<&'a str>,
+}
+
+pub(crate) fn inject_skills_config(
+    plugins: &mut [PluginConfig],
+    inputs: &SkillsConfigInjection<'_>,
+) -> Result<()> {
+    let cwd_value =
+        serde_json::to_value(inputs.workdir).context("failed to serialize skills cwd")?;
+    let user_dir_value = inputs
+        .user_skills_dir
+        .map(|dir| serde_json::to_value(dir).context("failed to serialize user_skills_dir"))
+        .transpose()?;
+    let pkg_dirs_value = serde_json::to_value(inputs.package_skill_dirs)
+        .context("failed to serialize package_skill_dirs")?;
+
+    for plugin in plugins.iter_mut() {
+        if plugin.name != "skills" {
+            continue;
+        }
+        if !plugin.config.is_object() {
+            plugin.config = Value::Object(serde_json::Map::new());
+        }
+        if let Some(obj) = plugin.config.as_object_mut() {
+            obj.insert("cwd".to_owned(), cwd_value.clone());
+            obj.insert(
+                "trusted".to_owned(),
+                Value::Bool(inputs.trust == TrustDecision::Allowed),
+            );
+            if let Some(user_dir) = &user_dir_value {
+                obj.insert("user_skills_dir".to_owned(), user_dir.clone());
+            }
+            obj.insert("package_skill_dirs".to_owned(), pkg_dirs_value.clone());
+            if let Some(include_global) = inputs.include_global_roots {
+                obj.insert(
+                    "include_global_roots".to_owned(),
+                    Value::Bool(include_global),
+                );
+            }
+            if let Some(trigger) = inputs.inline_trigger
+                && !obj.contains_key("inline_trigger")
+            {
+                obj.insert(
+                    "inline_trigger".to_owned(),
+                    Value::String(trigger.to_owned()),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod skills_config_tests {
+    use std::path::PathBuf;
+
+    use ox_core::plugin::PluginConfig;
+    use ox_core::trust::TrustDecision;
+    use serde_json::json;
+
+    use super::{SkillsConfigInjection, inject_skills_config};
+
+    #[test]
+    fn inject_skills_config_populates_fields_and_preserves_explicit_inline_trigger() {
+        let mut plugins = vec![
+            PluginConfig {
+                name: "skills".to_owned(),
+                command: vec!["ox-plugin-skills".to_owned()],
+                enabled: None,
+                env: std::collections::BTreeMap::new(),
+                config: json!({ "inline_trigger": ":" }),
+                timeout_ms: None,
+                startup_timeout_ms: None,
+            },
+            PluginConfig {
+                name: "tools".to_owned(),
+                command: vec!["ox-plugin-tools".to_owned()],
+                enabled: None,
+                env: std::collections::BTreeMap::new(),
+                config: serde_json::Value::Null,
+                timeout_ms: None,
+                startup_timeout_ms: None,
+            },
+        ];
+
+        inject_skills_config(
+            &mut plugins,
+            &SkillsConfigInjection {
+                workdir: &PathBuf::from("/repo"),
+                trust: TrustDecision::Allowed,
+                user_skills_dir: Some(&PathBuf::from("/user/skills")),
+                package_skill_dirs: &[PathBuf::from("/pkg/skills")],
+                include_global_roots: Some(false),
+                inline_trigger: Some("$"),
+            },
+        )
+        .expect("inject skills config");
+
+        assert_eq!(plugins[0].config["cwd"], json!("/repo"));
+        assert_eq!(plugins[0].config["trusted"], json!(true));
+        assert_eq!(plugins[0].config["user_skills_dir"], json!("/user/skills"));
+        assert_eq!(
+            plugins[0].config["package_skill_dirs"],
+            json!(["/pkg/skills"])
+        );
+        assert_eq!(plugins[0].config["include_global_roots"], json!(false));
+        assert_eq!(plugins[0].config["inline_trigger"], json!(":"));
+        assert_eq!(plugins[1].config, serde_json::Value::Null);
+    }
 }

@@ -1,4 +1,4 @@
-//! Conversation history compaction boundaries, skill preservation, and plugin dispatch.
+//! Conversation history compaction boundaries, preserved context, and plugin dispatch.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -18,7 +18,6 @@ use crate::plugin::{
     WireMessage, WireRole,
 };
 use crate::session::{SessionError, is_user_turn};
-use crate::skills::{SkillActivation, SkillRegistry, format_skill_block};
 use crate::subagent::INVOKE_SUBAGENT_TOOL_NAME;
 use crate::tools::ToolRegistry;
 
@@ -27,9 +26,6 @@ pub const SUMMARY_OPEN_TAG: &str = "<compaction-summary>";
 
 /// Closing sentinel tag wrapping a persisted compaction summary message.
 pub const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
-
-/// Maximum total characters of active on-demand skill bodies preserved across compaction.
-pub const MAX_PRESERVED_SKILLS_CHARS: usize = 16_000;
 
 /// Maximum number of recent subagent outputs preserved across compaction.
 pub const MAX_PRESERVED_SUBAGENT_OUTPUTS: usize = 3;
@@ -40,8 +36,6 @@ pub const MAX_PRESERVED_SUBAGENT_CHARS: usize = 8_000;
 /// Maximum total characters of active deferred tool schemas preserved across compaction.
 pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 
-const ACTIVE_SKILLS_OPEN_TAG: &str = "<active-skills>";
-const ACTIVE_SKILLS_CLOSE_TAG: &str = "</active-skills>";
 const MODIFIED_FILES_OPEN_TAG: &str = "<modified-files>";
 const MODIFIED_FILES_CLOSE_TAG: &str = "</modified-files>";
 const READ_FILES_OPEN_TAG: &str = "<read-files>";
@@ -49,7 +43,6 @@ const READ_FILES_CLOSE_TAG: &str = "</read-files>";
 const SUBAGENT_OUTPUTS_OPEN_TAG: &str = "<subagent-outputs>";
 const SUBAGENT_OUTPUTS_CLOSE_TAG: &str = "</subagent-outputs>";
 
-const MIN_PRESERVED_SKILL_CHARS: usize = 64;
 const MIN_PRESERVED_SUBAGENT_CHARS: usize = 64;
 const MAX_SUBAGENT_TASK_ATTR_CHARS: usize = 160;
 const TRUNCATION_MARKER: &str = "\n[truncated]";
@@ -132,8 +125,8 @@ pub struct CompactionMetadata {
     pub archived_session_id: Option<String>,
     /// Inclusive `(start_seq, end_seq)` range covered by the archived transcript, when persisted.
     pub archived_seq_range: Option<(i64, i64)>,
-    /// Pre-formatted `<active-skills>` XML block carried across compaction, when present.
-    pub active_skills_block: Option<String>,
+    /// Pre-formatted preserved context block carried across compaction, when present.
+    pub preserved_context: Option<String>,
     /// Preserved non-error subagent outputs carried across compaction.
     pub subagent_outputs: Vec<CompactedSubagentOutput>,
     /// Sorted file paths modified during compacted turns.
@@ -157,8 +150,8 @@ pub struct CompactionOutcome {
     pub trigger: CompactionTrigger,
     /// Number of leading messages replaced by the summary.
     pub compacted_prefix_len: usize,
-    /// Host-tracked on-demand skill names carried forward in the compaction summary.
-    pub active_skills: Vec<String>,
+    /// Host-tracked context tags carried forward in the compaction summary.
+    pub preserved_context_tags: Vec<String>,
 }
 
 /// Estimates the approximate token count of `text`.
@@ -296,108 +289,26 @@ pub fn has_leading_compaction_summary(messages: &[Message]) -> bool {
     messages.first().is_some_and(|msg| msg.compaction.is_some())
 }
 
-/// Collects host-tracked on-demand skill names active in `prefix`, loads their bodies from
-/// `skills` (skipping [`SkillActivation::Always`] skills), and formats an `<active-skills>` block
-/// bounded by [`MAX_PRESERVED_SKILLS_CHARS`].
-pub fn extract_active_skills_block(prefix: &[Message], skills: &SkillRegistry) -> Option<String> {
-    extract_active_skills_excluding(prefix, skills, &[]).0
-}
-
-pub(crate) fn extract_active_skills_excluding(
-    prefix: &[Message],
-    skills: &SkillRegistry,
-    pinned_skills: &[String],
-) -> (Option<String>, Vec<String>) {
-    let mut names = collect_active_skill_names(prefix);
-    for pinned in pinned_skills {
-        names.remove(pinned.trim());
-    }
-    format_active_skills_block_with_budget(&names, skills, MAX_PRESERVED_SKILLS_CHARS)
-}
-
-/// Collects host-tracked skill names already loaded in the active conversation history.
+/// Collects host-tracked context tags already active in the conversation history.
 ///
-/// Skips a leading compaction summary message so skills preserved across compaction can re-fire on
-/// matching tool calls in the post-compaction epoch.
-pub(crate) fn collect_loaded_skill_names(messages: &[Message]) -> BTreeSet<String> {
+/// Skips a leading compaction summary message so tags preserved across compaction can re-fire on
+/// matching hooks in the post-compaction epoch.
+pub(crate) fn collect_active_context_tags(messages: &[Message]) -> BTreeSet<String> {
     let active_messages = if has_leading_compaction_summary(messages) {
         &messages[1..]
     } else {
         messages
     };
-    collect_active_skill_names(active_messages)
+    collect_prefix_context_tags(active_messages)
 }
 
-fn collect_active_skill_names(messages: &[Message]) -> BTreeSet<String> {
-    messages
+/// Collects host-tracked context tags across `prefix`, including any leading prior compaction
+/// summary message.
+pub(crate) fn collect_prefix_context_tags(prefix: &[Message]) -> BTreeSet<String> {
+    prefix
         .iter()
-        .flat_map(|msg| msg.loaded_skills.iter().cloned())
+        .flat_map(|msg| msg.context_tags.iter().cloned())
         .collect()
-}
-
-fn format_active_skills_block_with_budget(
-    names: &BTreeSet<String>,
-    skills: &SkillRegistry,
-    max_chars: usize,
-) -> (Option<String>, Vec<String>) {
-    let mut loaded = Vec::new();
-    for name in names {
-        let Some(skill) = skills.get(name) else {
-            continue;
-        };
-        if skill.activation == SkillActivation::Always {
-            continue;
-        }
-        let Ok(body) = skills.load_body(name) else {
-            continue;
-        };
-        loaded.push((name.as_str(), body));
-    }
-
-    if loaded.is_empty() {
-        return (None, Vec::new());
-    }
-
-    let preserved_skills: Vec<String> = loaded.iter().map(|(name, _)| (*name).to_owned()).collect();
-
-    let wrapper_overhead: usize = loaded
-        .iter()
-        .map(|(name, _)| format_skill_block(name, "").chars().count() + 1)
-        .sum();
-    let body_budget = max_chars.saturating_sub(wrapper_overhead);
-    let body_lengths: Vec<usize> = loaded
-        .iter()
-        .map(|(_, body)| body.chars().count())
-        .collect();
-    let allocations = allocate_fair_budgets(&body_lengths, body_budget);
-
-    let mut entries = String::new();
-    for (((name, body), body_len), alloc) in loaded.into_iter().zip(body_lengths).zip(allocations) {
-        if !entries.is_empty() {
-            entries.push('\n');
-        }
-
-        if body_len <= alloc {
-            let entry = format_skill_block(name, &body);
-            entries.push_str(&entry);
-        } else if alloc < MIN_PRESERVED_SKILL_CHARS {
-            let pointer = format!(r#"<!-- omitted over budget: call load_skill("{name}") -->"#);
-            entries.push_str(&pointer);
-        } else {
-            let truncated = truncate_chars_with_marker(&body, alloc, TRUNCATION_MARKER);
-            let entry = format_skill_block(name, &truncated);
-            entries.push_str(&entry);
-        }
-    }
-
-    (
-        Some(formatdoc! {"
-            {ACTIVE_SKILLS_OPEN_TAG}
-            {entries}
-            {ACTIVE_SKILLS_CLOSE_TAG}"
-        }),
-        preserved_skills,
-    )
 }
 
 /// Collects recent non-error subagent outputs from `prior_outputs` and `prefix`, retaining at most
@@ -617,12 +528,12 @@ pub(crate) struct CompactRequest<'a> {
     pub(crate) trusted: bool,
     pub(crate) session_id: Option<&'a str>,
     pub(crate) config: &'a CompactionConfig,
-    pub(crate) skills: &'a SkillRegistry,
-    pub(crate) pinned_skills: &'a [String],
     pub(crate) plugins: Option<&'a PluginManager>,
     pub(crate) trigger: CompactionTrigger,
     pub(crate) focus: Option<&'a str>,
     pub(crate) hook_guidance: Option<&'a str>,
+    pub(crate) hook_preserved_context: Option<&'a str>,
+    pub(crate) hook_preserved_context_tags: &'a [String],
 }
 
 /// Output of [`compact_messages`], carrying the replacement history and outcome metadata.
@@ -647,8 +558,12 @@ pub(crate) async fn compact_messages(
     let prefix = &messages[..cut];
     let kept = &messages[cut..];
 
-    let (active_skills_block, preserved_skills) =
-        extract_active_skills_excluding(prefix, req.skills, req.pinned_skills);
+    let preserved_context = req
+        .hook_preserved_context
+        .map(str::trim)
+        .filter(|block| !block.is_empty())
+        .map(ToOwned::to_owned);
+    let preserved_context_tags = req.hook_preserved_context_tags.to_vec();
     let prior_subagent_outputs = prior.map_or(&[][..], |meta| meta.subagent_outputs.as_slice());
     let subagent_outputs = collect_subagent_outputs(prefix, prior_subagent_outputs);
     let previous_summary = prior
@@ -704,7 +619,7 @@ pub(crate) async fn compact_messages(
         summary: trimmed.to_owned(),
         archived_session_id: None,
         archived_seq_range: None,
-        active_skills_block,
+        preserved_context,
         subagent_outputs,
         modified_files: result.modified_files,
         read_files: result.read_files,
@@ -714,7 +629,7 @@ pub(crate) async fn compact_messages(
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
     next_messages.push(
         Message::user(rendered.clone())
-            .with_loaded_skills(preserved_skills.clone())
+            .with_context_tags(preserved_context_tags.clone())
             .with_compaction(metadata.clone()),
     );
     next_messages.extend_from_slice(kept);
@@ -726,7 +641,7 @@ pub(crate) async fn compact_messages(
         metadata,
         trigger: req.trigger,
         compacted_prefix_len: cut,
-        active_skills: preserved_skills,
+        preserved_context_tags,
     };
 
     Ok(CompactOutput {
@@ -829,13 +744,13 @@ pub fn render_compaction_summary(metadata: &CompactionMetadata) -> String {
     ) {
         sections.push(read);
     }
-    if let Some(skills) = metadata
-        .active_skills_block
+    if let Some(preserved) = metadata
+        .preserved_context
         .as_deref()
         .map(str::trim)
-        .filter(|skills| !skills.is_empty())
+        .filter(|preserved| !preserved.is_empty())
     {
-        sections.push(skills.to_owned());
+        sections.push(preserved.to_owned());
     }
     if let Some(outputs) = format_subagent_outputs_block(&metadata.subagent_outputs) {
         sections.push(outputs);

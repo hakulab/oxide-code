@@ -6,10 +6,10 @@ mod prompts;
 mod registry;
 
 pub(crate) use self::discovery::{
-    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, collect_referenced_auth_plugins,
-    fold_configured_plugins, is_daemon_global_plugin, merge_inline_plugin_tables,
-    official_plugin_project_config_files, resolve_effective_plugins,
-    resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
+    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, SkillsConfigInjection,
+    collect_referenced_auth_plugins, fold_configured_plugins, inject_skills_config,
+    is_daemon_global_plugin, merge_inline_plugin_tables, official_plugin_project_config_files,
+    resolve_effective_plugins, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
 };
 pub(super) use self::discovery::{find_plugin_config, inject_tools_sandbox_config};
 pub(crate) use self::lifecycle::{

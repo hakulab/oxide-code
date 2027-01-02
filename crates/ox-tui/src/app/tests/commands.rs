@@ -14,7 +14,6 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginCommand, PluginCommandArg};
-use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
     ScriptedPlugin, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
@@ -36,90 +35,33 @@ use crate::notices::{NoticeLifetime, NoticeSeverity};
 use crate::permissions::PendingPermissionRequest;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::style::config::TuiConfig;
-use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
+use crate::test_support::{mock_plugin, plugin_cmd};
 
 #[test]
-fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
-    let temp = TempDir::new().expect("tempdir");
-    write_test_skill(
-        temp.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Check error handling.
-        "},
-    );
-
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut app = test_app().with_skills(&skills);
-
-    type_text(&mut app, "/review crates/ox-tui");
-    assert_eq!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Submit {
-            content: vec![ContentBlock::Text {
-                text: indoc! {r#"
-                    <skill name="review">
-                    Check error handling.
-                    </skill>
-
-                    crates/ox-tui"#
-                }
-                .into(),
-            }],
-            loaded_skills: vec!["review".into()],
-            display_content: Some(vec![ContentBlock::Text {
-                text: "/review crates/ox-tui".into(),
-            }]),
-        })
-    );
-
-    app.submit_user_message("in flight".into(), Vec::new());
-    type_text(&mut app, "/review");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-}
-
-#[test]
-fn with_skills_in_daemon_mode_preserves_skill_count_without_shadowing_daemon_commands() {
-    let temp = TempDir::new().expect("tempdir");
-    write_test_skill(
-        temp.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Check error handling.
-        "},
-    );
-
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut app = test_app().with_daemon_mode(true).with_skills(&skills);
-    assert_eq!(app.skill_count(), 1);
+fn daemon_commands_with_inline_trigger_populate_skill_count() {
+    let mut app = test_app().with_daemon_mode(true);
+    assert_eq!(app.skill_count(), 0);
 
     app.set_daemon_commands(vec![DaemonCommandSpec {
-        name: "review".to_owned(),
+        name: "skills:review".to_owned(),
         description: "Daemon review".to_owned(),
         usage: None,
         requires_args: false,
-        plugin_target: None,
+        plugin_target: Some(PluginCommandTarget {
+            plugin: "skills".to_owned(),
+            command: "review".to_owned(),
+        }),
+        inline_trigger: Some("$".to_owned()),
     }]);
+    assert_eq!(app.skill_count(), 1);
 
     type_text(&mut app, "/review crates/ox-tui");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Submit {
-            content: vec![ContentBlock::Text {
-                text: "/review crates/ox-tui".into(),
-            }],
-            loaded_skills: Vec::new(),
-            display_content: None,
+        Some(AppAction::InvokePluginCommand {
+            plugin: "skills".to_owned(),
+            command: "review".to_owned(),
+            args: "crates/ox-tui".to_owned(),
         })
     );
 }
@@ -326,7 +268,7 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
         popup_app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text { text: "x".into() }],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     );
@@ -376,7 +318,7 @@ fn file_trigger_enter_accepts_partial_token_and_submits_exact_match() {
             content: vec![ContentBlock::Text {
                 text: "inspect @src/main.rs".into(),
             }],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     );
@@ -1956,65 +1898,30 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
 }
 
 #[test]
-fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
-    let temp = TempDir::new().expect("tempdir");
-    write_test_skill(
-        temp.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review code
-            user-invocable: true
-            ---
-            Check error handling.
-        "},
-    );
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut app = test_app().with_skills(&skills);
-
-    type_text(&mut app, "please $review this");
-    let Some(AppAction::Submit {
-        content,
-        loaded_skills,
-        display_content,
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected inline skill Submit action");
-    };
-    assert_eq!(loaded_skills, vec!["review"]);
-    assert_eq!(
-        display_content,
+fn user_steering_recall_hides_peer_mail_and_preserves_display_content() {
+    let mut app = test_app();
+    let messages = app.submit_user_blocks_with_display(
+        vec![ContentBlock::Text {
+            text: "expanded prompt".into(),
+        }],
+        vec!["skill:review".into()],
         Some(vec![ContentBlock::Text {
             text: "please $review this".into(),
-        }])
+        }]),
     );
-
-    let messages = app.submit_user_blocks_with_display(content, loaded_skills, display_content);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].loaded_skills, vec!["review"]);
+    assert_eq!(messages[0].context_tags, vec!["skill:review"]);
     assert_eq!(
         app.entries(),
         &[TranscriptEntry::User("please $review this".into())]
     );
 
-    type_text(&mut app, "also $review that");
-    let Some(AppAction::Steer { message, .. }) = app.handle_key(key(KeyCode::Enter)) else {
-        panic!("expected inline skill Steer action while busy");
-    };
-    assert_eq!(message.loaded_skills, vec!["review"]);
-    assert_eq!(message.to_message().loaded_skills, vec!["review"]);
-    assert_eq!(
-        message.display_content(),
-        &[ContentBlock::Text {
-            text: "also $review that".into(),
-        }]
-    );
-
-    // Enqueue user steering and peer mail, verify pending_steering hides peer mail and Up recalls
-    // the raw user `$review` prompt while leaving peer mail in the channel.
     let (tx, mut rx) = steering_channel();
     app.set_active_steering(Some(tx.clone()));
+    let message =
+        SteeringMessage::text("also $review that").with_context_tags(vec!["skill:review".into()]);
+    assert_eq!(message.context_tags, vec!["skill:review"]);
+    assert_eq!(message.to_message().context_tags, vec!["skill:review"]);
     tx.send(message, SteeringMode::Queue)
         .expect("queue user steering");
     tx.send(
@@ -2041,7 +1948,6 @@ fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
         SteeringMessage::peer_mail("[Message from worker]: done")
     );
 
-    // Rewind with prefill restores the raw `$review` shorthand into the composer.
     app.apply_agent_event(AgentEvent::Done {
         messages: app.messages().to_vec(),
         reason: AgentStopReason::Completed(ox_core::client::StopReason::EndTurn),
@@ -2052,50 +1958,6 @@ fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
         Some("please $review this")
     );
     assert_eq!(app.input(), "please $review this");
-}
-
-#[test]
-fn inline_skill_pending_submit_preserves_raw_shorthand_across_merges_and_cancel() {
-    let temp = TempDir::new().expect("tempdir");
-    crate::test_support::write_test_skill(
-        temp.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Review body.
-        "},
-    );
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut app = test_app().with_skills(&skills);
-
-    // None + Some merge preserves raw `$review` in display_content.
-    app.begin_manual_compaction();
-    type_text(&mut app, "plain first");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    type_text(&mut app, "then $review second");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    let drained = app
-        .finish_manual_compaction()
-        .expect("merged pending submit");
-    assert_eq!(
-        drained.display_content,
-        Some(vec![ContentBlock::Text {
-            text: "plain first\n\nthen $review second".into(),
-        }])
-    );
-
-    // Some + None merge and Esc cancel restore raw `$review` into the composer.
-    app.begin_manual_compaction();
-    type_text(&mut app, "queued $review one");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    type_text(&mut app, "and two");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.cancel_pending_submit());
-    assert_eq!(app.input(), "queued $review one\n\nand two");
 }
 
 #[test]
@@ -2362,60 +2224,6 @@ fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider()
 }
 
 #[test]
-fn skill_command_submits_compact_display_content() {
-    let dir = TempDir::new().expect("tempdir");
-    write_test_skill(
-        dir.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review code changes
-            user-invocable: true
-            ---
-            Inspect all modified files carefully.
-        "},
-    );
-    let skills = Arc::new(SkillRegistry::discover(&[dir.path().to_path_buf()]));
-    let mut app = test_app().with_skills(&skills);
-
-    app.set_input("/review".into());
-    let Some(AppAction::Submit {
-        content,
-        loaded_skills,
-        display_content,
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected Submit action for /review");
-    };
-    assert_eq!(loaded_skills, vec!["review"]);
-    assert_eq!(
-        display_content,
-        Some(vec![ContentBlock::Text {
-            text: "/review".to_owned(),
-        }])
-    );
-    assert!(matches!(
-        content.as_slice(),
-        [ContentBlock::Text { text }] if text.contains(r#"<skill name="review">"#)
-    ));
-
-    app.set_input("/review focus on tests".into());
-    let Some(AppAction::Submit {
-        display_content, ..
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected Submit action for /review with args");
-    };
-    assert_eq!(
-        display_content,
-        Some(vec![ContentBlock::Text {
-            text: "/review focus on tests".to_owned(),
-        }])
-    );
-}
-
-#[test]
 fn concurrency_command_shows_value_sets_action_and_respects_read_only() {
     let mut app = test_app().with_max_parallel_tool_calls(Some(4));
     app.set_input("/concurrency".into());
@@ -2509,6 +2317,7 @@ async fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_
                         required: true,
                     },
                 ],
+                inline_trigger: None,
             },
             PluginCommand {
                 name: "status".to_owned(),
@@ -2519,6 +2328,7 @@ async fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_
                     description: None,
                     required: false,
                 }],
+                inline_trigger: None,
             },
         ],
     )
@@ -2541,6 +2351,7 @@ fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_daemon
                 plugin: "deploy".to_owned(),
                 command: "release".to_owned(),
             }),
+            inline_trigger: None,
         },
         DaemonCommandSpec {
             name: "deploy:status".to_owned(),
@@ -2551,6 +2362,7 @@ fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_daemon
                 plugin: "deploy".to_owned(),
                 command: "status".to_owned(),
             }),
+            inline_trigger: None,
         },
     ]);
     assert_deploy_palette_prefill_and_run(&mut app);

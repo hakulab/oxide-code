@@ -20,7 +20,6 @@ use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginClient, PluginConfig};
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
-use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, ModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle,
 };
@@ -38,7 +37,7 @@ use crate::workspace::{
     PooledWorkspacePlugins, ResolveWorkspaceOptions, SessionCallbackSet, SessionContextUpdate,
     SessionPluginLease, SessionToolOverlay, SubagentWiring, WorkspacePlugins, WorkspaceRuntime,
     build_attachment_resolver, build_tool_registry_with_overlay,
-    collect_plugin_prompt_sections_by_plugin, discover_skills, flatten_plugin_prompt_sections,
+    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
     resolve_initial_session_mode, resolve_official_plugin_binary, resolve_session_trust,
     spawn_single_plugin,
 };
@@ -261,7 +260,6 @@ pub(crate) struct AcpSessionFactory {
 struct SessionAssembly {
     workdir: PathBuf,
     trust: TrustDecision,
-    skills: Arc<SkillRegistry>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
     session_mode: Arc<RwLock<SessionMode>>,
     max_parallel_tool_calls: Arc<AtomicUsize>,
@@ -362,12 +360,6 @@ impl AcpSessionBuilder<'_> {
         let trust = resolve_session_trust(&workdir, self.options.trust_flag, req.untrusted);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
 
-        let skills = discover_skills(
-            &workdir,
-            trust,
-            self.ws.runtime.extensions.user_skills_dir.as_deref(),
-            &self.ws.runtime.extensions.package_skill_dirs,
-        );
         let profiles = Arc::new(self.ws.runtime.subagent.profiles_for_workdir(project_root));
 
         let (catalog, catalog_sources) =
@@ -385,10 +377,17 @@ impl AcpSessionBuilder<'_> {
         let default_mode = self.resolve_session_mode()?;
         let session_mode = Arc::new(RwLock::new(default_mode));
 
-        let agent_cfg = self.build_session_agent_config(&default_target, default_mode);
+        let mut agent_cfg = self.build_session_agent_config(&default_target, default_mode);
 
-        let prompt_sections_by_plugin =
-            collect_plugin_prompt_sections_by_plugin(&self.plugins.clients, &workdir, trust).await;
+        let (prompt_sections_by_plugin, preloaded_context_tags) =
+            collect_plugin_prompt_sections_by_plugin(
+                &self.plugins.clients,
+                &workdir,
+                trust,
+                &agent_cfg.pinned_context,
+            )
+            .await;
+        agent_cfg.preloaded_context_tags = preloaded_context_tags;
         let prompt_sections =
             flatten_plugin_prompt_sections(&self.plugins.clients, &prompt_sections_by_plugin);
         let (mailbox, team, team_event_rx) = self.build_session_team();
@@ -406,7 +405,6 @@ impl AcpSessionBuilder<'_> {
         let assembly = SessionAssembly {
             workdir,
             trust,
-            skills,
             profiles,
             session_mode,
             max_parallel_tool_calls: Agent::new_max_parallel_tool_calls_handle(
@@ -619,7 +617,6 @@ impl AcpSessionBuilder<'_> {
 
         let (tools, spawner) = build_tool_registry_with_overlay(
             &self.plugins.clients,
-            &assembly.skills,
             self.ws.runtime.active_profile(),
             Some(session_overlay),
             SubagentWiring {
@@ -678,7 +675,6 @@ impl AcpSessionBuilder<'_> {
                 trust: assembly.trust,
                 agent_cfg,
                 tools,
-                skills: Arc::clone(&assembly.skills),
                 plugins: self.plugins,
                 prompt_sections,
                 attachment_resolver,
@@ -701,7 +697,6 @@ impl AcpSessionBuilder<'_> {
                 session_id: session_id.to_owned(),
                 workdir: assembly.workdir.clone(),
                 trust: assembly.trust,
-                skills: Arc::clone(&assembly.skills),
                 profiles: Arc::clone(&assembly.profiles),
                 session_mode: Arc::clone(&assembly.session_mode),
                 permission_handler: Arc::clone(&assembly.subagent_permission_handler),

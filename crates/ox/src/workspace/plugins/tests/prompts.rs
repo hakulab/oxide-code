@@ -14,9 +14,7 @@ use super::super::{
     flatten_plugin_prompt_sections, shutdown_plugins,
 };
 use super::test_callback;
-use crate::workspace::prompt::{
-    SystemPromptInputs, build_system_prompt_and_refresher, discover_skills,
-};
+use crate::workspace::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 
 #[tokio::test]
 async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_manifest() {
@@ -61,8 +59,8 @@ async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_man
     );
 
     let clients = vec![dyn_client, static_client];
-    let untrusted_sections =
-        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Untrusted).await;
+    let (untrusted_sections, _) =
+        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Untrusted, &[]).await;
     assert_eq!(
         untrusted_sections,
         vec![
@@ -71,8 +69,8 @@ async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_man
         ]
     );
 
-    let trusted_sections =
-        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Allowed).await;
+    let (trusted_sections, _) =
+        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Allowed, &[]).await;
     assert_eq!(
         trusted_sections,
         vec![
@@ -111,8 +109,8 @@ async fn collect_plugin_prompt_sections_preserves_all_entries_for_duplicate_mani
     );
 
     let clients = vec![first, second];
-    let sections =
-        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Allowed).await;
+    let (sections, _) =
+        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Allowed, &[]).await;
     assert_eq!(
         sections,
         vec![
@@ -143,9 +141,9 @@ async fn collect_plugin_prompt_sections_by_plugin_queries_concurrently_and_prese
         connect_barrier_prompt_plugin("alpha", "alpha_sec", "From alpha", callback, barrier).await;
 
     let clients = vec![zeta_client, alpha_client];
-    let by_plugin = tokio::time::timeout(
+    let (by_plugin, _) = tokio::time::timeout(
         Duration::from_secs(5),
-        collect_plugin_prompt_sections_by_plugin(&clients, dir.path(), TrustDecision::Allowed),
+        collect_plugin_prompt_sections_by_plugin(&clients, dir.path(), TrustDecision::Allowed, &[]),
     )
     .await
     .expect("prompt section queries should run concurrently");
@@ -234,14 +232,12 @@ fn build_system_prompt_gates_workspace_plugin_section_overrides_on_trust() {
         PromptSection::new("dyn_sec", "Dynamic plugin section"),
         PromptSection::new("static_sec", "Manifest fallback section"),
     ];
-    let skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
     let (untrusted_prompt, _, _) = build_system_prompt_and_refresher(SystemPromptInputs {
         workdir: dir.path().to_path_buf(),
         trust: TrustDecision::Untrusted,
         model: None,
         instruction_files: Vec::new(),
         explicit_system: None,
-        skills: Arc::clone(&skills),
         plugin_sections: sections.clone(),
         prompt_dirs: Vec::new(),
     });
@@ -256,7 +252,6 @@ fn build_system_prompt_gates_workspace_plugin_section_overrides_on_trust() {
         model: None,
         instruction_files: Vec::new(),
         explicit_system: None,
-        skills,
         plugin_sections: sections,
         prompt_dirs: Vec::new(),
     });

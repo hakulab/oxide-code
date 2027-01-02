@@ -23,7 +23,6 @@ use ox_core::prompt::PromptSection;
 use ox_core::session::{
     INTERACTIVE_PLACEHOLDER_TITLE, SessionStore, generate_session_id, with_session_store,
 };
-use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
@@ -49,10 +48,9 @@ use crate::workspace::{
     AssembleAgentInputs, EnqueuePromptFuture, EnqueuePromptHandler, InitialSessionMode,
     PluginApplyInputs, PluginChannels, PreparedSinglePlugin, PreparedWorkspacePlugins,
     ProcessPluginDiscoveryEnv, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime,
-    collect_skill_roots, discover_skills, flatten_plugin_prompt_sections, persist_workspace_trust,
-    prepare_workspace_trust_prompt, resolve_effective_plugins_with_ctx,
-    resolve_initial_session_mode, resolve_session_trust, shutdown_plugins,
-    start_peer_session_handle, update_plugin_prompt_section_cache,
+    flatten_plugin_prompt_sections, persist_workspace_trust, prepare_workspace_trust_prompt,
+    resolve_effective_plugins_with_ctx, resolve_initial_session_mode, resolve_session_trust,
+    shutdown_plugins, start_peer_session_handle, update_plugin_prompt_section_cache,
 };
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
@@ -219,7 +217,6 @@ struct DaemonTuiDiscovery<'a> {
     trust: TrustDecision,
     plugin_env: &'a ProcessPluginDiscoveryEnv,
     bundled_package_dirs: Option<&'a [PathBuf]>,
-    include_global_skill_roots: bool,
 }
 
 /// Builds a lightweight [`App`] for daemon-backed TUI sessions (`ox --daemon` and TTY `ox attach`)
@@ -245,7 +242,6 @@ pub(crate) fn build_daemon_tui_app(
             trust,
             plugin_env: &plugin_env,
             bundled_package_dirs: None,
-            include_global_skill_roots: true,
         },
     )
 }
@@ -277,14 +273,6 @@ fn build_daemon_tui_app_with(
     let raw_tui = resolve_tui_from_loaded(&mut loaded, source_path.as_deref());
     let extensions = WorkspaceExtensions::take_from(&mut loaded, source_path.as_deref())?;
     let parsed_tui = parse_tui_config(raw_tui)?;
-    let skill_roots = collect_skill_roots(
-        workdir,
-        discovery.trust,
-        extensions.user_skills_dir.as_deref(),
-        &extensions.package_skill_dirs,
-        discovery.include_global_skill_roots,
-    );
-    let skills = Arc::new(SkillRegistry::discover(&skill_roots));
     let plugin_ctx = discovery.plugin_env.context(
         workdir,
         discovery.trust,
@@ -299,7 +287,6 @@ fn build_daemon_tui_app_with(
         .with_read_only(read_only)
         .with_workspace_trust(discovery.trust == TrustDecision::Allowed)
         .with_sandbox_enabled(extensions.sandbox.enabled)
-        .with_skills(&skills)
         .with_plugin_count_override(plugin_count)
         .with_plugin_notice_receiver(notice_rx)
         .with_auth_login_executor(Arc::new(WorkspaceAuthLoginExecutor::for_daemon(
@@ -350,7 +337,7 @@ pub(super) async fn build_chat_agent(
     let config_path = chat.workspace.provider.config.clone();
     let cli_mode = chat.workspace.mode;
     let session_mode = chat.session.to_mode()?;
-    let (mut ws, skills, doctor_args) =
+    let (mut ws, doctor_args) =
         resolve_chat_workspace(&chat, default_config_path.clone(), &options).await?;
     let has_plugins = has_enabled_plugins(&ws);
     let startup_mode = resolve_chat_startup_session_mode(&ws, cli_mode, has_plugins)?;
@@ -370,7 +357,6 @@ pub(super) async fn build_chat_agent(
     let assembled = ws.assemble_agent_without_plugins(
         AssembleAgentInputs {
             agent_cfg,
-            skills: Arc::clone(&skills),
             channels: chat_channels.plugins,
             model_resolver: Some(Arc::clone(&shared_model_resolver)),
             permission_handler: Some(Arc::clone(&permission_handler)),
@@ -393,7 +379,6 @@ pub(super) async fn build_chat_agent(
         &assembled.plugins,
         ChatRuntimeWiring {
             receivers,
-            skills: &skills,
             permission_rx,
             permission_cache,
             mailbox: Arc::clone(&mailbox),
@@ -431,7 +416,6 @@ pub(super) async fn build_chat_agent(
             config_path,
             default_config_path,
             host_callback: assembled.host_callback,
-            skills,
             explicit_system,
             model_resolver: shared_model_resolver,
             permission_handler: Some(permission_handler),
@@ -449,7 +433,6 @@ pub(super) async fn build_chat_agent(
 
 struct ChatRuntimeWiring<'a> {
     receivers: ChatReceivers,
-    skills: &'a Arc<SkillRegistry>,
     permission_rx: ox_tui::PermissionRequestReceiver,
     permission_cache: Arc<ox_core::permissions::SessionPermissionCache>,
     mailbox: Arc<AgentMailbox>,
@@ -475,7 +458,6 @@ async fn setup_chat_app_and_session(
         model_resolver,
         plugins.to_vec(),
         wiring.receivers,
-        wiring.skills,
         HintStore::open_default(),
         HistoryStore::open_default(),
     )?;
@@ -503,7 +485,7 @@ async fn resolve_chat_workspace(
     chat: &ChatArgs,
     default_config_path: Option<PathBuf>,
     options: &ChatBuildOptions,
-) -> Result<(WorkspaceRuntime, Arc<SkillRegistry>, DoctorArgs)> {
+) -> Result<(WorkspaceRuntime, DoctorArgs)> {
     let ws = WorkspaceRuntime::resolve(
         &chat.workspace,
         default_config_path,
@@ -514,14 +496,8 @@ async fn resolve_chat_workspace(
         },
     )
     .await?;
-    let skills = discover_skills(
-        &ws.workdir,
-        ws.trust,
-        ws.runtime.extensions.user_skills_dir.as_deref(),
-        &ws.runtime.extensions.package_skill_dirs,
-    );
     let doctor_args = build_chat_doctor_args(chat, &ws);
-    Ok((ws, skills, doctor_args))
+    Ok((ws, doctor_args))
 }
 
 fn resolve_chat_startup_session_mode(
@@ -756,7 +732,6 @@ fn build_chat_app(
     model_resolver: Arc<ConfigModelResolver>,
     plugins: Vec<Arc<PluginClient>>,
     receivers: ChatReceivers,
-    skills: &Arc<SkillRegistry>,
     hint_store: Option<HintStore>,
     history_store: Option<HistoryStore>,
 ) -> Result<App> {
@@ -778,8 +753,7 @@ fn build_chat_app(
         .with_plugin_hint_receiver(receivers.hint)
         .with_plugin_lifecycle_receiver(receivers.lifecycle)
         .with_plugin_task_event_receiver(receivers.task_event)
-        .with_plugin_notice_receiver(receivers.notice)
-        .with_skills(skills),
+        .with_plugin_notice_receiver(receivers.notice),
         hint_store,
         history_store,
         model,
@@ -872,7 +846,6 @@ struct WorkspacePluginReloader {
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
     host_callback: Arc<WorkspaceHostCallback>,
-    skills: Arc<SkillRegistry>,
     explicit_system: Option<String>,
     model_resolver: Arc<dyn ModelResolver>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
@@ -889,7 +862,6 @@ impl WorkspacePluginReloader {
     fn apply_inputs(&self) -> PluginApplyInputs<'_> {
         PluginApplyInputs {
             host_callback: &self.host_callback,
-            skills: &self.skills,
             explicit_system: self.explicit_system.as_deref(),
             model_resolver: Some(Arc::clone(&self.model_resolver)),
             permission_handler: self.permission_handler.clone(),
@@ -1010,6 +982,15 @@ impl PluginReloader for WorkspacePluginReloader {
                     _ = sections.remove(name);
                     sections.insert(new_name.clone(), prepared.prompt_sections);
                 }
+                if !prepared.preloaded_context_tags.is_empty() {
+                    let mut merged = agent.config().preloaded_context_tags.clone();
+                    for tag in prepared.preloaded_context_tags {
+                        if !merged.contains(&tag) {
+                            merged.push(tag);
+                        }
+                    }
+                    agent.set_preloaded_context_tags(merged);
+                }
                 let (old_client, clients) = {
                     let mut guard = lock_unpoisoned(&self.active_plugins);
                     let mut replaced = None;
@@ -1091,7 +1072,6 @@ impl PluginReloader for WorkspacePluginReloader {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, RwLock};
 
@@ -1138,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn build_daemon_tui_app_populates_plugin_and_skill_counts_with_trust_gating() {
+    fn build_daemon_tui_app_populates_plugin_counts_with_trust_gating() {
         let dir = TempDir::new().expect("tempdir");
         let workdir = dir.path().join("repo");
         let config_dir = dir.path().join("config");
@@ -1162,9 +1142,6 @@ mod tests {
             "#},
         )
         .expect("write project mcp.toml");
-
-        write_test_skill(&workdir.join(".ox").join("skills"), "project-skill", "repo");
-        write_test_skill(&config_dir.join("skills"), "user-skill", "user");
 
         let cfg_path = config_dir.join("config.toml");
         std::fs::write(
@@ -1196,13 +1173,11 @@ mod tests {
                 trust: TrustDecision::Allowed,
                 plugin_env: &plugin_env,
                 bundled_package_dirs: Some(&[]),
-                include_global_skill_roots: false,
             },
         )
         .expect("build trusted daemon app");
         assert_eq!(trusted.workspace_trusted(), Some(true));
         assert_eq!(trusted.plugin_count(), 4);
-        assert_eq!(trusted.skill_count(), 2);
 
         let untrusted = build_daemon_tui_app_with(
             Some(&cfg_path),
@@ -1215,13 +1190,11 @@ mod tests {
                 trust: TrustDecision::Untrusted,
                 plugin_env: &plugin_env,
                 bundled_package_dirs: Some(&[]),
-                include_global_skill_roots: false,
             },
         )
         .expect("build untrusted daemon app");
         assert_eq!(untrusted.workspace_trusted(), Some(false));
         assert_eq!(untrusted.plugin_count(), 3);
-        assert_eq!(untrusted.skill_count(), 1);
     }
 
     #[test]
@@ -1239,11 +1212,6 @@ mod tests {
         write_executable(&exe_dir, "ox-plugin-tools");
         std::fs::write(bundled_pkg.join("package.toml"), r#"name = "bundled-pkg""#)
             .expect("write package.toml");
-        write_test_skill(
-            &bundled_pkg.join("skills"),
-            "bundled-skill",
-            "bundled skill",
-        );
 
         let plugin_env = ProcessPluginDiscoveryEnv {
             exe_dir: Some(exe_dir),
@@ -1261,12 +1229,10 @@ mod tests {
                 trust: TrustDecision::Untrusted,
                 plugin_env: &plugin_env,
                 bundled_package_dirs: Some(std::slice::from_ref(&bundled_pkg)),
-                include_global_skill_roots: false,
             },
         )
         .expect("build bundled-only daemon app");
         assert_eq!(app.plugin_count(), 1);
-        assert_eq!(app.skill_count(), 1);
     }
 
     #[tokio::test]
@@ -1383,22 +1349,5 @@ mod tests {
         let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].body, "run on next turn");
-    }
-
-    fn write_test_skill(root: &Path, name: &str, description: &str) {
-        let dir = root.join(name);
-        std::fs::create_dir_all(&dir).expect("create skill dir");
-        std::fs::write(
-            dir.join("SKILL.md"),
-            formatdoc! {"
-                ---
-                name: {name}
-                description: {description}
-                ---
-
-                Skill instructions for {name}.
-            "},
-        )
-        .expect("write SKILL.md");
     }
 }

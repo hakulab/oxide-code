@@ -157,6 +157,12 @@ pub enum HookOutcome {
         system_message: Option<String>,
         /// Optional updated tool input returned by a [`HookEvent::PreToolUse`] hook.
         updated_input: Option<Value>,
+        /// Context tags introduced into the session by allowing hook(s).
+        context_tags: Vec<String>,
+        /// Optional preserved context block returned by [`HookEvent::PreCompact`] hook(s).
+        preserved_context: Option<String>,
+        /// Context tags represented by [`Self::Allow::preserved_context`].
+        preserved_context_tags: Vec<String>,
     },
     /// A hook blocked the operation (exit code `2`) with a reason fed back to the model.
     Block {
@@ -529,6 +535,9 @@ fn log_hook_execution(input: &HookInput, meta: &HookLogMeta<'_>) {
 struct HookAccumulator {
     system_message: Option<String>,
     updated_input: Option<Value>,
+    context_tags: Vec<String>,
+    preserved_context: Option<String>,
+    preserved_context_tags: Vec<String>,
     first_error: Option<String>,
 }
 
@@ -545,6 +554,9 @@ impl HookAccumulator {
                     ExecutedOutcome::Allow {
                         system_message,
                         updated_input,
+                        context_tags,
+                        preserved_context,
+                        preserved_context_tags,
                     },
                 ..
             }) => {
@@ -563,6 +575,31 @@ impl HookAccumulator {
                         }
 
                         None => self.system_message = Some(msg),
+                    }
+                }
+
+                for tag in context_tags {
+                    if !tag.is_empty() && !self.context_tags.contains(&tag) {
+                        self.context_tags.push(tag);
+                    }
+                }
+
+                if let Some(block) = preserved_context
+                    && !block.trim().is_empty()
+                {
+                    match &mut self.preserved_context {
+                        Some(existing) => {
+                            existing.push_str("\n\n");
+                            existing.push_str(&block);
+                        }
+
+                        None => self.preserved_context = Some(block),
+                    }
+                }
+
+                for tag in preserved_context_tags {
+                    if !tag.is_empty() && !self.preserved_context_tags.contains(&tag) {
+                        self.preserved_context_tags.push(tag);
                     }
                 }
 
@@ -586,10 +623,18 @@ impl HookAccumulator {
     }
 
     fn into_outcome(self) -> HookOutcome {
-        if self.system_message.is_some() || self.updated_input.is_some() {
+        if self.system_message.is_some()
+            || self.updated_input.is_some()
+            || !self.context_tags.is_empty()
+            || self.preserved_context.is_some()
+            || !self.preserved_context_tags.is_empty()
+        {
             return HookOutcome::Allow {
                 system_message: self.system_message,
                 updated_input: self.updated_input,
+                context_tags: self.context_tags,
+                preserved_context: self.preserved_context,
+                preserved_context_tags: self.preserved_context_tags,
             };
         }
         if let Some(message) = self.first_error {
@@ -598,6 +643,9 @@ impl HookAccumulator {
         HookOutcome::Allow {
             system_message: None,
             updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     }
 }

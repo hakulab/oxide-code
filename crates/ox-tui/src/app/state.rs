@@ -21,7 +21,6 @@ use ox_core::plugin::{
     PluginClient, PluginHint, PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent,
 };
 use ox_core::session::{SessionRecord, SessionStore};
-use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::now_millis;
 use tokio::sync::mpsc;
 
@@ -55,7 +54,6 @@ pub(super) struct AppEnvironment {
     pub(super) hint_store: Option<HintStore>,
     pub(super) history_store: Option<HistoryStore>,
     pub(super) plugins: Vec<Arc<PluginClient>>,
-    pub(super) skills: Option<Arc<SkillRegistry>>,
     pub(super) recent_sessions: Vec<SessionRecord>,
     pub(super) app_version: Cow<'static, str>,
     pub(super) plugin_count_override: Option<usize>,
@@ -73,7 +71,6 @@ impl Default for AppEnvironment {
             hint_store: None,
             history_store: None,
             plugins: Vec::new(),
-            skills: None,
             recent_sessions: Vec::new(),
             app_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
             plugin_count_override: None,

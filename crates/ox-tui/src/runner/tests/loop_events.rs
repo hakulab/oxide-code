@@ -2732,7 +2732,7 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
                         after_messages: 1,
                         compacted_prefix_len: before,
                         trigger: ox_core::compaction::CompactionTrigger::Manual,
-                        active_skills: Vec::new(),
+                        preserved_context_tags: Vec::new(),
                     }),
                 }))
             }))
@@ -2931,7 +2931,7 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
                         after_messages: 1,
                         compacted_prefix_len: before,
                         trigger: ox_core::compaction::CompactionTrigger::Manual,
-                        active_skills: Vec::new(),
+                        preserved_context_tags: Vec::new(),
                     }),
                 }))
             }))
@@ -3613,7 +3613,7 @@ async fn injected_shell_completing_during_manual_compact_flushes_after_compactio
         summary: "compact summary".into(),
         metadata: summary_meta,
         compacted_prefix_len: 2,
-        active_skills: Vec::new(),
+        preserved_context_tags: Vec::new(),
     };
 
     handle_background_event(

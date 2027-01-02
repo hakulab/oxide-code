@@ -1388,7 +1388,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
             content: vec![ContentBlock::Text {
                 text: text.to_owned(),
             }],
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display_content: None,
         })
     };
@@ -1474,6 +1474,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
             usage: None,
             requires_args: false,
             plugin_target: None,
+            inline_trigger: None,
         }]),
         &mut app,
     );
@@ -1548,6 +1549,7 @@ fn available_commands_update_preserves_requires_args_and_plugin_target() {
                         plugin: "deploy".to_owned(),
                         command: "release".to_owned(),
                     }),
+                    inline_trigger: None,
                 },
                 DaemonCommandSpec {
                     name: "deploy:status".to_owned(),
@@ -1558,6 +1560,7 @@ fn available_commands_update_preserves_requires_args_and_plugin_target() {
                         plugin: "deploy".to_owned(),
                         command: "status".to_owned(),
                     }),
+                    inline_trigger: None,
                 },
                 DaemonCommandSpec {
                     name: "review".to_owned(),
@@ -1565,6 +1568,7 @@ fn available_commands_update_preserves_requires_args_and_plugin_target() {
                     usage: Some("<path>".to_owned()),
                     requires_args: true,
                     plugin_target: None,
+                    inline_trigger: None,
                 },
             ],
         }

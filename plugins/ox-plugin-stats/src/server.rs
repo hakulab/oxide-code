@@ -183,6 +183,7 @@ fn stats_command() -> PluginCommand {
             ),
             required: false,
         }],
+        inline_trigger: None,
     }
 }
 
@@ -237,6 +238,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
                 mode: PluginCommandOutputMode::Markdown,
                 view,
                 manifest: None,
+                context_tags: Vec::new(),
             })
         }
 
@@ -290,6 +292,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             })
         }
     }

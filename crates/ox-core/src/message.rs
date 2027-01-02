@@ -257,9 +257,9 @@ pub struct Message {
     pub role: Role,
     /// Ordered content blocks comprising the message.
     pub content: Vec<ContentBlock>,
-    /// Host-tracked skill names loaded into this message (never serialized onto provider wires).
+    /// Host-tracked context tags introduced by this message (never serialized onto provider wires).
     #[serde(skip)]
-    pub loaded_skills: Vec<String>,
+    pub context_tags: Vec<String>,
     /// Host-tracked compaction metadata when this message is a compaction summary (never
     /// serialized onto provider wires).
     #[serde(skip)]
@@ -276,16 +276,16 @@ impl Message {
         Self {
             role,
             content,
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             compaction: None,
             display: None,
         }
     }
 
-    /// Attaches host-tracked skill names loaded into this message.
+    /// Attaches host-tracked context tags introduced by this message.
     #[must_use]
-    pub fn with_loaded_skills(mut self, loaded_skills: Vec<String>) -> Self {
-        self.loaded_skills = loaded_skills;
+    pub fn with_context_tags(mut self, context_tags: Vec<String>) -> Self {
+        self.context_tags = context_tags;
         self
     }
 
@@ -469,14 +469,15 @@ mod tests {
     }
 
     #[test]
-    fn loaded_skills_is_omitted_from_wire_json() {
-        let msg = Message::user("check this").with_loaded_skills(vec!["rust".into(), "sql".into()]);
+    fn context_tags_is_omitted_from_wire_json() {
+        let msg = Message::user("check this")
+            .with_context_tags(vec!["skill:rust".into(), "skill:sql".into()]);
 
         let value = serde_json::to_value(&msg).unwrap();
 
-        assert!(value.get("loaded_skills").is_none());
+        assert!(value.get("context_tags").is_none());
         let decoded: Message = serde_json::from_value(value).unwrap();
-        assert_eq!(decoded.loaded_skills, Vec::<String>::new());
+        assert_eq!(decoded.context_tags, Vec::<String>::new());
     }
 
     #[test]

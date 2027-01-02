@@ -264,6 +264,7 @@ async fn custom_command_prefix_propagates_to_hints_palette_model_notice_inspecto
         description: "Show usage stats".into(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let plugin = std::sync::Arc::new(
         ox_core::test_support::ScriptedPlugin::new(manifest)

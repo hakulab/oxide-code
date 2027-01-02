@@ -184,6 +184,7 @@ pub async fn evaluate_pre_tool_use(
         HookOutcome::Allow {
             system_message,
             updated_input,
+            ..
         } => {
             if let Some(updated) = updated_input {
                 *arguments = updated;

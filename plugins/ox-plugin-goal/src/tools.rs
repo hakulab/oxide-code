@@ -223,6 +223,7 @@ fn ok_result(content: String) -> ToolCallResult {
         is_error: false,
         display: None,
         file_changes: Vec::new(),
+        context_tags: Vec::new(),
     }
 }
 
@@ -232,6 +233,7 @@ fn err_result(content: impl Into<String>) -> ToolCallResult {
         is_error: true,
         display: None,
         file_changes: Vec::new(),
+        context_tags: Vec::new(),
     }
 }
 

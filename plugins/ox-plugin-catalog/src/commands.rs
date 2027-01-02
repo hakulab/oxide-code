@@ -33,6 +33,7 @@ pub(crate) fn models_command() -> PluginCommand {
         name: "models".to_owned(),
         description: "Browse, inspect, and sync the model catalog".to_owned(),
         default_keybinding: None,
+        inline_trigger: None,
         arguments: vec![PluginCommandArg {
             name: "action".to_owned(),
             description: Some("[list [filter] | sync [--force] | info <id>]".to_owned()),
@@ -114,6 +115,7 @@ pub(crate) async fn handle_models_command(
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             })
         }
 
@@ -131,6 +133,7 @@ pub(crate) async fn handle_models_command(
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             })
         }
 
@@ -147,6 +150,7 @@ pub(crate) async fn handle_models_command(
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             })
         }
     }

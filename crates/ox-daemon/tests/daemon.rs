@@ -1185,6 +1185,7 @@ async fn spawn_stats_scripted_plugin() -> Result<Arc<ox_core::plugin::PluginClie
         description: "Show usage stats".to_owned(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     Ok(Arc::new(
         ScriptedPlugin::new(manifest)

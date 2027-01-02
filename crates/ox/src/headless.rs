@@ -14,7 +14,6 @@ use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionLease, SessionStore, generate_session_id, with_session_store};
-use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use tokio::sync::mpsc;
 
@@ -23,7 +22,7 @@ use crate::runtime::{resolve_default_config_path, wait_for_shutdown_signal};
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
     AssembleAgentInputs, PluginChannels, ResolveWorkspaceOptions, WorkspaceRuntime,
-    discover_skills, shutdown_plugins, start_peer_session_handle,
+    shutdown_plugins, start_peer_session_handle,
 };
 
 pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result<()> {
@@ -63,12 +62,6 @@ pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result
         .iter()
         .map(|path| load_attachment_from_path(path, ws.runtime.extensions.attachments.max_bytes))
         .collect::<Result<Vec<_>, _>>()?;
-    let skills = discover_skills(
-        &ws.workdir,
-        ws.trust,
-        ws.runtime.extensions.user_skills_dir.as_deref(),
-        &ws.runtime.extensions.package_skill_dirs,
-    );
     let agent_cfg = ws
         .runtime
         .agent_config(args.workspace.provider.system, args.workspace.max_turns);
@@ -76,7 +69,6 @@ pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result
     run_agent_with_io(
         &ws,
         agent_cfg,
-        skills,
         HeadlessRunInput {
             prompt: args.prompt,
             attachments,
@@ -123,7 +115,6 @@ struct HeadlessRunInput<'a> {
 async fn run_agent_with_io(
     ws: &WorkspaceRuntime,
     agent_cfg: AgentConfig,
-    skills: Arc<SkillRegistry>,
     input: HeadlessRunInput<'_>,
     stdout: impl Write,
     mut stderr: impl Write,
@@ -161,7 +152,6 @@ async fn run_agent_with_io(
         .assemble_agent(
             AssembleAgentInputs {
                 agent_cfg,
-                skills,
                 channels: PluginChannels::default(),
                 model_resolver: None,
                 permission_handler: None,
@@ -604,7 +594,6 @@ mod tests {
     use ox_core::message::{ContentBlock, Message};
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
-    use ox_core::skills::SkillRegistry;
     use ox_core::test_support::{ScriptedWire, TEST_MODEL, error_turn, text_turn, tool_call_turn};
     use ox_core::trust::TrustDecision;
     use serde_json::json;
@@ -731,7 +720,6 @@ mod tests {
         let err = run_agent_with_io(
             &ws,
             AgentConfig::new(TEST_MODEL),
-            Arc::new(SkillRegistry::new()),
             HeadlessRunInput {
                 prompt: "initial prompt".into(),
                 attachments: Vec::new(),
@@ -787,7 +775,6 @@ mod tests {
         let err = run_agent_with_io(
             &ws_resume,
             AgentConfig::new(TEST_MODEL),
-            Arc::new(SkillRegistry::new()),
             HeadlessRunInput {
                 prompt: "follow up".into(),
                 attachments: Vec::new(),
@@ -857,7 +844,6 @@ mod tests {
             let err = run_agent_with_io(
                 &ws,
                 AgentConfig::new(TEST_MODEL),
-                Arc::new(SkillRegistry::new()),
                 HeadlessRunInput {
                     prompt: "branch prompt".into(),
                     attachments: Vec::new(),
@@ -1510,7 +1496,6 @@ mod tests {
         run_agent_with_io(
             ws,
             AgentConfig::new(TEST_MODEL),
-            Arc::new(SkillRegistry::new()),
             HeadlessRunInput {
                 prompt: prompt.into(),
                 attachments,
@@ -1540,7 +1525,6 @@ mod tests {
         let err = run_agent_with_io(
             &ws,
             AgentConfig::new(TEST_MODEL),
-            Arc::new(SkillRegistry::new()),
             HeadlessRunInput {
                 prompt: "hello".into(),
                 attachments: Vec::new(),

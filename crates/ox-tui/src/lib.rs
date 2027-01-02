@@ -44,6 +44,7 @@ pub use trust_prompt::{TrustPromptChoice, WorkspaceTrustPrompt, prompt_workspace
 pub mod preview_support {
     pub use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
     pub use crate::hints::HintContext;
+    pub use crate::input::command::{DaemonCommandSpec, PluginCommandTarget};
     pub use crate::input::keymap::CommandId;
     pub use crate::input::overlay::Overlay;
     pub use crate::input::trigger::{ActiveTrigger, TriggerCandidate};

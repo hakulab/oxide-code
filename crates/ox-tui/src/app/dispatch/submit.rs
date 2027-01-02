@@ -1,12 +1,12 @@
 //! Composer prompt, shell, slash-command, and steer-interrupt submission for [`App`].
 
 use ox_core::agent::{SteeringMessage, SteeringMode, SteeringSender};
-use ox_core::message::{ContentBlock, MessageDisplay};
+use ox_core::message::ContentBlock;
 
 use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, SessionTarget};
 use crate::hints::HINT_ID_SHELL_PREFIX;
 use crate::input::command::{CommandEffect, LocalEffect};
-use crate::input::trigger::{TriggerRouter, parse_shell_prefix};
+use crate::input::trigger::parse_shell_prefix;
 use crate::notices::NoticeSeverity;
 use crate::style::config::TuiTriggerConfig;
 
@@ -90,31 +90,27 @@ impl App {
             return None;
         }
 
-        let submission = self.take_composer_submission();
-        if submission.content.is_empty() {
+        let content = self.take_composer_submission();
+        if content.is_empty() {
             return None;
         }
 
         if self.is_manual_compacting() {
-            self.queue_pending_submit(
-                submission.content,
-                submission.loaded_skills,
-                submission.display_content,
-            );
+            self.queue_pending_submit(content, Vec::new(), None);
             return None;
         }
 
         if self.is_busy() {
             return Some(AppAction::Steer {
-                message: submission.into_steering_message(),
+                message: SteeringMessage::blocks(content),
                 mode: SteeringMode::Queue,
             });
         }
 
         Some(AppAction::Submit {
-            content: submission.content,
-            loaded_skills: submission.loaded_skills,
-            display_content: submission.display_content,
+            content,
+            context_tags: Vec::new(),
+            display_content: None,
         })
     }
 
@@ -179,12 +175,12 @@ impl App {
                 PromoteSteeringOutcome::NotQueued => None,
             };
         }
-        let submission = self.take_composer_submission();
-        if submission.content.is_empty() {
+        let content = self.take_composer_submission();
+        if content.is_empty() {
             return None;
         }
         Some(AppAction::Steer {
-            message: submission.into_steering_message(),
+            message: SteeringMessage::blocks(content),
             mode: SteeringMode::Interrupt,
         })
     }
@@ -223,9 +219,8 @@ impl App {
             );
             return None;
         }
-        let submission = self.take_composer_submission();
-        let body = submission
-            .content
+        let body = self
+            .take_composer_submission()
             .into_iter()
             .filter_map(|block| match block {
                 ContentBlock::Text { text } => Some(text),
@@ -240,42 +235,14 @@ impl App {
         Some(AppAction::SendSubagentMessage { to: name, body })
     }
 
-    fn take_composer_submission(&mut self) -> ComposerSubmission {
-        let mut resolved = {
+    fn take_composer_submission(&mut self) -> Vec<ContentBlock> {
+        let resolved = {
             let session = self.active_session_mut();
             session.activity.clear_typing();
             session.composer.take_submission()
         };
         self.record_prompt_history(&resolved.history_text, resolved.has_leading_space);
-        let (loaded_skills, display_content) = match self.env.skills.as_deref() {
-            Some(skills) => {
-                let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
-                router.expand_inline_skills_in_blocks(&mut resolved.content, skills)
-            }
-            None => (Vec::new(), None),
-        };
-        ComposerSubmission {
-            content: resolved.content,
-            loaded_skills,
-            display_content,
-        }
-    }
-}
-
-struct ComposerSubmission {
-    content: Vec<ContentBlock>,
-    loaded_skills: Vec<String>,
-    display_content: Option<Vec<ContentBlock>>,
-}
-
-impl ComposerSubmission {
-    fn into_steering_message(self) -> SteeringMessage {
-        let mut message =
-            SteeringMessage::blocks(self.content).with_loaded_skills(self.loaded_skills);
-        if let Some(content) = self.display_content {
-            message = message.with_display(MessageDisplay::UserPrompt { content });
-        }
-        message
+        resolved.content
     }
 }
 
