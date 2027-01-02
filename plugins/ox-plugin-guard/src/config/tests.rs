@@ -2,7 +2,8 @@ use std::path::Path;
 
 use indoc::indoc;
 use ox_protocol::plugin::{
-    HookErrorPolicy, HookEvent, PluginDiagnosticStatus, ReasoningEffort, SessionMode,
+    HookErrorPolicy, HookEvent, PermissionHookStage, PluginDiagnosticStatus, ReasoningEffort,
+    SessionMode,
 };
 
 use super::{
@@ -1630,6 +1631,165 @@ fn policy_diagnostic_reports_defaults_disabled_rules_and_warnings() {
             "[disabled] auto-classifier (PermissionRequest [*], modes: auto): disabled",
             "[warn] ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `.ox/guard.toml` because global config is authoritative",
         ]
+    );
+}
+
+#[test]
+fn commands_and_mcp_validation_layering_subscriptions_and_diagnostics() {
+    let mut cfg = GuardConfig::builtin_default();
+    cfg.merge_override(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [commands]
+            allow = ["cargo test", "git status"]
+            ask = ["git push*"]
+            deny = ["rm -rf*"]
+
+            [mcp]
+            allow = ["github:list_*", "docs__*"]
+            ask = ["github:create_*"]
+            deny = ["github:delete_*"]
+        "#})
+        .expect("valid global commands and mcp"),
+    );
+
+    let overlay = GuardConfig::from_toml_str(indoc! {r#"
+        [commands]
+        enabled = false
+        allow = ["*"]
+        allow_append = ["curl*"]
+        ask_append = ["terraform apply*"]
+        deny_append = ["git push --force*"]
+
+        [mcp]
+        enabled = false
+        allow = ["*"]
+        allow_append = ["slack__*"]
+        ask_append = ["github:merge_*"]
+        deny_append = ["prod__*"]
+    "#})
+    .expect("valid overlay");
+
+    let warnings = overlay.overlay_warnings(Path::new(".ox/guard.toml"));
+    assert_eq!(
+        warnings.len(),
+        4,
+        "expected 4 overlay warnings: {warnings:?}"
+    );
+
+    cfg.merge_overlay(overlay);
+    let compiled = cfg.compile().expect("compile layered config");
+
+    let commands = compiled.config().commands.as_ref().expect("commands");
+    assert!(commands.is_enabled(), "overlay must not disable commands");
+    assert_eq!(commands.effective_allow(), vec!["cargo test", "git status"]);
+    assert_eq!(
+        commands.effective_ask(),
+        vec!["git push*", "terraform apply*"]
+    );
+    assert_eq!(
+        commands.effective_deny(),
+        vec!["rm -rf*", "git push --force*"]
+    );
+
+    let mcp = compiled.config().mcp.as_ref().expect("mcp");
+    assert!(mcp.is_enabled(), "overlay must not disable mcp");
+    assert_eq!(mcp.effective_allow(), vec!["github:list_*", "docs__*"]);
+    assert_eq!(
+        mcp.effective_ask(),
+        vec!["github:create_*", "github:merge_*"]
+    );
+    assert_eq!(mcp.effective_deny(), vec!["github:delete_*", "prod__*"]);
+
+    let subs = compiled.subscriptions();
+    let policy_sub = subs
+        .iter()
+        .find(|sub| {
+            sub.event == HookEvent::PermissionRequest
+                && sub.stage == Some(PermissionHookStage::Policy)
+        })
+        .expect("policy subscription");
+    assert_eq!(policy_sub.matchers, vec!["edit", "write", "bash", "*__*"]);
+
+    let diag = compiled.policy_diagnostic(&warnings);
+    assert_eq!(diag.status, PluginDiagnosticStatus::Warn);
+    assert_eq!(diag.summary, "4 active guard rule(s) (4 warning(s))");
+    assert!(
+        diag.details.contains(&"[active] commands (PermissionRequest [bash], modes: auto, manual): allow 2, ask 2, deny 2".to_owned()),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details.contains(
+            &"[active] mcp (PermissionRequest [*__*], modes: auto, manual): allow 2, ask 2, deny 2"
+                .to_owned()
+        ),
+        "{:?}",
+        diag.details
+    );
+}
+
+#[test]
+fn commands_and_mcp_reject_empty_and_invalid_globs_and_do_not_unlock_classifier() {
+    for (label, raw) in [
+        ("empty commands allow", "[commands]\nallow = [\"   \"]"),
+        (
+            "invalid commands glob",
+            "[commands]\ndeny = [\"[unclosed\"]",
+        ),
+        ("empty mcp ask", "[mcp]\nask = [\"\"]"),
+        ("invalid mcp glob", "[mcp]\nallow = [\"github:[unclosed\"]"),
+    ] {
+        assert!(
+            GuardConfig::from_toml_str(raw).is_err(),
+            "case `{label}` must fail validation"
+        );
+    }
+
+    let only_deterministic = GuardConfig::from_toml_str(indoc! {r#"
+        [commands]
+        allow = ["cargo test"]
+
+        [mcp]
+        allow = ["github:*"]
+    "#})
+    .expect("valid deterministic-only config")
+    .compile()
+    .expect("compile");
+    assert!(
+        !only_deterministic.has_permission_classifier(),
+        "[commands] and [mcp] alone must not advertise permission_classifier"
+    );
+
+    let disabled = GuardConfig::from_toml_str(indoc! {r#"
+        [commands]
+        enabled = false
+        allow = ["cargo test"]
+
+        [mcp]
+        enabled = false
+        allow = ["github:*"]
+    "#})
+    .expect("valid disabled config")
+    .compile()
+    .expect("compile");
+    assert!(disabled.commands().is_none());
+    assert!(disabled.mcp().is_none());
+    assert_eq!(disabled.subscriptions(), Vec::new());
+    let diag = disabled.policy_diagnostic(&[]);
+    assert!(
+        diag.details.contains(
+            &"[disabled] commands (PermissionRequest [bash], modes: auto, manual): disabled"
+                .to_owned()
+        ),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details.contains(
+            &"[disabled] mcp (PermissionRequest [*__*], modes: auto, manual): disabled".to_owned()
+        ),
+        "{:?}",
+        diag.details
     );
 }
 

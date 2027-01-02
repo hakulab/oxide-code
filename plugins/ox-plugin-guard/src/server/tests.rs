@@ -2451,6 +2451,179 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
     server.await.expect("join").expect("clean shutdown");
 }
 
+#[tokio::test]
+async fn commands_and_mcp_resolve_deterministically_without_llm() {
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+    let mut host_in = BufReader::new(host_rx);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardConfig::builtin_default()));
+
+    let manifest = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        1,
+        json!({
+            "config": {
+                "commands": {
+                    "allow": ["cargo test"],
+                    "ask": ["git push"],
+                    "deny": ["rm -rf"]
+                },
+                "mcp": {
+                    "allow": ["github:list_*"],
+                    "ask": ["github:create_*"],
+                    "deny": ["github:delete_*"]
+                }
+            }
+        }),
+    )
+    .await;
+
+    let policy_sub = manifest
+        .hooks
+        .iter()
+        .find(|sub| sub.stage == Some(PermissionHookStage::Policy))
+        .expect("policy stage subscription");
+    assert_eq!(policy_sub.matchers, vec!["edit", "write", "bash", "*__*"]);
+    let details = &manifest.diagnostics[0].details;
+    assert!(
+        details.iter().any(|l| l.starts_with("[active] commands ")),
+        "{details:?}"
+    );
+    assert!(
+        details.iter().any(|l| l.starts_with("[active] mcp ")),
+        "{details:?}"
+    );
+
+    let cases = [
+        (
+            2,
+            "bash",
+            json!({ "command": "cargo test --workspace" }),
+            PermissionDecision::Allow,
+        ),
+        (
+            3,
+            "bash",
+            json!({ "command": "cargo test && git push origin main" }),
+            PermissionDecision::Ask,
+        ),
+        (
+            4,
+            "bash",
+            json!({ "command": "echo $(rm -rf /)" }),
+            PermissionDecision::Deny,
+        ),
+        (
+            5,
+            "github__list_issues",
+            json!({}),
+            PermissionDecision::Allow,
+        ),
+        (
+            6,
+            "github__create_issue",
+            json!({}),
+            PermissionDecision::Ask,
+        ),
+        (
+            7,
+            "github__delete_branch",
+            json!({}),
+            PermissionDecision::Deny,
+        ),
+    ];
+    for (req_id, tool_name, tool_input, expected) in cases {
+        let params = json!({
+            "event": "PermissionRequest",
+            "session_mode": "auto",
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+        });
+        send_json(&mut host_out, &Request::new(req_id, "hook/invoke", params)).await;
+        assert_eq!(
+            read_permission_decision(&mut host_in).await,
+            Some(expected),
+            "deterministic decision for `{tool_name}` (req {req_id})"
+        );
+    }
+
+    send_json(&mut host_out, &Request::new(8, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn unmatched_command_and_mcp_fall_through_to_classifier() {
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+    let mut host_in = BufReader::new(host_rx);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardConfig::builtin_default()));
+
+    _ = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        1,
+        json!({
+            "config": {
+                "commands": { "allow": ["cargo test"] },
+                "mcp": { "allow": ["github:list_*"] }
+            }
+        }),
+    )
+    .await;
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "session_mode": "auto",
+                "tool_name": "bash",
+                "tool_input": { "command": "curl https://example.com" },
+            }),
+        ),
+    )
+    .await;
+    let cb: Request = serde_json::from_value(read_json(&mut host_in).await).expect("host/complete");
+    assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            cb.id.expect("cb id"),
+            json!({ "content": r#"{"decision": "deny", "reason": "unrecognized network command"}"# }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        read_permission_decision(&mut host_in).await,
+        Some(PermissionDecision::Deny)
+    );
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            3,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "policy",
+                "session_mode": "auto",
+                "tool_name": "slack__post_message",
+                "tool_input": {},
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(read_permission_decision(&mut host_in).await, None);
+
+    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
 async fn read_permission_decision<R: AsyncBufRead + Unpin>(
     host_in: &mut R,
 ) -> Option<PermissionDecision> {

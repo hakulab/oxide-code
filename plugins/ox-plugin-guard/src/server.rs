@@ -166,6 +166,8 @@ fn handle_initialize(
     let mut candidate_base = startup_base.clone();
     if !parsed.config.rules.is_empty()
         || parsed.config.file_edits.is_some()
+        || parsed.config.commands.is_some()
+        || parsed.config.mcp.is_some()
         || parsed.config.auto_classifier.is_some()
     {
         candidate_base.merge_override(parsed.config);
@@ -203,7 +205,7 @@ async fn handle_hook_invoke(
     let meta = HookInvokeMeta::deserialize(&params)
         .map_err(|err| RpcError::invalid_params(format!("invalid hook/invoke params: {err}")))?;
 
-    if let Some(result) = evaluate_file_edits(&meta, config) {
+    if let Some(result) = evaluate_policy(&meta, config) {
         return Ok(result);
     }
 
@@ -247,7 +249,7 @@ async fn handle_hook_invoke(
     Ok(acc.into_hook_result())
 }
 
-fn evaluate_file_edits(
+fn evaluate_policy(
     meta: &HookInvokeMeta,
     config: &CompiledGuardConfig,
 ) -> Option<PluginHookResult> {
@@ -256,15 +258,29 @@ fn evaluate_file_edits(
     {
         return None;
     }
-    config
-        .file_edits()?
-        .evaluate(
+    if let Some(decision) = config.file_edits().and_then(|policy| {
+        policy.evaluate(
             meta.tool_name.as_deref(),
             meta.session_mode,
             meta.cwd.as_deref(),
             meta.tool_input.as_ref(),
         )
-        .map(crate::file_edits::FileEditsDecision::into_hook_result)
+    }) {
+        return Some(decision.into_hook_result());
+    }
+    if let Some(decision) = config.commands().and_then(|policy| {
+        policy.evaluate(
+            meta.tool_name.as_deref(),
+            meta.session_mode,
+            meta.tool_input.as_ref(),
+        )
+    }) {
+        return Some(decision.into_hook_result());
+    }
+    config
+        .mcp()
+        .and_then(|policy| policy.evaluate(meta.tool_name.as_deref(), meta.session_mode))
+        .map(crate::mcp::McpDecision::into_hook_result)
 }
 
 #[derive(Default)]

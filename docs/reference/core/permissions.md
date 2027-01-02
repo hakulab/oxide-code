@@ -66,7 +66,7 @@ flowchart TD
 
 1. **`YOLO` bypass**: In `YOLO` mode, the gate allows the call immediately without running `PermissionRequest` hooks, checking the session cache, or prompting. `PreToolUse` safety hooks still run beforehand.
 
-2. **Stage 1 (`Policy`) `PermissionRequest` hooks**: Command hooks and plugin subscriptions in the `policy` stage, such as `ox-plugin-guard`'s deterministic `[file_edits]` policy, run first:
+2. **Stage 1 (`Policy`) `PermissionRequest` hooks**: Command hooks and plugin subscriptions in the `policy` stage, such as `ox-plugin-guard`'s deterministic `[file_edits]`, `[commands]`, and `[mcp]` policies, run first:
 
    - `deny` blocks immediately.
    - `allow` permits execution immediately except for unsandboxed `bash` calls (`sandbox: false`), which continue down the gate.
@@ -90,7 +90,7 @@ flowchart TD
 
 `ox-plugin-guard` is auto-enabled by default with both `[file_edits]` and `[auto_classifier]` enabled in its built-in Layer 0 defaults (`default.toml`). Out of the box, `ox` starts in `Auto` mode and approves routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency in both `Auto` and `Manual` modes.
 
-`[file_edits]` evaluates `edit` and `write` with `deny_paths` → `ask_paths` → `allow_paths` precedence across built-in defaults, global config, and non-weakening project overlays, canonicalizing target paths across `..` and symlinks. See [ox-plugin-guard][ox-plugin-guard-file-edits] for defaults, `*_append` fields, and layering rules.
+`[file_edits]` evaluates `edit` and `write` with `deny_paths` → `ask_paths` → `allow_paths` precedence across built-in defaults, global config, and non-weakening project overlays, canonicalizing target paths across `..` and symlinks. Optional `[commands]` and `[mcp]` sections provide the same `deny` → `ask` → `allow` Stage 1 evaluation for `bash` commands and qualified MCP tools (`<server>__<tool>`). See [ox-plugin-guard][ox-plugin-guard-file-edits] for defaults, `*_append` fields, and layering rules.
 
 To customize `[auto_classifier]`, such as routing classification to a faster profile or configured `[models.<key>]` alias or extending the declarative policy, add an `[auto_classifier]` section in global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard.auto_classifier]` in `config.toml`. Omitting `enabled` preserves the Layer 0 default (`enabled = true`):
 
