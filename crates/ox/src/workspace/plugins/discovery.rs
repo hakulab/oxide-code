@@ -30,6 +30,13 @@ struct OfficialPluginSpec {
 
 const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
     OfficialPluginSpec {
+        name: "catalog",
+        binary: "ox-plugin-catalog",
+        policy: AutoEnablePolicy::Always,
+        default_timeout_ms: None,
+        default_startup_timeout_ms: None,
+    },
+    OfficialPluginSpec {
         name: "compaction",
         binary: "ox-plugin-compaction",
         policy: AutoEnablePolicy::Always,
@@ -160,7 +167,10 @@ pub(crate) fn collect_referenced_auth_plugins(
 }
 
 pub(crate) fn is_daemon_global_plugin(name: &str) -> bool {
-    matches!(name, "compaction" | "memory" | "schedule" | "stats") || name.starts_with("auth-")
+    matches!(
+        name,
+        "catalog" | "compaction" | "memory" | "schedule" | "stats"
+    ) || name.starts_with("auth-")
 }
 
 pub(crate) fn resolve_official_plugin_binary(name: &str) -> Option<PathBuf> {

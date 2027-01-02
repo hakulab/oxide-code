@@ -34,23 +34,23 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ### Official Plugins & Declarative `package_roots`
 
-[Official plugins][Official Plugins] run as standalone executables outside the core. Bundle configs, skills, profiles, themes, and plugins in read-only `package_roots` directories. Model catalog sync[^model-catalog] and a Pi / OMP extension bridge[^pi-bridge] are planned per [Architectural Principles].
+[Official plugins][Official Plugins] run as standalone executables outside the core, including [`ox-plugin-catalog`][Catalog Plugin] for dynamic model catalog sync. Bundle configs, skills, profiles, themes, and plugins in read-only `package_roots` directories. A Pi / OMP extension bridge[^pi-bridge] is planned per [Architectural Principles].
 
 ## File and Concept Mapping
 
 Each Pi and OMP concept maps onto `ox`'s orthogonal core primitives or out-of-process plugins (see [Architectural Principles]).
 
-| Pi / OMP                      | `oxide-code` (`ox`)                                                                         | Notes                                                                                               |
-| ----------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Multi-provider models / packs | `[providers]`, `[models]`, `package_roots` ([Configuration], [Models])                      | Cross-provider `[profiles]`, read-only bundle directories, and planned catalog sync[^model-catalog] |
-| `AGENTS.md` / `SYSTEM.md`     | Layered `AGENTS.md` + `.ox/prompts/<section>.md` ([System Prompt Sections])                 | Override `instructions`, `skills`, or plugin sections with `{{default}}`                            |
-| Skills (`SKILL.md`)           | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation`: `always` / `on-demand` plus `on-files` and `on-tools` matchers               |
-| Prompt templates              | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked as `/<name> [args]` in the TUI                                                              |
-| Subagents / roles             | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                      |
-| Hooks                         | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                            |
-| MCP servers                   | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                                     |
-| TypeScript extensions / UI    | `[[plugins]]` ([Plugin Protocol]), [`ox-plugin-statusline`][Statusline Plugin], [Plugin UI] | Standalone executables in any language with ANSI SGR UI and a planned extension bridge[^pi-bridge]  |
-| `/tree` and `/fork`           | `/side`, `/btw`, `/fork`, `/rewind`, and `ox sessions` ([Commands], [Sessions])             | Named side branches, ephemeral side questions, and non-destructive SQLite epochs                    |
+| Pi / OMP                      | `oxide-code` (`ox`)                                                                         | Notes                                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Multi-provider models / packs | `[providers]`, `[models]`, `package_roots` ([Configuration], [Models])                      | Cross-provider `[profiles]`, read-only bundle directories, and [`ox-plugin-catalog`][Catalog Plugin] sync |
+| `AGENTS.md` / `SYSTEM.md`     | Layered `AGENTS.md` + `.ox/prompts/<section>.md` ([System Prompt Sections])                 | Override `instructions`, `skills`, or plugin sections with `{{default}}`                                  |
+| Skills (`SKILL.md`)           | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation`: `always` / `on-demand` plus `on-files` and `on-tools` matchers                     |
+| Prompt templates              | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked as `/<name> [args]` in the TUI                                                                    |
+| Subagents / roles             | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                            |
+| Hooks                         | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                                  |
+| MCP servers                   | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                                           |
+| TypeScript extensions / UI    | `[[plugins]]` ([Plugin Protocol]), [`ox-plugin-statusline`][Statusline Plugin], [Plugin UI] | Standalone executables in any language with ANSI SGR UI and a planned extension bridge[^pi-bridge]        |
+| `/tree` and `/fork`           | `/side`, `/btw`, `/fork`, `/rewind`, and `ox sessions` ([Commands], [Sessions])             | Named side branches, ephemeral side questions, and non-destructive SQLite epochs                          |
 
 ## Migrate with an Agent Skill
 
@@ -76,18 +76,16 @@ In `ox`, extensions run as standalone executables over the [plugin protocol][Plu
 
   - Host-side `timeout_ms`, `$/cancelRequest` cancellation, and piped stderr logging prevent a misbehaving plugin from freezing the TUI or corrupting session storage.
 
-[^model-catalog]: Planned official model catalog and pricing sync plugin backed by `models.dev` and `/v1/models`, tracked in [#1478][Issue 1478].
-
 [^pi-bridge]: Planned official Pi / OMP extension bridge plugin, tracked in [#1460][Issue 1460].
 
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
+[Catalog Plugin]: ../../../plugins/ox-plugin-catalog/README.md
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Issue 1460]: https://github.com/hakulab/oxide-code/issues/1460
-[Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md

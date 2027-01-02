@@ -477,6 +477,8 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn sync_context_metadata(&self, _app: &mut App) {}
 
+    fn refresh_catalog_if_changed(&mut self, _app: &mut App) {}
+
     fn has_permission_classifier(&self) -> bool {
         false
     }
@@ -502,6 +504,7 @@ pub(super) struct AgentHost {
     pub(super) agent: Agent,
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(super) model_resolver: Option<Arc<ConfigModelResolver>>,
+    pub(super) last_synced_catalog_gen: u64,
     pub(super) plugin_reloader: Option<Arc<dyn PluginReloader>>,
     pub(super) doctor_runner: Option<Arc<dyn DoctorRunner>>,
     pub(super) cwd: PathBuf,
@@ -813,6 +816,28 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn sync_context_metadata(&self, app: &mut App) {
         sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn refresh_catalog_if_changed(&mut self, app: &mut App) {
+        let Some(resolver) = &self.model_resolver else {
+            return;
+        };
+        if let Err(err) = resolver.reload_catalog_if_changed() {
+            tracing::warn!(error = %err, "failed to reload model catalog");
+        }
+        let current_gen = resolver.catalog_generation();
+        if current_gen == self.last_synced_catalog_gen {
+            return;
+        }
+        self.last_synced_catalog_gen = current_gen;
+        let metadata = resolver.resolve_active_metadata(
+            app.active_model_key(),
+            &self.agent.config().model,
+            self.agent.config().reasoning_effort,
+        );
+        self.agent.refresh_catalog_metadata(&metadata);
+        app.apply_catalog_metadata(&metadata);
+        self.sync_context_metadata(app);
     }
 
     fn has_permission_classifier(&self) -> bool {

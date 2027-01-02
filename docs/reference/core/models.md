@@ -39,17 +39,18 @@ input_modalities = ["text", "image"]
 
 \* Required only for standalone entries that neither match an existing model nor declare `extends`.
 
-## Local Catalog Overrides
+## Catalog Layers and Precedence
 
-`ox` merges catalog layers in ascending precedence (later layers patch or replace matching `id` entries and add new `id` entries):
+`ox` merges catalog layers in ascending precedence so later layers patch or replace matching `id` entries and add new `id` entries:
 
-| Layer    | Path                              | Description                                                       |
-| -------- | --------------------------------- | ----------------------------------------------------------------- |
-| Built-in | Bundled `catalog/models.toml`     | Loaded first for all workspaces                                   |
-| User     | `$XDG_CONFIG_HOME/ox/models.toml` | User overrides                                                    |
-| Project  | `.ox/models.toml`                 | Project overrides in the working directory, taking top precedence |
+| Layer        | Path                                     | Description                                                               |
+| ------------ | ---------------------------------------- | ------------------------------------------------------------------------- |
+| Built-in     | Bundled `catalog/models.toml`            | Offline seed loaded first for all workspaces                              |
+| Synced cache | `$XDG_CACHE_HOME/ox/catalog/models.toml` | Populated by [`ox-plugin-catalog`][Catalog Plugin] via `/models sync`     |
+| User         | `$XDG_CONFIG_HOME/ox/models.toml`        | User overrides                                                            |
+| Project      | `.ox/models.toml`                        | Trusted project overrides in the working directory, taking top precedence |
 
-Catalog lookups check exact IDs first. When no exact match exists and the identifier contains `/`, `ox` strips leading `segment/` prefixes left-to-right and returns the longest matching suffix, so gateway-prefixed identifiers inherit built-in capabilities automatically.
+Catalog lookups check exact IDs first. When no exact match exists and the identifier contains `/`, `ox` strips leading `segment/` prefixes left-to-right and returns the longest matching suffix, so gateway-prefixed identifiers inherit catalog capabilities automatically.
 
 Override entries can omit unchanged fields when `id` matches an existing entry (exact or slash-suffix) or when `extends` references an existing base model:
 
@@ -66,11 +67,46 @@ extends = "gemini-4-neon"
 context_window = 500000
 ```
 
-Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]).
+Missing layer files are skipped. When an `extends` reference fails and the synced cache file is missing, `ox` suggests running `/models sync`. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]).
+
+## Dynamic Catalog Sync and Live Reload
+
+The official [`ox-plugin-catalog`][Catalog Plugin] plugin keeps `$XDG_CACHE_HOME/ox/catalog/models.toml` current without adding network code to `ox-core`. It is auto-enabled as `name = "catalog"` whenever `ox-plugin-catalog` is available beside `ox` or on `PATH`.
+
+| Command                  | Description                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `/models`                | List models from synced cache, user, and trusted project catalogs            |
+| `/models list [filter]`  | Filter models case-insensitively by ID, display name, or wire (max 50 rows)  |
+| `/models sync [--force]` | Sync catalog from configured sources (`--force` bypasses TTL and ETag cache) |
+| `/models info <id>`      | Show full metadata and pricing for a model (exact or slash-suffix match)     |
+
+Configure `ox-plugin-catalog` under `[[plugins]]` in `config.toml`:
+
+```toml title="config.toml"
+[[plugins]]
+name = "catalog"
+
+[plugins.config]
+auto_sync = true
+ttl_hours = 24
+request_timeout_ms = 15000
+
+[plugins.config.sources.models_dev]
+enabled = true
+url = "https://models.dev/api.json"
+
+[[plugins.config.sources.providers]]
+name = "local-openai"
+wire = "openai"
+base_url = "http://127.0.0.1:8000/v1"
+```
+
+- On `SessionStart`, when `auto_sync` is `true` and the cache is older than `ttl_hours`, the plugin refreshes the cache in the background without blocking startup.
+- Active TUI and ACP sessions watch catalog file metadata and live-reload updated catalog entries after plugin commands, before turns, when opening model or effort pickers, and when resolving subagents, refreshing pricing, context window, output limits, reasoning effort clamping, and attachment capabilities in place.
 
 ## Optional Custom Pricing
 
-The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml`, or set `pricing` directly on `[models.<name>]` in `config.toml`, to enable local cost estimation:
+The bundled seed catalog omits vendor pricing because rates change independently of releases. Running `/models sync` populates current USD-per-million-token pricing from `models.dev` into the synced cache layer. To override or add rates locally, define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml`, or set `pricing` directly on `[models.<name>]` in `config.toml`:
 
 ```toml title="models.toml"
 [[models]]
@@ -120,6 +156,7 @@ mini = "gemini-helium"
 
 CLI `--profile <name>` and [`invoke_subagent`][Subagents] look up profiles by key and fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical profile field table and standalone `profiles/` file schema.
 
+[Catalog Plugin]: ../../../plugins/ox-plugin-catalog/README.md
 [models-catalog]: ../../../crates/ox-core/catalog/models.toml
 [profiles-config]: configuration.md#profiles
 [Project Trust]: trust.md

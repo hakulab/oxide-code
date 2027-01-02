@@ -11,7 +11,7 @@ sidebar:
 2. `OX_CONFIG` environment variable
 3. `$XDG_CONFIG_HOME/ox/config.toml`
 
-Paths using `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, and `$XDG_STATE_HOME` follow the XDG Base Directory Specification (`~/.config`, `~/.local/share`, and `~/.local/state` when unset or empty).
+Paths using `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, and `$XDG_CACHE_HOME` follow the XDG Base Directory Specification (`~/.config`, `~/.local/share`, `~/.local/state`, and `~/.cache` when unset or empty).
 
 Configuration loading is strictly read-only: `ox` follows symlinks and never creates or mutates files inside its configuration directory, so Nix, Home Manager, or dotfile-managed read-only trees work without wrapper scripts.
 
@@ -44,6 +44,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 
 | Path                                  | Purpose                                                                                                                                               |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$XDG_CACHE_HOME/ox/catalog/`         | Synced model catalog (`models.toml`) and ETag / TTL metadata (`meta.json`) managed by [`ox-plugin-catalog`][Catalog Plugin]                           |
 | `$XDG_STATE_HOME/ox/goals/`           | Private (`0600`) per-session autonomous goal state files managed by [`ox-plugin-goal`][Goal Plugin]                                                   |
 | `$XDG_STATE_HOME/ox/schedules.json`   | Private (`0600`) persisted timers and cron jobs managed by [`ox-plugin-schedule`][Schedule Plugin] (`OX_SCHEDULE_STORE`)                              |
 | `$XDG_STATE_HOME/ox/stats.db`         | SQLite usage and tool telemetry managed by [`ox-plugin-stats`][Stats Plugin] (`OX_STATS_DB`)                                                          |
@@ -398,6 +399,7 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
 [auth-resolve]: ../plugins/methods.md#authresolve
+[Catalog Plugin]: ../../../plugins/ox-plugin-catalog/README.md
 [cli-auth]: cli.md#ox-auth
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md

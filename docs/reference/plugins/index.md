@@ -10,6 +10,7 @@ sidebar:
 | Plugin                                           | Capabilities                                                                                                   |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
 | [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | Authenticates OpenAI ChatGPT / Codex subscriptions via OAuth 2.0 + PKCE and headless device-code login         |
+| [`ox-plugin-catalog`][ox-plugin-catalog]         | Syncs model metadata and pricing from `models.dev` and provider `/v1/models` endpoints via `/models`           |
 | [`ox-plugin-compaction`][ox-plugin-compaction]   | Summarizes long conversations initially and incrementally during compaction                                    |
 | [`ox-plugin-goal`][ox-plugin-goal]               | Runs configurable per-session goal loops and single-turn completeness gates over `Stop` hooks                  |
 | [`ox-plugin-guard`][ox-plugin-guard]             | Evaluates declarative TOML file-edit policies, prompt checks, and subagent guard hooks                         |
@@ -41,6 +42,7 @@ Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_C
 
 | Name          | Binary                  | Host | Default timeout                            | Auto-enable policy                                                                        |
 | ------------- | ----------------------- | ---- | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `catalog`     | `ox-plugin-catalog`     | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `compaction`  | `ox-plugin-compaction`  | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
 | `memory`      | `ox-plugin-memory`      | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `schedule`    | `ox-plugin-schedule`    | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
@@ -81,6 +83,7 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 [Getting Started]: ../../guides/getting-started.md
 [Nix]: ../../guides/nix.md
 [ox-plugin-auth-openai]: ../../../plugins/ox-plugin-auth-openai/README.md
+[ox-plugin-catalog]: ../../../plugins/ox-plugin-catalog/README.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
 [ox-plugin-goal]: ../../../plugins/ox-plugin-goal/README.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md

@@ -1,7 +1,7 @@
 //! ACP session mode and `configOptions` serialization, enumeration, and mutation.
 
 use std::str::FromStr as _;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Context as _;
 use ox_core::agent::Agent;
@@ -170,6 +170,11 @@ pub(crate) fn build_mode_state(agent: &Agent) -> SessionModeState {
 /// Builds the ACP `configOptions` array for `session`.
 #[must_use]
 pub(crate) fn build_config_options(session: &AcpSession) -> Vec<SessionConfigOption> {
+    if let Some(resolver) = session.model_resolver()
+        && let Err(err) = resolver.reload_catalog_if_changed()
+    {
+        tracing::warn!(error = %err, "failed to reload model catalog");
+    }
     let mut options = Vec::with_capacity(4);
     options.push(build_mode_config_option(session.agent()));
     options.push(build_model_config_option(session));
@@ -543,7 +548,7 @@ fn supported_efforts_for_active_model(
 ) -> Vec<ReasoningEffort> {
     let active_entry = match resolver {
         Some(resolver) => resolver.catalog_model_for(active_model_key, &agent.config().model),
-        None => catalog_for(None).get(&agent.config().model),
+        None => catalog_for(None).get(&agent.config().model).cloned(),
     };
     match active_entry {
         Some(model) => model.effective_supported_efforts(),
@@ -573,16 +578,20 @@ fn resolve_current_model_value(
     active_wire_model.to_owned()
 }
 
-fn catalog_for(resolver: Option<&ConfigModelResolver>) -> &ModelCatalog {
+fn catalog_for(resolver: Option<&ConfigModelResolver>) -> Arc<ModelCatalog> {
     match resolver {
         Some(resolver) => resolver.catalog(),
-        None => builtin_catalog(),
+        None => Arc::clone(builtin_catalog_arc()),
     }
 }
 
+fn builtin_catalog_arc() -> &'static Arc<ModelCatalog> {
+    static CATALOG: OnceLock<Arc<ModelCatalog>> = OnceLock::new();
+    CATALOG.get_or_init(|| Arc::new(ModelCatalog::builtin()))
+}
+
 pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
-    static CATALOG: OnceLock<ModelCatalog> = OnceLock::new();
-    CATALOG.get_or_init(ModelCatalog::builtin)
+    builtin_catalog_arc().as_ref()
 }
 
 const fn reasoning_effort_display_name(effort: ReasoningEffort) -> &'static str {

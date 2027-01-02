@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use indoc::{formatdoc, indoc};
+use ox_core::catalog::CatalogSources;
 use ox_core::config::{Config, LoadedConfig, SandboxConfig};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
 use ox_core::plugin::{PluginConfig, PluginHookSubscription};
@@ -16,7 +17,7 @@ use ox_sys::socket::bind_private_unix_listener;
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::config::{check_config_with_bundled, check_models_catalog, check_packages};
+use super::config::{check_config_with_bundled, check_models_catalog_with_sources, check_packages};
 use super::daemon::check_daemon_with;
 use super::hooks::check_hooks;
 use super::network::{check_tls_proxy, check_tls_proxy_with_env, redact_proxy_url};
@@ -847,10 +848,57 @@ fn check_models_catalog_fails_on_unknown_extends_target() {
     )
     .expect("write config");
     let loaded = Config::load_from_file(&config_path).expect("load config");
+    let sources = CatalogSources {
+        cache_path: Some(dir.path().join("missing-cache.toml")),
+        user_path: Some(dir.path().join("models.toml")),
+        project_path: None,
+    };
 
-    let check = check_models_catalog(Some(&loaded), Some(&config_path), None);
+    let check = check_models_catalog_with_sources(Some(&loaded), &sources);
     assert_eq!(check.status, CheckStatus::Fail);
     assert!(check.details.iter().any(|d| d.contains("nonexistent-base")));
+    assert!(check.details.iter().any(|d| d.contains("/models sync")));
+}
+
+#[test]
+fn check_models_catalog_reports_cache_present_and_missing_details() {
+    let dir = TempDir::new().expect("tempdir");
+    let cache_path = dir.path().join("models.toml");
+    let sources = CatalogSources {
+        cache_path: Some(cache_path.clone()),
+        user_path: None,
+        project_path: None,
+    };
+
+    let missing = check_models_catalog_with_sources(None, &sources);
+    assert_eq!(missing.status, CheckStatus::Pass);
+    assert!(
+        missing
+            .details
+            .iter()
+            .any(|d| d.contains("synced catalog cache: not found"))
+    );
+
+    std::fs::write(
+        &cache_path,
+        indoc! {r#"
+            [[models]]
+            id = "acme-pro-1"
+            provider_wire = "openai"
+            context_window = 128000
+            max_output_tokens = 16384
+        "#},
+    )
+    .expect("write cache");
+
+    let present = check_models_catalog_with_sources(None, &sources);
+    assert_eq!(present.status, CheckStatus::Pass);
+    assert!(
+        present
+            .details
+            .iter()
+            .any(|d| d.contains(&format!("synced catalog cache: {}", cache_path.display())))
+    );
 }
 
 #[test]

@@ -2,13 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
+use ox_core::catalog::{CatalogSources, ModelCatalog};
 use ox_core::config::{
     Config, ConfigError, LoadedConfig, PackageOrigin, ProviderConfig, VersionCompatibility,
 };
 
 use super::{CheckStatus, DiagnosticCheck};
 use crate::runtime::{
-    ConfigSource, is_empty_dir_fallback, load_model_catalog, project_catalog_path,
+    ConfigSource, catalog_sources, format_catalog_error, is_empty_dir_fallback,
     resolve_config_source, user_catalog_path_from_config,
 };
 
@@ -188,7 +189,15 @@ pub(super) fn check_models_catalog(
     project_root: Option<&Path>,
 ) -> DiagnosticCheck {
     let user_path = user_catalog_path_from_config(config_path);
-    match load_model_catalog(user_path.as_deref(), project_root) {
+    let sources = catalog_sources(user_path.as_deref(), project_root);
+    check_models_catalog_with_sources(loaded_config, &sources)
+}
+
+pub(super) fn check_models_catalog_with_sources(
+    loaded_config: Option<&LoadedConfig>,
+    sources: &CatalogSources,
+) -> DiagnosticCheck {
+    match ModelCatalog::load_layers(sources) {
         Ok(catalog) => {
             if let Some(loaded) = loaded_config
                 && let Err(err) = catalog.validate_model_configs(&loaded.config.models)
@@ -197,14 +206,24 @@ pub(super) fn check_models_catalog(
                     name: "models_catalog".to_owned(),
                     status: CheckStatus::Fail,
                     summary: "invalid model extends reference".to_owned(),
-                    details: vec![err.to_string()],
+                    details: vec![format_catalog_error(&err, sources)],
                 };
             }
             let mut details = Vec::new();
-            if let Some(path) = user_path.filter(|p| p.is_file()) {
+            if let Some(cache_path) = &sources.cache_path {
+                if cache_path.is_file() {
+                    details.push(format!("synced catalog cache: {}", cache_path.display()));
+                } else {
+                    details.push(format!(
+                        "synced catalog cache: not found ({}, run `/models sync` to populate)",
+                        cache_path.display()
+                    ));
+                }
+            }
+            if let Some(path) = sources.user_path.as_deref().filter(|p| p.is_file()) {
                 details.push(format!("user catalog: {}", path.display()));
             }
-            if let Some(project_path) = project_catalog_path(project_root).filter(|p| p.is_file()) {
+            if let Some(project_path) = sources.project_path.as_deref().filter(|p| p.is_file()) {
                 details.push(format!("project catalog: {}", project_path.display()));
             }
             DiagnosticCheck {
@@ -218,7 +237,7 @@ pub(super) fn check_models_catalog(
             name: "models_catalog".to_owned(),
             status: CheckStatus::Fail,
             summary: "failed to load model catalog".to_owned(),
-            details: vec![err.to_string()],
+            details: vec![format_catalog_error(&err, sources)],
         },
     }
 }
