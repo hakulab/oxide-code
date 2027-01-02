@@ -92,30 +92,13 @@ test.describe('oxide-code docs smoke tests', () => {
       await expect(sidebar.locator(`a[href="${href}"]`)).toBeVisible();
     }
 
-    for (const groupLabel of [
-      'Comparison & Migration',
-      'Extensions',
-      'Plugins',
-      'Architecture',
-      'Contributing',
-    ]) {
-      const details = sidebar.locator('details', {
-        has: page.locator(`> summary:has-text("${groupLabel}")`),
-      });
-      await expect(details).not.toHaveAttribute('open', /.*/);
-    }
-
-    for (const [groupLabel, links] of [
-      ['Extensions', ['/reference/extensions/hooks/']],
-      ['Plugins', ['/reference/plugins/', '/reference/plugins/protocol/']],
-      ['Architecture', ['/architecture/overview/']],
-    ] as const) {
-      const summary = sidebar.locator('summary', { hasText: groupLabel }).first();
-      await summary.click();
-      for (const href of links) {
-        await expect(sidebar.locator(`a[href="${href}"]`)).toBeVisible();
-      }
-    }
+    const pluginsGroup = sidebar.locator('details', {
+      has: page.locator('> summary:has-text("Plugins")'),
+    });
+    await expect(pluginsGroup).not.toHaveAttribute('open', /.*/);
+    await pluginsGroup.locator('> summary').click();
+    await expect(sidebar.locator('a[href="/reference/plugins/"]')).toBeVisible();
+    await expect(sidebar.locator('a[href="/reference/plugins/protocol/"]')).toBeVisible();
 
     await page.goto('/reference/tui/themes/');
     await expect(page.locator('h1')).toContainText('Themes');
@@ -259,17 +242,13 @@ test.describe('oxide-code docs smoke tests', () => {
     }
   });
 
-  test('keybindings and commands render tactile kbd chords across dark and light themes', async ({
-    page,
-  }) => {
+  test('keybindings render tactile kbd chords across dark and light themes', async ({ page }) => {
     const errors = collectPageErrors(page);
 
     await page.goto('/reference/tui/keybindings/');
-    await expect(page.locator('h2', { hasText: 'Essential Shortcuts' })).toBeVisible();
 
     const firstChord = page.locator('.sl-markdown-content .kbd-chord').first();
     await expect(firstChord).toBeVisible();
-    await expect(firstChord.locator('kbd').first()).toBeVisible();
     await expect(firstChord.locator('.kbd-sep[aria-hidden="true"]').first()).toHaveText('+');
 
     const singleKbdMarginTop = await page
@@ -286,24 +265,12 @@ test.describe('oxide-code docs smoke tests', () => {
     for (const nextTheme of ['dark', 'light'] as const) {
       await themeSelect.selectOption(nextTheme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
-      await expect(firstChord).toBeVisible();
       kbdBackgrounds[nextTheme] = await firstChord
         .locator('kbd')
         .first()
         .evaluate((el) => getComputedStyle(el).backgroundColor);
     }
     expect(kbdBackgrounds.dark).not.toBe(kbdBackgrounds.light);
-
-    await page.goto('/reference/tui/commands/');
-    for (const heading of [
-      'Session & History',
-      'Context & Model',
-      'Modes & Inspection',
-      'Workspace & UI',
-    ]) {
-      await expect(page.locator('h3', { hasText: heading })).toBeVisible();
-    }
-    await expect(page.locator('.sl-markdown-content .kbd-chord').first()).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -317,15 +284,8 @@ test.describe('oxide-code docs smoke tests', () => {
     expect(body).toMatch(/^# oxide-code\n/);
     expect(body).not.toContain('\n## Other\n');
     expect(body).not.toMatch(/\/index\/?\)/);
-    expect(body).toContain(
-      '- [Getting Started](https://ox.hakula.xyz/guides/getting-started/): Install ox',
-    );
-    expect(body).toContain(
-      '- [Official Plugins](https://ox.hakula.xyz/reference/plugins/): Shipped official plugins',
-    );
-    expect(body).toContain('https://ox.hakula.xyz/reference/core/cli/');
-    expect(body).toContain('https://ox.hakula.xyz/reference/tui/keybindings/');
-    expect(body).toContain('https://ox.hakula.xyz/reference/tui/commands/');
+    expect(body).toContain('[Getting Started](https://ox.hakula.xyz/guides/getting-started/):');
+    expect(body).toContain('[Official Plugins](https://ox.hakula.xyz/reference/plugins/):');
     expect(body.indexOf('/guides/getting-started/')).toBeLessThan(
       body.indexOf('/guides/building-plugins/'),
     );

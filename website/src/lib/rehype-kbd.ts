@@ -28,35 +28,6 @@ export function rehypeKbd(): (tree: HastNode) => void {
   };
 }
 
-/**
- * Split a chord string like `Ctrl+Shift+P` into keycap tokens while preserving single keys
- * (`Esc`, `+`) and trailing literal `+` keys (`Ctrl++`).
- */
-export function splitChord(raw: string): string[] {
-  if (raw.length === 0) {
-    return [];
-  }
-
-  const parts: string[] = [];
-  let current = '';
-
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '+' && current.length > 0 && i < raw.length - 1) {
-      parts.push(current);
-      current = '';
-    } else if (ch !== undefined) {
-      current += ch;
-    }
-  }
-
-  if (current.length > 0) {
-    parts.push(current);
-  }
-
-  return parts;
-}
-
 function transformNode(node: HastNode): void {
   if (
     !hasChildren(node) ||
@@ -76,11 +47,10 @@ function transformNode(node: HastNode): void {
     }
 
     if (isRaw(child) && OPEN_KBD_RE.test(child.value)) {
-      const closingIndex = findClosingRawKbd(children, i + 1);
-      if (closingIndex !== -1) {
-        const text = collectTextValues(children, i + 1, closingIndex);
-        nextChildren.push(buildKbdNode(text));
-        i = closingIndex;
+      const triple = readRawKbdTriple(children, i + 1);
+      if (triple) {
+        nextChildren.push(buildKbdNode(triple.text));
+        i = triple.end;
         mutated = true;
         continue;
       }
@@ -118,34 +88,31 @@ function transformNode(node: HastNode): void {
   }
 }
 
-function findClosingRawKbd(children: readonly HastNode[], start: number): number {
-  let i = start;
-  while (i < children.length) {
+function readRawKbdTriple(
+  children: readonly HastNode[],
+  start: number,
+): { text: string; end: number } | undefined {
+  let text = '';
+  for (let i = start; i < children.length; i++) {
     const node = children[i];
     if (!node) {
-      return -1;
+      return undefined;
     }
     if (isText(node)) {
-      i++;
+      text += node.value;
       continue;
     }
     if (isRaw(node) && CLOSE_KBD_RE.test(node.value)) {
-      return i > start ? i : -1;
+      return i > start
+        ? {
+            text,
+            end: i,
+          }
+        : undefined;
     }
-    return -1;
+    return undefined;
   }
-  return -1;
-}
-
-function collectTextValues(children: readonly HastNode[], start: number, end: number): string {
-  let text = '';
-  for (let i = start; i < end; i++) {
-    const node = children[i];
-    if (node && isText(node)) {
-      text += node.value;
-    }
-  }
-  return text;
+  return undefined;
 }
 
 function expandInlineRawKbd(raw: string): HastNode[] | undefined {
@@ -239,6 +206,27 @@ function buildChordIfMultiple(text: string): HastElement | undefined {
     },
     children,
   };
+}
+
+function splitChord(raw: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '+' && current.length > 0 && i < raw.length - 1) {
+      parts.push(current);
+      current = '';
+    } else if (ch !== undefined) {
+      current += ch;
+    }
+  }
+
+  if (current.length > 0) {
+    parts.push(current);
+  }
+
+  return parts;
 }
 
 function kbdElement(value: string): HastElement {

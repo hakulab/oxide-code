@@ -1,351 +1,117 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { rehypeKbd, splitChord } from './rehype-kbd.ts';
+import type { HastElement, HastNode, HastRaw, HastText } from './hast.ts';
+import { rehypeKbd } from './rehype-kbd.ts';
 
 await describe('rehypeKbd', async () => {
-  const transform = rehypeKbd();
-
-  await it('splits chord syntax inside raw-node triples', () => {
-    const tree = {
-      type: 'root',
-      children: [
-        {
-          type: 'element',
-          tagName: 'p',
-          properties: {},
-          children: [
-            { type: 'raw', value: '<kbd>' },
-            { type: 'text', value: 'Ctrl+Shift+P' },
-            { type: 'raw', value: '</kbd>' },
-          ],
-        },
+  const cases: readonly { name: string; input: HastNode[]; expected: HastNode[] }[] = [
+    {
+      name: 'raw-node triple chord nested in an element',
+      input: [el('p', [raw('<kbd>'), text('Ctrl+Shift+P'), raw('</kbd>')])],
+      expected: [el('p', [chord('Ctrl', 'Shift', 'P')])],
+    },
+    {
+      name: 'single-key raw-node triple without .kbd-chord wrapper',
+      input: [raw('<kbd>'), text('Esc'), raw('</kbd>')],
+      expected: [kbd('Esc')],
+    },
+    {
+      name: 'inline raw node with multiple tags, HTML entity, and literal plus',
+      input: [raw('Press <kbd>Ctrl++</kbd>, <kbd>Ctrl+&lt;</kbd>, or <kbd>Esc</kbd>.')],
+      expected: [
+        raw('Press '),
+        chord('Ctrl', '+'),
+        raw(', '),
+        chord('Ctrl', '<'),
+        raw(', or '),
+        kbd('Esc'),
+        raw('.'),
       ],
-    };
+    },
+    {
+      name: 'parsed HAST kbd elements preserving single literal plus',
+      input: [kbd('Alt+O'), kbd('+')],
+      expected: [chord('Alt', 'O'), kbd('+')],
+    },
+  ];
 
-    transform(tree);
+  for (const { name, input, expected } of cases) {
+    await it(`transforms ${name}`, () => {
+      assert.deepStrictEqual(run(input), expected);
+    });
+  }
 
-    assert.deepStrictEqual(tree.children[0]?.children, [
-      {
-        type: 'element',
-        tagName: 'span',
-        properties: { className: ['kbd-chord'] },
-        children: [
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'Ctrl' }],
-          },
-          {
-            type: 'element',
-            tagName: 'span',
-            properties: { className: ['kbd-sep'], ariaHidden: 'true' },
-            children: [{ type: 'text', value: '+' }],
-          },
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'Shift' }],
-          },
-          {
-            type: 'element',
-            tagName: 'span',
-            properties: { className: ['kbd-sep'], ariaHidden: 'true' },
-            children: [{ type: 'text', value: '+' }],
-          },
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'P' }],
-          },
-        ],
-      },
-    ]);
-  });
-
-  await it('converts single-key raw-node triples without wrapping in .kbd-chord', () => {
-    const tree = {
-      type: 'root',
-      children: [
-        { type: 'raw', value: '<kbd>' },
-        { type: 'text', value: 'Esc' },
-        { type: 'raw', value: '</kbd>' },
-      ],
-    };
-
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, [
-      {
-        type: 'element',
-        tagName: 'kbd',
-        properties: {},
-        children: [{ type: 'text', value: 'Esc' }],
-      },
-    ]);
-  });
-
-  await it('handles single raw nodes containing literal plus chords', () => {
-    const tree = {
-      type: 'root',
-      children: [{ type: 'raw', value: '<kbd>Ctrl++</kbd>' }],
-    };
-
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, [
-      {
-        type: 'element',
-        tagName: 'span',
-        properties: { className: ['kbd-chord'] },
-        children: [
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'Ctrl' }],
-          },
-          {
-            type: 'element',
-            tagName: 'span',
-            properties: { className: ['kbd-sep'], ariaHidden: 'true' },
-            children: [{ type: 'text', value: '+' }],
-          },
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: '+' }],
-          },
-        ],
-      },
-    ]);
-  });
-
-  await it('expands mixed inline raw nodes containing multiple kbd tags', () => {
-    const tree = {
-      type: 'root',
-      children: [{ type: 'raw', value: 'Press <kbd>Ctrl+C</kbd> or <kbd>Esc</kbd>.' }],
-    };
-
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, [
-      { type: 'raw', value: 'Press ' },
-      {
-        type: 'element',
-        tagName: 'span',
-        properties: { className: ['kbd-chord'] },
-        children: [
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'Ctrl' }],
-          },
-          {
-            type: 'element',
-            tagName: 'span',
-            properties: { className: ['kbd-sep'], ariaHidden: 'true' },
-            children: [{ type: 'text', value: '+' }],
-          },
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'C' }],
-          },
-        ],
-      },
-      { type: 'raw', value: ' or ' },
-      {
-        type: 'element',
-        tagName: 'kbd',
-        properties: {},
-        children: [{ type: 'text', value: 'Esc' }],
-      },
-      { type: 'raw', value: '.' },
-    ]);
-  });
-
-  await it('decodes HTML character references inside inline raw kbd tags', () => {
-    const tree = {
-      type: 'root',
-      children: [{ type: 'raw', value: '<div><kbd>Ctrl+&lt;</kbd></div>' }],
-    };
-
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, [
-      { type: 'raw', value: '<div>' },
-      {
-        type: 'element',
-        tagName: 'span',
-        properties: { className: ['kbd-chord'] },
-        children: [
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'Ctrl' }],
-          },
-          {
-            type: 'element',
-            tagName: 'span',
-            properties: { className: ['kbd-sep'], ariaHidden: 'true' },
-            children: [{ type: 'text', value: '+' }],
-          },
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: '<' }],
-          },
-        ],
-      },
-      { type: 'raw', value: '</div>' },
-    ]);
-  });
-
-  await it('splits parsed HAST kbd elements and preserves single literal plus', () => {
-    const tree = {
-      type: 'root',
-      children: [
-        {
-          type: 'element',
-          tagName: 'kbd',
-          properties: {},
-          children: [{ type: 'text', value: 'Alt+O' }],
-        },
-        {
-          type: 'element',
-          tagName: 'kbd',
-          properties: {},
-          children: [{ type: 'text', value: '+' }],
-        },
-      ],
-    };
-
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, [
-      {
-        type: 'element',
-        tagName: 'span',
-        properties: { className: ['kbd-chord'] },
-        children: [
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'Alt' }],
-          },
-          {
-            type: 'element',
-            tagName: 'span',
-            properties: { className: ['kbd-sep'], ariaHidden: 'true' },
-            children: [{ type: 'text', value: '+' }],
-          },
-          {
-            type: 'element',
-            tagName: 'kbd',
-            properties: {},
-            children: [{ type: 'text', value: 'O' }],
-          },
-        ],
-      },
-      {
-        type: 'element',
-        tagName: 'kbd',
-        properties: {},
-        children: [{ type: 'text', value: '+' }],
-      },
-    ]);
-  });
-
-  await it('leaves unmatched, empty, attributed, and non-text kbd nodes untouched', () => {
-    const unmatched = [
-      { type: 'raw', value: '<kbd>' },
-      { type: 'text', value: 'Ctrl+C' },
+  await it('leaves non-kbd, unmatched, empty, attributed, and nested kbd nodes untouched', () => {
+    const input: HastNode[] = [
+      el('code', [text('Ctrl+Shift+P')]),
+      raw('<kbd>'),
+      text('Ctrl+C'),
+      raw('<kbd>'),
+      raw('</kbd>'),
+      raw('<kbd class="custom">Ctrl+C</kbd>'),
+      el('kbd', [el('span', [text('Ctrl+C')])]),
     ];
-    const emptyRaw = [
-      { type: 'raw', value: '<kbd>' },
-      { type: 'raw', value: '</kbd>' },
-    ];
-    const attributed = { type: 'raw', value: '<kbd class="custom">Ctrl+C</kbd>' };
-    const nestedKbd = {
-      type: 'element',
-      tagName: 'kbd',
-      properties: {},
-      children: [
-        {
-          type: 'element',
-          tagName: 'span',
-          properties: {},
-          children: [{ type: 'text', value: 'Ctrl+C' }],
-        },
-      ],
-    };
-    const tree = {
-      type: 'root',
-      children: [...unmatched, ...emptyRaw, attributed, nestedKbd],
-    };
+    const expected = structuredClone(input);
 
-    const expected = structuredClone(tree.children);
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, expected);
+    assert.deepStrictEqual(run(input), expected);
   });
 
   await it('is idempotent when run twice over transformed chords', () => {
-    const tree = {
-      type: 'root',
-      children: [{ type: 'raw', value: '<kbd>Ctrl+Shift+P</kbd>' }],
-    };
+    const once = run([raw('<kbd>Ctrl+Shift+P</kbd>')]);
+    const expected = structuredClone(once);
 
-    transform(tree);
-    const afterFirst = structuredClone(tree.children);
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, afterFirst);
-  });
-
-  await it('leaves non-kbd elements untouched', () => {
-    const codeNode = {
-      type: 'element',
-      tagName: 'code',
-      properties: {},
-      children: [{ type: 'text', value: 'Ctrl+Shift+P' }],
-    };
-    const tree = {
-      type: 'root',
-      children: [codeNode],
-    };
-
-    transform(tree);
-
-    assert.deepStrictEqual(tree.children, [codeNode]);
+    assert.deepStrictEqual(run(once), expected);
   });
 });
 
-await describe('splitChord', async () => {
-  const cases = [
-    { input: 'Esc', expected: ['Esc'] },
-    { input: '+', expected: ['+'] },
-    { input: 'Ctrl+C', expected: ['Ctrl', 'C'] },
-    { input: 'Ctrl+Shift+P', expected: ['Ctrl', 'Shift', 'P'] },
-    { input: 'Ctrl++', expected: ['Ctrl', '+'] },
-    { input: 'Ctrl+Shift++', expected: ['Ctrl', 'Shift', '+'] },
-    { input: 'Ctrl+Shift+-', expected: ['Ctrl', 'Shift', '-'] },
-    { input: 'Ctrl+_', expected: ['Ctrl', '_'] },
-  ] as const;
+function run(children: HastNode[]): HastNode[] {
+  const tree = {
+    type: 'root',
+    children,
+  };
+  rehypeKbd()(tree);
+  return tree.children;
+}
 
-  for (const { input, expected } of cases) {
-    await it(`splits "${input}"`, () => {
-      assert.deepStrictEqual(splitChord(input), [...expected]);
-    });
-  }
-});
+function el(tagName: string, children: HastNode[]): HastElement {
+  return {
+    type: 'element',
+    tagName,
+    properties: {},
+    children,
+  };
+}
+
+function raw(value: string): HastRaw {
+  return { type: 'raw', value };
+}
+
+function text(value: string): HastText {
+  return { type: 'text', value };
+}
+
+function kbd(value: string): HastElement {
+  return el('kbd', [text(value)]);
+}
+
+function chord(...keys: string[]): HastElement {
+  const sep: HastElement = {
+    type: 'element',
+    tagName: 'span',
+    properties: {
+      className: ['kbd-sep'],
+      ariaHidden: 'true',
+    },
+    children: [text('+')],
+  };
+
+  return {
+    type: 'element',
+    tagName: 'span',
+    properties: {
+      className: ['kbd-chord'],
+    },
+    children: keys.flatMap((key, index) => (index > 0 ? [sep, kbd(key)] : [kbd(key)])),
+  };
+}
