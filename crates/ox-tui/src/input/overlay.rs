@@ -27,7 +27,6 @@ pub enum PaletteTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectItem {
-    pub id: String,
     pub label: String,
     pub description: Option<String>,
     pub shortcut: Option<String>,
@@ -36,14 +35,18 @@ pub struct SelectItem {
 
 impl SelectItem {
     #[must_use]
-    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+    pub fn new(label: impl Into<String>) -> Self {
         Self {
-            id: id.into(),
             label: label.into(),
             description: None,
             shortcut: None,
             group: None,
         }
+    }
+
+    #[must_use]
+    pub const fn is_structured(&self) -> bool {
+        self.description.is_some() || self.shortcut.is_some() || self.group.is_some()
     }
 
     #[must_use]
@@ -67,13 +70,7 @@ impl SelectItem {
 
 impl From<String> for SelectItem {
     fn from(label: String) -> Self {
-        Self {
-            id: label.clone(),
-            label,
-            description: None,
-            shortcut: None,
-            group: None,
-        }
+        Self::new(label)
     }
 }
 
@@ -763,9 +760,7 @@ fn filter_select_items_indexed<'a>(
             if label_lower.contains(&needle) {
                 return true;
             }
-            let structured =
-                item.description.is_some() || item.shortcut.is_some() || item.group.is_some();
-            if structured {
+            if item.is_structured() {
                 if !query_bare.is_empty() && (!slash_prefixed || label_lower.starts_with('/')) {
                     let bare_label = label_lower.strip_prefix('/').unwrap_or(&label_lower);
                     if is_subsequence(bare_label, query_bare) {
@@ -1595,14 +1590,14 @@ mod tests {
     #[test]
     fn structured_select_filters_navigates_and_supports_custom_values() {
         let items = vec![
-            SelectItem::new("cmd:help", "/help")
+            SelectItem::new("/help")
                 .with_description("Show available slash commands and keybindings")
                 .with_group("Commands"),
-            SelectItem::new("act:toggle-expand", "toggle-expand")
+            SelectItem::new("toggle-expand")
                 .with_description("Toggle expanded thinking and tool output")
                 .with_shortcut("Ctrl+O")
                 .with_group("Actions"),
-            SelectItem::new("act:clear-screen", "clear-screen")
+            SelectItem::new("clear-screen")
                 .with_description("Clear screen (keep recent turns)")
                 .with_shortcut("Ctrl+L")
                 .with_group("Actions"),
@@ -1658,10 +1653,9 @@ mod tests {
     #[test]
     fn structured_select_matches_plugin_commands_by_suffix_slash_prefix_and_fuzzy_query() {
         let items = vec![
-            SelectItem::new("cmd:ox-plugin-stats:stats", "/ox-plugin-stats:stats")
-                .with_description("Usage statistics"),
-            SelectItem::new("cmd:alpha:deploy", "/alpha:deploy").with_description("Alpha deploy"),
-            SelectItem::new("act:clear-screen", "clear-screen")
+            SelectItem::new("/ox-plugin-stats:stats").with_description("Usage statistics"),
+            SelectItem::new("/alpha:deploy").with_description("Alpha deploy"),
+            SelectItem::new("clear-screen")
                 .with_description("Clear screen")
                 .with_shortcut("Ctrl+L"),
         ];

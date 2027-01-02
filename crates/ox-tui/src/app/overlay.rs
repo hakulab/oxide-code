@@ -18,6 +18,7 @@ use ox_protocol::plugin::{
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use super::dispatch::is_plugin_allowed_action;
 use super::types::{
     ActiveOverlay, FullscreenMode, OverlayKind, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY,
     PluginLoadKind,
@@ -325,7 +326,7 @@ impl App {
                 PaletteTarget::SlashCommand(spec.name.clone())
             };
             items.push(
-                SelectItem::new(format!("cmd:{name}"), format!("{prefix}{name}"))
+                SelectItem::new(format!("{prefix}{name}"))
                     .with_description(spec.description.clone())
                     .with_group("Commands"),
             );
@@ -333,7 +334,7 @@ impl App {
         }
 
         for &action in CommandId::ALL {
-            let mut item = SelectItem::new(format!("action:{}", action.name()), action.name())
+            let mut item = SelectItem::new(action.name())
                 .with_description(action.description())
                 .with_group("Actions");
             if let Some(shortcut) = self.format_key_sequences(action) {
@@ -352,22 +353,22 @@ impl App {
     /// Presents a plugin-initiated `host/select` inline picker overlay.
     ///
     /// Replies immediately with [`HostSelectResult::cancelled`] when a permission prompt owns the
-    /// overlay slot or the caller already dropped its receiver.
-    pub fn open_host_select(
+    /// overlay slot, a fullscreen view is open, or the caller already dropped its receiver.
+    pub(crate) fn open_host_select(
         &mut self,
         params: HostSelectParams,
         reply_tx: oneshot::Sender<HostSelectResult>,
     ) {
-        if reply_tx.is_closed() || self.has_active_permission_overlay() {
+        if reply_tx.is_closed() || self.has_active_permission_overlay() || self.fullscreen.is_some()
+        {
             _ = reply_tx.send(HostSelectResult::cancelled());
             return;
         }
         let mut item_ids = Vec::with_capacity(params.items.len());
         let mut items = Vec::with_capacity(params.items.len());
         for entry in params.items {
-            item_ids.push(entry.id.clone());
+            item_ids.push(entry.id);
             items.push(SelectItem {
-                id: entry.id,
                 label: entry.label,
                 description: entry.description,
                 shortcut: entry.shortcut,
@@ -385,8 +386,12 @@ impl App {
         );
     }
 
-    /// Builds and sends the live slash-command and keymap-action catalog for `host/list_commands`.
-    pub fn handle_host_list_commands(&self, reply_tx: oneshot::Sender<HostListCommandsResult>) {
+    /// Builds and sends the live slash-command and allowlisted keymap-action catalog for
+    /// `host/list_commands`.
+    pub(crate) fn handle_host_list_commands(
+        &self,
+        reply_tx: oneshot::Sender<HostListCommandsResult>,
+    ) {
         let commands = self
             .commands
             .specs()
@@ -421,7 +426,9 @@ impl App {
 
         let actions = CommandId::ALL
             .iter()
-            .map(|&action| HostActionInfo {
+            .copied()
+            .filter(|&action| is_plugin_allowed_action(action))
+            .map(|action| HostActionInfo {
                 id: action.name().to_owned(),
                 description: action.description().to_owned(),
                 shortcut: self.format_key_sequences(action),
@@ -432,7 +439,7 @@ impl App {
     }
 
     /// Replies cancelled to any active `host/select` overlay (used on TUI teardown).
-    pub fn cancel_pending_host_select(&mut self) {
+    pub(crate) fn cancel_pending_host_select(&mut self) {
         if matches!(
             self.overlay,
             Some(ActiveOverlay {
@@ -442,6 +449,22 @@ impl App {
         ) {
             self.clear_overlay();
         }
+    }
+
+    /// Dismisses an active `host/select` overlay whose caller already cancelled or dropped its
+    /// response channel, returning `true` when an overlay was cleared.
+    pub(crate) fn prune_cancelled_host_select(&mut self) -> bool {
+        if matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::HostSelect { ref reply_tx, .. },
+                ..
+            }) if reply_tx.is_closed()
+        ) {
+            self.clear_overlay();
+            return true;
+        }
+        false
     }
 
     pub fn open_help_overlay(&mut self, initial_query: Option<&str>) {

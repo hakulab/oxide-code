@@ -84,6 +84,7 @@ pub(super) fn render_select_overlay(
     view: ListView<'_, &SelectItem>,
     placeholder: Option<&str>,
     allow_custom: bool,
+    structured: bool,
     extra_hint: Option<&str>,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
@@ -136,9 +137,6 @@ pub(super) fn render_select_overlay(
         },
         ctx,
         |visible, local_selected, inner_width, gutter_width| {
-            let structured = visible
-                .iter()
-                .any(|item| item.description.is_some() || item.shortcut.is_some());
             if structured {
                 render_two_column_rows(
                     visible,

@@ -27,7 +27,7 @@ use crate::test_support::{buffer_text, is_blank_boxed_row, line_text};
 
 #[test]
 fn fit_palette_row_hides_shortcut_then_description_then_truncates_name() {
-    let entry = SelectItem::new("cmd:clear", "/clear")
+    let entry = SelectItem::new("/clear")
         .with_description("Clear transcript")
         .with_shortcut("Ctrl+L");
     let render = |width: usize| -> String {
@@ -803,7 +803,7 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
 }
 
 #[test]
-fn empty_select_and_palette_omit_enter_hint_and_prefill_shows_enter_prefill() {
+fn select_overlay_hints_adapt_for_empty_structured_custom_and_placeholder_states() {
     let app = App::new(TEST_MODEL);
     let theme = Theme::default();
     let ctx = RenderCtx {
@@ -830,13 +830,55 @@ fn empty_select_and_palette_omit_enter_hint_and_prefill_shows_enter_prefill() {
 
     let structured_select = Overlay::select_items(
         "Command Palette",
-        vec![SelectItem::new("cmd:btw", "/btw").with_description("Ask side question")],
+        vec![SelectItem::new("/btw").with_description("Ask side question")],
     );
     let structured_h = overlay_height(&app, &structured_select, ctx, 12, false);
     let structured_text = draw_overlay_text(&app, &structured_select, ctx, 60, structured_h);
     assert!(
         structured_text.contains("Enter confirm"),
         "non-empty structured Select entry must show Enter confirm:\n{structured_text}"
+    );
+
+    let mut custom_select = Overlay::select_with_options(
+        "Custom Picker",
+        vec![SelectItem::new("Alpha").with_group("Choices")],
+        Some("Filter or type custom...".into()),
+        true,
+    );
+    let custom_empty_h = overlay_height(&app, &custom_select, ctx, 12, false);
+    let custom_empty_text = draw_overlay_text(&app, &custom_select, ctx, 60, custom_empty_h);
+    assert!(
+        custom_empty_text.contains("Filter or type custom..."),
+        "custom placeholder should render:\n{custom_empty_text}"
+    );
+    assert!(
+        custom_empty_text.contains("[Choices]"),
+        "group-only structured item should render group tag:\n{custom_empty_text}"
+    );
+    for ch in "zzz".chars() {
+        _ = custom_select.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let custom_typed_h = overlay_height(&app, &custom_select, ctx, 12, false);
+    let custom_typed_text = draw_overlay_text(&app, &custom_select, ctx, 60, custom_typed_h);
+    assert!(
+        custom_typed_text.contains("Enter submit"),
+        "allow_custom with unmatched query must show Enter submit:\n{custom_typed_text}"
+    );
+
+    let mut no_custom =
+        Overlay::select_with_options("Strict Picker", vec![SelectItem::new("Alpha")], None, false);
+    for ch in "zzz".chars() {
+        _ = no_custom.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(
+        no_custom.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        None
+    );
+    let strict_h = overlay_height(&app, &no_custom, ctx, 12, false);
+    let strict_text = draw_overlay_text(&app, &no_custom, ctx, 60, strict_h);
+    assert!(
+        !strict_text.contains("Enter submit"),
+        "allow_custom: false must omit Enter submit:\n{strict_text}"
     );
 
     let generic_select = Overlay::select("Pick item", vec!["one".into()]);

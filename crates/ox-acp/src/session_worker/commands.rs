@@ -441,7 +441,7 @@ impl SessionWorker {
         }
     }
 
-    async fn execute_plugin_command_idle(
+    pub(super) async fn execute_plugin_command_idle(
         &mut self,
         mut queued: QueuedPrompt,
         plugin_name: &str,
@@ -510,9 +510,9 @@ impl SessionWorker {
                     }
 
                     PluginCommandOutputMode::Command | PluginCommandOutputMode::Action => {
-                        let msg = format!(
-                            "Plugin command `/{plugin_name}:{command_name}` returned interactive output mode `{:?}`, which is not supported in headless ACP sessions.",
-                            output.mode
+                        let msg = format_unsupported_interactive_mode_error(
+                            Some((plugin_name, command_name)),
+                            output.mode,
                         );
                         self.finish_command_reply(&queued.reply_to, queued.id, &msg)
                             .await
@@ -602,10 +602,7 @@ impl SessionWorker {
                     }
 
                     PluginCommandOutputMode::Command | PluginCommandOutputMode::Action => {
-                        let msg = format!(
-                            "Plugin command returned interactive output mode `{:?}`, which is not supported in headless ACP sessions.",
-                            output.mode
-                        );
+                        let msg = format_unsupported_interactive_mode_error(None, output.mode);
                         _ = finish_command_reply_with_bus(
                             &event_bus,
                             &queued.reply_to,
@@ -1345,6 +1342,28 @@ async fn send_cancelled_result_with_writer(
     id: Value,
 ) -> WriteStatus {
     send_result_with_writer(writer, session_id, id, json!({ "stopReason": "cancelled" })).await
+}
+
+fn format_unsupported_interactive_mode_error(
+    target: Option<(&str, &str)>,
+    mode: PluginCommandOutputMode,
+) -> String {
+    let wire_mode = match mode {
+        PluginCommandOutputMode::Command => "command",
+        PluginCommandOutputMode::Action => "action",
+        PluginCommandOutputMode::Markdown => "markdown",
+        PluginCommandOutputMode::System => "system",
+        PluginCommandOutputMode::Prompt => "prompt",
+        PluginCommandOutputMode::None => "none",
+    };
+    match target {
+        Some((plugin, command)) => format!(
+            "Plugin command `/{plugin}:{command}` returned interactive output mode `{wire_mode}`, which is not supported in headless ACP sessions."
+        ),
+        None => format!(
+            "Plugin command returned interactive output mode `{wire_mode}`, which is not supported in headless ACP sessions."
+        ),
+    }
 }
 
 async fn finish_command_reply_with_bus(

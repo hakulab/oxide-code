@@ -600,6 +600,66 @@ async fn run_loop_forwards_dynamic_plugin_hints_into_active_hint() {
     assert_eq!(active.text, "Run /diff to inspect changes");
 }
 
+#[tokio::test]
+async fn run_loop_handles_plugin_ui_requests_for_list_commands_and_select() {
+    let (ui_tx, ui_rx) = mpsc::unbounded_channel();
+    let mut app = test_app().with_plugin_ui_receiver(ui_rx);
+
+    let (list_tx, list_rx) = tokio::sync::oneshot::channel();
+    ui_tx
+        .send(crate::PendingPluginUiRequest::ListCommands { reply_tx: list_tx })
+        .expect("send list_commands");
+
+    let (select_tx, select_rx) = tokio::sync::oneshot::channel();
+    ui_tx
+        .send(crate::PendingPluginUiRequest::Select {
+            params: ox_protocol::plugin::HostSelectParams {
+                title: "Plugin Picker".into(),
+                placeholder: None,
+                items: vec![ox_protocol::plugin::HostSelectItem {
+                    id: "cmd:help".into(),
+                    label: "/help".into(),
+                    description: Some("Show help".into()),
+                    shortcut: None,
+                    group: Some("Commands".into()),
+                }],
+                allow_custom: false,
+                session_id: None,
+            },
+            reply_tx: select_tx,
+        })
+        .expect("send select");
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let sent_enter = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sent_enter_cb = Arc::clone(&sent_enter);
+    let backend = QuitOnRenderBackend::new(80, 14, tx.clone(), move |text| {
+        if text.contains("Plugin Picker")
+            && !sent_enter_cb.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            _ = tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+            return false;
+        }
+        sent_enter_cb.load(std::sync::atomic::Ordering::SeqCst) && !text.contains("Plugin Picker")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should process plugin UI requests")
+    .expect("run_loop should succeed");
+
+    let catalog = list_rx.await.expect("list_commands reply");
+    assert!(catalog.commands.iter().any(|cmd| cmd.name == "compact"));
+    let selected = select_rx.await.expect("select reply");
+    assert_eq!(selected.selected_id.as_deref(), Some("cmd:help"));
+    assert!(!selected.cancelled);
+}
+
 #[test]
 fn draw_synchronized_wraps_frame_in_dec_2026_sequences() {
     struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);

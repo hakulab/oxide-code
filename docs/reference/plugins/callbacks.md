@@ -383,10 +383,10 @@ Response:
 
 ## `host/select`
 
-Presents an interactive single-choice filterable picker overlay in TUI hosts without exposing terminal widget trees on the wire. While `host/select` (or `host/ask_permission`) awaits human input, the host pauses the active RPC timeout clock and resumes it once the callback returns.
+Presents an interactive single-choice filterable picker overlay in standalone (`--no-daemon`) TUI hosts without exposing terminal widget trees on the wire. While `host/select` (or `host/ask_permission`) awaits human input, the host pauses the active RPC timeout clock and resumes it once the callback returns.
 
-- **TUI hosts**: Renders using the unified inline `Overlay::Select` picker above the input box. Dismissing with `Esc` returns `cancelled: true`, and setting `allow_custom: true` lets the user submit free-text input in `custom_value` when no item matches.
-- **Non-TUI hosts (headless / ACP)**: Returns `{ "cancelled": true, "unsupported": true }` cleanly.
+- **Standalone TUI hosts (`--no-daemon`)**: Renders an inline filterable picker above the input box. Dismissing with `Esc` returns `cancelled: true`, and setting `allow_custom: true` lets the user submit free-text input in `custom_value` when no item matches.
+- **Daemon-attached TUI, headless, and ACP hosts**: Returns `{ "cancelled": true, "unsupported": true }` cleanly.
 
 Request:
 
@@ -397,8 +397,6 @@ Request:
   "method": "host/select",
   "params": {
     "title": "Command Palette",
-    // Optional (omitted when unset)
-    "placeholder": "Type to filter...",
     "items": [
       {
         "id": "cmd:compact",
@@ -409,6 +407,8 @@ Request:
         "group": "Commands"
       }
     ],
+    // Optional (omitted when unset)
+    "placeholder": "Type to filter...",
     "allow_custom": false, // defaults to false, omitted when false
     "session_id": "session-1" // routes to a specific session in multi-session hosts
   }
@@ -422,11 +422,11 @@ Response:
   "jsonrpc": "2.0",
   "id": 109,
   "result": {
+    "cancelled": false,
     // Optional (omitted when unset)
     "selected_id": "cmd:compact",
     "custom_value": null,
-    "cancelled": false,
-    // Present and true on non-TUI hosts (omitted when false)
+    // Present and true on hosts without interactive picker support (omitted when false)
     "unsupported": false
   }
 }
@@ -434,7 +434,7 @@ Response:
 
 ## `host/list_commands`
 
-Returns the host's live catalog of registered slash commands (built-ins, skills, and plugin commands) and keymap actions. Accepts either `{}` or `null` for `params`.
+Returns the host's live catalog of registered slash commands (built-ins, skills, and plugin commands) and allowlisted keymap actions in standalone (`--no-daemon`) TUI hosts. Accepts either `{}` or `null` for `params`, and returns an empty `commands` array when no UI catalog handler is attached (such as daemon-attached TUI, headless, or ACP hosts).
 
 Request:
 

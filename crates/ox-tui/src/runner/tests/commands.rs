@@ -3359,31 +3359,6 @@ fn profile_switching_fixture(cwd: &std::path::Path) -> (Agent, Arc<ConfigModelRe
     (agent, resolver)
 }
 
-fn palette_plugin_outcome(
-    mode: PluginCommandOutputMode,
-    content: &str,
-    recursion_depth: u8,
-) -> PluginCommandOutcome {
-    PluginCommandOutcome {
-        plugin: "launcher".into(),
-        command: "palette".into(),
-        args: String::new(),
-        viewport: (100, 24),
-        resize_generation: None,
-        recursion_depth,
-        parsed_view: None,
-        refreshed_prompt_sections: None,
-        result: Ok(PluginCommandOutput {
-            content: content.into(),
-            description: None,
-            mode,
-            view: None,
-            manifest: None,
-            context_tags: Vec::new(),
-        }),
-    }
-}
-
 #[tokio::test]
 async fn apply_plugin_command_outcome_handles_none_action_and_palette_fallback() {
     let mut app = App::new(TEST_MODEL);
@@ -3404,7 +3379,7 @@ async fn apply_plugin_command_outcome_handles_none_action_and_palette_fallback()
     assert_eq!(app.entries(), []);
     assert!(app.overlay().is_none());
 
-    // `mode: "action"` executes allowlisted actions and rejects disallowed or unknown actions.
+    // `mode: "action"` executes allowlisted actions and enqueues returned `AppAction`s.
     assert!(!app.expanded());
     apply_plugin_command_outcome(
         &mut app,
@@ -3416,6 +3391,17 @@ async fn apply_plugin_command_outcome_handles_none_action_and_palette_fallback()
     )
     .await;
     assert!(app.expanded());
+
+    apply_plugin_command_outcome(
+        &mut app,
+        palette_plugin_outcome(PluginCommandOutputMode::Action, "open-editor", 0),
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    assert_eq!(app.take_pending_action(), Some(AppAction::OpenEditor));
 
     for disallowed in ["quit", "open-palette", "not-a-real-action"] {
         let before = app.entries().len();
@@ -3459,11 +3445,32 @@ async fn apply_plugin_command_outcome_handles_none_action_and_palette_fallback()
 }
 
 #[tokio::test]
-async fn apply_plugin_command_outcome_handles_command_prefix_and_recursion_limit() {
-    let mut app = App::new(TEST_MODEL);
+async fn apply_plugin_command_outcome_handles_command_prefix_enqueuing_and_recursion_limit() {
+    let mut manifest = ox_core::plugin::PluginManifest::new("launcher", "0.1.0");
+    manifest.commands = vec![PluginCommand {
+        name: "nested".into(),
+        description: "Nested command".into(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+        inline_trigger: None,
+    }];
+    let client = Arc::new(
+        ox_core::test_support::ScriptedPlugin::new(manifest)
+            .on_request("command/invoke", |_| {
+                ox_core::test_support::ScriptedReply::Result(serde_json::json!({
+                    "content": "nested ok",
+                    "mode": "system",
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    );
+
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![Arc::clone(&client)]);
     let mut active_turn = ActiveTurn::default();
     let mut host = TestHost::<TestBackend>::default();
-    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (bg_tx, mut bg_rx) = tokio::sync::mpsc::unbounded_channel();
 
     // Missing leading `/` is rejected.
     apply_plugin_command_outcome(
@@ -3496,15 +3503,62 @@ async fn apply_plugin_command_outcome_handles_command_prefix_and_recursion_limit
         Some(TranscriptEntry::System(msg)) if msg.contains("recursion limit")
     ));
 
-    // Valid `/help` at depth 0 dispatches cleanly.
+    // Valid built-in command returning an `AppAction` enqueues it on `app`.
     apply_plugin_command_outcome(
         &mut app,
-        palette_plugin_outcome(PluginCommandOutputMode::Command, "/help", 0),
+        palette_plugin_outcome(PluginCommandOutputMode::Command, "/peers", 0),
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut host,
         &bg_tx,
     )
     .await;
-    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
+    assert_eq!(app.take_pending_action(), Some(AppAction::ListPeers));
+
+    // Depth-0 `Command` targeting a plugin command spawns with `recursion_depth == 1`.
+    apply_plugin_command_outcome(
+        &mut app,
+        palette_plugin_outcome(PluginCommandOutputMode::Command, "/launcher:nested", 0),
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), bg_rx.recv())
+        .await
+        .expect("nested plugin outcome should arrive")
+        .expect("bg channel open");
+    let BackgroundEvent::PluginCommand(nested) = event else {
+        panic!("expected PluginCommand event");
+    };
+    assert_eq!(nested.command, "nested");
+    assert_eq!(nested.recursion_depth, 1);
+
+    _ = client.shutdown().await;
+}
+
+fn palette_plugin_outcome(
+    mode: PluginCommandOutputMode,
+    content: &str,
+    recursion_depth: u8,
+) -> PluginCommandOutcome {
+    PluginCommandOutcome {
+        plugin: "launcher".into(),
+        command: "palette".into(),
+        args: String::new(),
+        viewport: (100, 24),
+        resize_generation: None,
+        recursion_depth,
+        parsed_view: None,
+        refreshed_prompt_sections: None,
+        result: Ok(PluginCommandOutput {
+            content: content.into(),
+            description: None,
+            mode,
+            view: None,
+            manifest: None,
+            context_tags: Vec::new(),
+        }),
+    }
 }

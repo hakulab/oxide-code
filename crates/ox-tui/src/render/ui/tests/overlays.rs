@@ -815,7 +815,7 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
     app.open_overlay(Overlay::select_items(
         "Commands",
         vec![
-            SelectItem::new("cmd:help", "/pal\x1b[31m\tcmd\x1b[0m")
+            SelectItem::new("/pal\x1b[31m\tcmd\x1b[0m")
                 .with_description("pal\x1b]0;pwn\x07\tdesc")
                 .with_shortcut("Ctrl+P\x1b[32m"),
         ],
@@ -1049,8 +1049,8 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
     palette_app.open_overlay(Overlay::select_items(
         "Command Palette",
         vec![
-            SelectItem::new("cmd:help", "/help").with_description("Show help"),
-            SelectItem::new("cmd:clear", "/clear").with_description("Clear transcript"),
+            SelectItem::new("/help").with_description("Show help"),
+            SelectItem::new("/clear").with_description("Clear transcript"),
         ],
     ));
     let (pbuf, p_empty_cursor) = render_frame(&palette_app, 80, 16);
@@ -1581,8 +1581,8 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool)> {
             Overlay::select_items(
                 "Commands",
                 vec![
-                    SelectItem::new("cmd:help", "/help").with_description("Show help"),
-                    SelectItem::new("cmd:clear", "/clear").with_description("Clear transcript"),
+                    SelectItem::new("/help").with_description("Show help"),
+                    SelectItem::new("/clear").with_description("Clear transcript"),
                 ],
             ),
             false,

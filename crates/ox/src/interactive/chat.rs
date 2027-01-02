@@ -620,6 +620,44 @@ fn wire_standalone_enqueue_prompt(
     )));
 }
 
+fn standalone_enqueue_prompt_handler(
+    session_id_handle: Arc<RwLock<Option<String>>>,
+    mailbox: Arc<AgentMailbox>,
+    root_busy: Arc<AtomicBool>,
+) -> EnqueuePromptHandler {
+    Arc::new(
+        move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
+            let session_id_handle = Arc::clone(&session_id_handle);
+            let mailbox = Arc::clone(&mailbox);
+            let root_busy = Arc::clone(&root_busy);
+            Box::pin(async move {
+                let active_session_id = read_unpoisoned(&session_id_handle).clone();
+                if params.session_id != active_session_id {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                }
+
+                let steer = root_busy.load(Ordering::Acquire) && params.steer_if_busy;
+                if !steer && !params.wake_if_idle {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                }
+
+                let source = params.source.unwrap_or_else(|| "plugin".to_owned());
+                let delivery_result = if steer {
+                    mailbox.send(source, ROOT_PEER_ID, params.prompt)
+                } else {
+                    mailbox.send_without_steering(source, ROOT_PEER_ID, params.prompt)
+                };
+                match delivery_result {
+                    Ok(_) if steer => Ok(EnqueueDelivery::QueuedSteering),
+                    Ok(_) => Ok(EnqueueDelivery::StartedTurn),
+                    Err(MailboxError::UnknownPeer(_)) => Ok(EnqueueDelivery::SessionNotFound),
+                    Err(err) => Err(err.to_string()),
+                }
+            })
+        },
+    )
+}
+
 fn wire_standalone_plugin_ui(
     host_callback: &WorkspaceHostCallback,
     ui_tx: mpsc::UnboundedSender<PendingPluginUiRequest>,
@@ -674,44 +712,6 @@ fn standalone_host_list_commands_handler(
                     return Ok(HostListCommandsResult::default());
                 }
                 Ok(reply_rx.await.unwrap_or_default())
-            })
-        },
-    )
-}
-
-fn standalone_enqueue_prompt_handler(
-    session_id_handle: Arc<RwLock<Option<String>>>,
-    mailbox: Arc<AgentMailbox>,
-    root_busy: Arc<AtomicBool>,
-) -> EnqueuePromptHandler {
-    Arc::new(
-        move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
-            let session_id_handle = Arc::clone(&session_id_handle);
-            let mailbox = Arc::clone(&mailbox);
-            let root_busy = Arc::clone(&root_busy);
-            Box::pin(async move {
-                let active_session_id = read_unpoisoned(&session_id_handle).clone();
-                if params.session_id != active_session_id {
-                    return Ok(EnqueueDelivery::SessionNotFound);
-                }
-
-                let steer = root_busy.load(Ordering::Acquire) && params.steer_if_busy;
-                if !steer && !params.wake_if_idle {
-                    return Ok(EnqueueDelivery::SessionNotFound);
-                }
-
-                let source = params.source.unwrap_or_else(|| "plugin".to_owned());
-                let delivery_result = if steer {
-                    mailbox.send(source, ROOT_PEER_ID, params.prompt)
-                } else {
-                    mailbox.send_without_steering(source, ROOT_PEER_ID, params.prompt)
-                };
-                match delivery_result {
-                    Ok(_) if steer => Ok(EnqueueDelivery::QueuedSteering),
-                    Ok(_) => Ok(EnqueueDelivery::StartedTurn),
-                    Err(MailboxError::UnknownPeer(_)) => Ok(EnqueueDelivery::SessionNotFound),
-                    Err(err) => Err(err.to_string()),
-                }
             })
         },
     )
@@ -1216,20 +1216,25 @@ mod tests {
     use std::sync::{Arc, Mutex, RwLock};
 
     use indoc::{formatdoc, indoc};
-    use ox_core::agent::{Agent, AgentConfig};
+    use ox_core::agent::{Agent, AgentConfig, CancellationToken};
     use ox_core::client::{AuthPluginRegistry, Wire};
     use ox_core::config::{AgentProfile, Config};
     use ox_core::mailbox::ROOT_PEER_ID;
-    use ox_core::plugin::{EnqueueDelivery, HostEnqueuePromptParams};
+    use ox_core::plugin::{
+        EnqueueDelivery, HostEnqueuePromptParams, HostListCommandsParams, HostListCommandsResult,
+        HostSelectParams, HostSelectResult,
+    };
     use ox_core::test_support::{ScriptedWire, TEST_MODEL};
     use ox_core::tools::{ToolContext, ToolRegistry};
     use ox_core::trust::TrustDecision;
-    use ox_tui::PluginReloader as _;
+    use ox_tui::{PendingPluginUiRequest, PluginReloader as _};
     use tempfile::TempDir;
+    use tokio::sync::mpsc;
 
     use super::{
         DaemonTuiDiscovery, build_daemon_tui_app, build_daemon_tui_app_with, init_root_mailbox,
-        standalone_enqueue_prompt_handler,
+        standalone_enqueue_prompt_handler, standalone_host_list_commands_handler,
+        standalone_host_select_handler,
     };
     use crate::test_support::write_executable;
     use crate::workspace::ProcessPluginDiscoveryEnv;
@@ -1637,5 +1642,78 @@ mod tests {
             AgentConfig::new(TEST_MODEL),
         );
         (reloader, agent, writing)
+    }
+
+    #[tokio::test]
+    async fn standalone_host_select_and_list_commands_handlers_handle_cancel_closed_and_drop() {
+        let sample_params = || HostSelectParams {
+            title: "Pick".into(),
+            placeholder: None,
+            items: Vec::new(),
+            allow_custom: false,
+            session_id: None,
+        };
+
+        // Closed `ui_tx` returns `unsupported` for `host/select` and empty for `host/list_commands`.
+        let (closed_tx, closed_rx) = mpsc::unbounded_channel();
+        drop(closed_rx);
+        let closed_select = standalone_host_select_handler(closed_tx.clone());
+        assert_eq!(
+            closed_select(sample_params(), None)
+                .await
+                .expect("closed select"),
+            HostSelectResult::unsupported()
+        );
+        let closed_list = standalone_host_list_commands_handler(closed_tx);
+        assert_eq!(
+            closed_list(HostListCommandsParams::default())
+                .await
+                .expect("closed list"),
+            HostListCommandsResult::default()
+        );
+
+        // Pre-cancelled token returns `REQUEST_CANCELLED` without sending on `ui_tx`.
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+        let select_handler = standalone_host_select_handler(ui_tx.clone());
+        let pre_cancel = CancellationToken::new();
+        pre_cancel.cancel();
+        let err = select_handler(sample_params(), Some(pre_cancel))
+            .await
+            .expect_err("pre-cancelled should error");
+        assert_eq!(err.code, ox_core::plugin::REQUEST_CANCELLED);
+        assert!(ui_rx.try_recv().is_err());
+
+        // Mid-flight cancellation returns `REQUEST_CANCELLED` and closes the `reply_tx` channel.
+        let mid_cancel = CancellationToken::new();
+        let fut = select_handler(sample_params(), Some(mid_cancel.clone()));
+        let task = tokio::spawn(fut);
+        let PendingPluginUiRequest::Select { reply_tx, .. } =
+            ui_rx.recv().await.expect("receive select request")
+        else {
+            panic!("expected Select request");
+        };
+        mid_cancel.cancel();
+        let mid_err = task
+            .await
+            .expect("join select task")
+            .expect_err("cancelled select should error");
+        assert_eq!(mid_err.code, ox_core::plugin::REQUEST_CANCELLED);
+        assert!(reply_tx.is_closed());
+
+        // Dropping `reply_tx` resolves to `cancelled`.
+        let task2 = tokio::spawn(select_handler(sample_params(), None));
+        let PendingPluginUiRequest::Select { reply_tx, .. } =
+            ui_rx.recv().await.expect("receive second select request")
+        else {
+            panic!("expected Select request");
+        };
+        drop(reply_tx);
+        assert_eq!(
+            task2
+                .await
+                .expect("join dropped select")
+                .expect("dropped reply_tx"),
+            HostSelectResult::cancelled()
+        );
     }
 }

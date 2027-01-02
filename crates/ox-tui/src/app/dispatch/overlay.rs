@@ -6,6 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
 use ox_protocol::plugin::HostSelectResult;
+use tokio::sync::oneshot;
 
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, OverlayKind, PROFILE_SWITCH_BUSY_MESSAGE,
@@ -217,7 +218,7 @@ impl App {
 
     fn complete_host_select_overlay(
         item_ids: &[String],
-        reply_tx: tokio::sync::oneshot::Sender<HostSelectResult>,
+        reply_tx: oneshot::Sender<HostSelectResult>,
         outcome: &OverlayOutcome,
     ) {
         let result = match outcome {

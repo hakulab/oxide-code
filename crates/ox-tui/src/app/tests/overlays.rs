@@ -147,7 +147,7 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
     let entry = list
         .items
         .iter()
-        .find(|entry| entry.id == format!("action:{}", CommandId::ToggleExpand.name()))
+        .find(|entry| entry.label == CommandId::ToggleExpand.name())
         .expect("toggle_expand palette entry");
     assert_eq!(entry.shortcut, None);
 }
@@ -1826,46 +1826,6 @@ fn format_permission_arguments_filters_orders_and_preserves_full_payload() {
     );
 }
 
-fn app_with_review_skill() -> App {
-    let mut app = test_app();
-    app.set_daemon_commands(vec![DaemonCommandSpec {
-        name: "skills:review".to_owned(),
-        description: "Review changes".to_owned(),
-        usage: None,
-        requires_args: false,
-        plugin_target: Some(PluginCommandTarget {
-            plugin: "skills".to_owned(),
-            command: "review".to_owned(),
-        }),
-        inline_trigger: Some("$".to_owned()),
-    }]);
-    app
-}
-
-fn left_click_at(app: &mut App, column: u16, row: u16, now: Instant) -> Option<AppAction> {
-    assert_eq!(
-        app.handle_mouse_at(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column,
-                row,
-                modifiers: KeyModifiers::NONE,
-            },
-            now,
-        ),
-        None
-    );
-    app.handle_mouse_at(
-        MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column,
-            row,
-            modifiers: KeyModifiers::NONE,
-        },
-        now,
-    )
-}
-
 #[test]
 fn host_select_handles_selection_custom_value_and_cancel() {
     let mut app = test_app();
@@ -1967,7 +1927,85 @@ fn host_select_handles_selection_custom_value_and_cancel() {
 }
 
 #[test]
-fn host_list_commands_returns_live_commands_and_keymap_actions() {
+fn host_select_guards_permission_fullscreen_displacement_cancel_and_teardown() {
+    let sample_params = || HostSelectParams {
+        title: "Pick".into(),
+        placeholder: None,
+        items: vec![HostSelectItem {
+            id: "a".into(),
+            label: "Alpha".into(),
+            description: None,
+            shortcut: None,
+            group: None,
+        }],
+        allow_custom: false,
+        session_id: None,
+    };
+
+    // Permission prompt preemption rejects host/select immediately.
+    let mut perm_app = test_app();
+    let _perm_rx = enqueue_bash_permission(&mut perm_app, "ls");
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    perm_app.open_host_select(sample_params(), tx);
+    assert_eq!(
+        rx.try_recv().expect("permission preemption reply"),
+        HostSelectResult::cancelled()
+    );
+    assert!(perm_app.has_active_permission_overlay());
+
+    // Fullscreen view open rejects host/select immediately.
+    let mut fs_app = test_app();
+    let view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
+        "title": "Stats",
+        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
+    }))
+    .expect("valid view");
+    fs_app.open_plugin_view(
+        "stats".into(),
+        "stats".into(),
+        view,
+        String::new(),
+        (80, 24),
+    );
+    let (fs_tx, mut fs_rx) = tokio::sync::oneshot::channel();
+    fs_app.open_host_select(sample_params(), fs_tx);
+    assert_eq!(
+        fs_rx.try_recv().expect("fullscreen rejection reply"),
+        HostSelectResult::cancelled()
+    );
+    assert!(fs_app.overlay().is_none());
+
+    // Replacing an active host/select cancels the previous caller.
+    let mut app = test_app();
+    let (first_tx, mut first_rx) = tokio::sync::oneshot::channel();
+    app.open_host_select(sample_params(), first_tx);
+    app.open_overlay(Overlay::info("Notice", "displaced", false));
+    assert_eq!(
+        first_rx.try_recv().expect("displacement cancel reply"),
+        HostSelectResult::cancelled()
+    );
+
+    // Teardown cancels an active host/select.
+    let (teardown_tx, mut teardown_rx) = tokio::sync::oneshot::channel();
+    app.open_host_select(sample_params(), teardown_tx);
+    app.cancel_pending_host_select();
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        teardown_rx.try_recv().expect("teardown cancel reply"),
+        HostSelectResult::cancelled()
+    );
+
+    // Dropping the caller receiver causes prune_cancelled_host_select to dismiss the overlay.
+    let (drop_tx, drop_rx) = tokio::sync::oneshot::channel();
+    app.open_host_select(sample_params(), drop_tx);
+    assert!(!app.prune_cancelled_host_select());
+    drop(drop_rx);
+    assert!(app.prune_cancelled_host_select());
+    assert!(app.overlay().is_none());
+}
+
+#[test]
+fn host_list_commands_returns_live_commands_and_allowlisted_actions() {
     let app = app_with_review_skill();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
 
@@ -1992,4 +2030,50 @@ fn host_list_commands_returns_live_commands_and_keymap_actions() {
             .iter()
             .any(|act| act.id == CommandId::ToggleExpand.name() && act.shortcut.is_some())
     );
+    assert!(
+        !catalog
+            .actions
+            .iter()
+            .any(|act| act.id == CommandId::Quit.name() || act.id == CommandId::OpenPalette.name())
+    );
+}
+
+fn app_with_review_skill() -> App {
+    let mut app = test_app();
+    app.set_daemon_commands(vec![DaemonCommandSpec {
+        name: "skills:review".to_owned(),
+        description: "Review changes".to_owned(),
+        usage: None,
+        requires_args: false,
+        plugin_target: Some(PluginCommandTarget {
+            plugin: "skills".to_owned(),
+            command: "review".to_owned(),
+        }),
+        inline_trigger: Some("$".to_owned()),
+    }]);
+    app
+}
+
+fn left_click_at(app: &mut App, column: u16, row: u16, now: Instant) -> Option<AppAction> {
+    assert_eq!(
+        app.handle_mouse_at(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            now,
+        ),
+        None
+    );
+    app.handle_mouse_at(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    )
 }

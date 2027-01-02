@@ -67,6 +67,7 @@ enum PreparedOverlayKind<'a> {
         details: &'a [String],
         filterable: bool,
         allow_custom: bool,
+        structured: bool,
         placeholder: Option<&'a str>,
         extra_hint: Option<&'static str>,
     },
@@ -107,6 +108,7 @@ impl PreparedOverlay<'_> {
                 details,
                 filterable,
                 allow_custom,
+                structured,
                 placeholder,
                 extra_hint,
             } => {
@@ -123,6 +125,7 @@ impl PreparedOverlay<'_> {
                     view,
                     placeholder,
                     allow_custom,
+                    structured,
                     extra_hint,
                     ctx,
                     chrome,
@@ -301,6 +304,7 @@ fn prepare_select_overlay<'a>(
     placeholder: Option<&'a str>,
 ) -> (u16, PreparedOverlayKind<'a>) {
     let height = searchable_list_height(items.len(), details.len(), filterable, prep.max_height);
+    let structured = list.items.iter().any(SelectItem::is_structured);
     (
         height,
         PreparedOverlayKind::Select {
@@ -312,6 +316,7 @@ fn prepare_select_overlay<'a>(
             details,
             filterable,
             allow_custom,
+            structured,
             placeholder,
             extra_hint: prep.app.is_reverse_search_overlay().then_some("Tab scope"),
         },

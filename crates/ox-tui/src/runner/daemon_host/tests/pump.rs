@@ -1710,6 +1710,7 @@ async fn runner_host_invoke_daemon_plugin_command_forwards_render_and_parses_vie
             render: Some(render.clone()),
             viewport: (104, 30),
             resize_generation: None,
+            recursion_depth: 1,
         },
         &bg_tx,
     ));
@@ -1725,6 +1726,7 @@ async fn runner_host_invoke_daemon_plugin_command_forwards_render_and_parses_vie
     assert_eq!(outcome.command, "stats");
     assert_eq!(outcome.args, "week");
     assert_eq!(outcome.viewport, (104, 30));
+    assert_eq!(outcome.recursion_depth, 1);
     let view = outcome.parsed_view.expect("parsed CachedPluginView");
     assert_eq!(view.title, "Stats");
     assert_eq!(view.active_filter.as_deref(), Some("week"));
@@ -1776,6 +1778,7 @@ async fn runner_host_invoke_daemon_plugin_command_handles_resize_refresh_error_a
             render: None,
             viewport: (120, 32),
             resize_generation: Some(9),
+            recursion_depth: 0,
         },
         &bg_tx,
     ));
@@ -1804,6 +1807,7 @@ async fn runner_host_invoke_daemon_plugin_command_handles_resize_refresh_error_a
             render: None,
             viewport: (104, 30),
             resize_generation: None,
+            recursion_depth: 0,
         },
         &bg_tx,
     ));
@@ -1828,6 +1832,7 @@ async fn runner_host_invoke_daemon_plugin_command_handles_resize_refresh_error_a
             render: None,
             viewport: (104, 30),
             resize_generation: None,
+            recursion_depth: 0,
         },
         &bg_tx,
     ));
@@ -3549,6 +3554,7 @@ async fn disconnect_drains_in_flight_call_rpc_compact_and_plugin_command() {
             render: None,
             viewport: (80, 24),
             resize_generation: None,
+            recursion_depth: 0,
         },
         &bg_tx,
     ));

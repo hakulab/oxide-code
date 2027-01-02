@@ -123,6 +123,13 @@ impl App {
         effect: CommandEffect,
     ) -> Option<AppAction> {
         if self.is_focused_on_subagent() && !is_subagent_allowed_command_effect(&effect) {
+            if matches!(
+                &effect,
+                CommandEffect::InvokePluginCommand { command, .. } if command == "palette"
+            ) {
+                self.open_palette();
+                return None;
+            }
             self.notify_root_only_action();
             return None;
         }

@@ -110,6 +110,7 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
                 render,
                 viewport,
                 resize_generation,
+                recursion_depth,
             },
             tx,
         );
