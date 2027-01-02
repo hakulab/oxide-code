@@ -772,9 +772,7 @@ impl WorkspaceRuntime {
         inputs: PluginApplyInputs<'_>,
     ) {
         self.runtime.auth_registry.sync_from_clients(clients);
-        let active_profile = inputs
-            .active_profile
-            .or_else(|| self.runtime.active_profile());
+        let active_profile = inputs.active_profile;
         let model_resolver = inputs.model_resolver.unwrap_or_else(|| {
             self.runtime
                 .build_model_resolver_for_agent(agent, &self.wire, active_profile)

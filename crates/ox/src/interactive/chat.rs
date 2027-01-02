@@ -1455,7 +1455,8 @@ mod tests {
         assert!(after_reload_sys.contains("Writing in"));
         assert!(!after_reload_sys.contains("Workspace base rules."));
 
-        // Switching to `None` clears the profile and restores base `AGENTS.md`.
+        // Switching to `None` clears the profile (including the startup profile) and restores base
+        // `AGENTS.md`, remaining cleared across a subsequent `/plugin reload`.
         let cleared = reloader
             .rewire_for_profile(&mut agent, None, None)
             .await
@@ -1464,6 +1465,17 @@ mod tests {
         let none_sys = agent.config().system.as_deref().unwrap_or_default();
         assert!(none_sys.contains("Workspace base rules."));
         assert!(!none_sys.contains("Writing in"));
+        assert!(!none_sys.contains("Coding in"));
+
+        let prepared_none = reloader
+            .prepare(false)
+            .await
+            .expect("prepare reload after none");
+        _ = reloader.apply(&mut agent, prepared_none);
+        let after_none_reload_sys = agent.config().system.as_deref().unwrap_or_default();
+        assert!(after_none_reload_sys.contains("Workspace base rules."));
+        assert!(!after_none_reload_sys.contains("Writing in"));
+        assert!(!after_none_reload_sys.contains("Coding in"));
     }
 
     fn reloader_profile_fixture(

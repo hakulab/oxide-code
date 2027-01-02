@@ -1917,12 +1917,9 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
         None,
     ));
 
-    ws.rebuild_agent_plugins(
-        &mut agent,
-        &[],
-        Vec::new(),
-        empty_plugin_apply_inputs(&host_callback),
-    );
+    let mut inputs = empty_plugin_apply_inputs(&host_callback);
+    inputs.active_profile = ws.runtime.active_profile();
+    ws.rebuild_agent_plugins(&mut agent, &[], Vec::new(), inputs);
     let rebuilt = agent.config().system.as_deref().unwrap_or_default();
     assert!(
         rebuilt.contains("You are a strict auditor."),
@@ -1930,6 +1927,7 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
     );
 
     let mut explicit_inputs = empty_plugin_apply_inputs(&host_callback);
+    explicit_inputs.active_profile = ws.runtime.active_profile();
     explicit_inputs.explicit_system = Some("Explicit CLI prompt.");
     ws.rebuild_agent_plugins(&mut agent, &[], Vec::new(), explicit_inputs);
     let overridden = agent.config().system.as_deref().unwrap_or_default();
