@@ -35,6 +35,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_STATE_HOME/ox/trusted.toml`   | Canonicalized trusted workspace roots updated atomically (see [Project Trust])                                    |
 | `$XDG_STATE_HOME/ox/history.jsonl`  | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)                                   |
 | `$XDG_STATE_HOME/ox/tui-hints.json` | TUI contextual hint display counts, dismissals, and demonstrated-feature retirements                              |
+| `$XDG_STATE_HOME/ox/ui-state.toml`  | Persisted TUI dock sizes, open state, and pane slot assignments updated atomically (see [TUI][tui-docks])         |
 | `$XDG_STATE_HOME/ox/logs/ox.log`    | Rotating scrubbed diagnostic and `ox daemon` lifecycle logs (see [Logging] and [Daemon])                          |
 | `$XDG_STATE_HOME/ox/daemon.log`     | Stderr capture for background and auto-started `ox daemon` processes (see [Daemon])                               |
 | `$XDG_STATE_HOME/ox/tool-outputs/`  | Private (`0700` / `0600`) spilled outputs for oversized tool results (skipped if XDG state is unavailable)        |
@@ -469,4 +470,5 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [teammate-tools]: ../extensions/subagents.md#depth-enforcement-and-tool-filtering
 [Themes]: ../tui/themes.md
 [TUI]: ../tui/tui.md
+[tui-docks]: ../tui/tui.md#tuilayoutdocks-and-tuilayoutpanes
 [tui-section]: #tui

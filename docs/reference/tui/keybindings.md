@@ -136,7 +136,7 @@ Overflowing completion lists scroll with a top-border position indicator.
 
 ### Help Overlay (`/help`)
 
-Opened with `/help [query]`, or by pressing <kbd>?</kbd> on an empty composer or side-chat input, or while the task strip, agents pane, or diff pane is focused. Lists slash commands, skills (including non-user-invocable skills with activation metadata), and keybindings with a wrapped detail pane for the highlighted entry and bottom-border hints and position counter.
+Opened with `/help [query]`, or by pressing <kbd>?</kbd> on an empty composer, side-chat, or session-picker search input, or while the task strip, agents pane, diff pane, or a plugin view is focused. Lists slash commands, skills (including non-user-invocable skills with activation metadata), and keybindings with a wrapped detail pane for the highlighted entry and bottom-border hints and position counter.
 
 | Key                                | Description                                                                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |

@@ -767,7 +767,7 @@ mod tests {
         );
         assert_eq!(discovery.registry.len(), 2);
 
-        // `on-match: all` requires both tool and file; `on-match: any` fires on either.
+        // `on-match: all` requires both tool and file, while `on-match: any` fires on either.
         let both: Vec<&str> = discovery
             .registry
             .matching_skills("edit", Some("src/lib.rs"))
