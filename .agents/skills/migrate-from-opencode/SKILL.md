@@ -69,7 +69,6 @@ Check both user-global and project-local paths (in the user's target workspace, 
 Include unmapped OpenCode / OMO features with their tracking issues on `hakulab/oxide-code` in the migration plan, and note that the user can re-run `/migrate-from-opencode` after future `ox` releases:
 
 - Bun / Effect-TS plugins and compatibility bridges (`#1461`)
-- `models.dev` catalog sync (`#1478`)
 - Web search / fetch plugins (`#309`)
 - Web / desktop GUI frontend (`#1174`)
 

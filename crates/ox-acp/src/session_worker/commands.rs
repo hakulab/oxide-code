@@ -491,9 +491,6 @@ impl SessionWorker {
                         return true;
                     }
                 }
-                if self.refresh_catalog_if_changed().await == WriteStatus::Closed {
-                    return true;
-                }
                 match output.mode {
                     PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
                         self.finish_command_reply(&queued.reply_to, queued.id, &output.content)
@@ -1142,31 +1139,6 @@ impl SessionWorker {
         self.send_session_update(update).await
     }
 
-    pub(super) async fn refresh_catalog_if_changed(&mut self) -> WriteStatus {
-        let metadata = {
-            let Some(resolver) = self.session.model_resolver() else {
-                return self.write_status();
-            };
-            if let Err(err) = resolver.reload_catalog_if_changed() {
-                tracing::warn!(error = %err, "failed to reload model catalog");
-            }
-            let current_gen = resolver.catalog_generation();
-            if current_gen == self.last_synced_catalog_gen {
-                return self.write_status();
-            }
-            self.last_synced_catalog_gen = current_gen;
-            resolver.resolve_active_metadata(
-                self.session.active_model_key(),
-                &self.session.agent().config().model,
-                self.session.agent().config().reasoning_effort,
-            )
-        };
-        self.session.agent_mut().refresh_catalog_metadata(&metadata);
-        self.sync_runtime_meta();
-        let config_options = build_config_options(&self.session);
-        self.write_config_option_update(&config_options).await
-    }
-
     fn session_context_snapshot(&self) -> SessionContextSnapshot {
         let mut snapshot = build_session_context_snapshot(
             self.session.agent(),
@@ -1273,9 +1245,6 @@ async fn run_spawned_plugin_command(
                         refreshed_prompt_sections,
                     });
                 }
-            }
-            if let Some(tx) = cmd_tx.upgrade() {
-                _ = tx.send(SessionCommand::RefreshCatalog);
             }
             SpawnedPluginOutcome::Ok(Box::new(output))
         }

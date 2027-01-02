@@ -209,7 +209,6 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
                 app.refresh_plugin_after_service_restart(&outcome.plugin, "");
                 host.sync_context_metadata(app);
             }
-            host.refresh_catalog_if_changed(app);
             if let Some(view) = outcome.parsed_view
                 && !view.tabs.is_empty()
             {

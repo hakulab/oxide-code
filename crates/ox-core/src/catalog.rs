@@ -799,6 +799,17 @@ mod tests {
     }
 
     #[test]
+    fn overrides_toml_parses_cleanly_against_catalog_schema() {
+        let overrides = include_str!("../catalog/overrides.toml");
+        let catalog =
+            ModelCatalog::from_toml(overrides).expect("catalog/overrides.toml must be valid");
+        assert!(
+            catalog.models().count() > 0,
+            "catalog/overrides.toml must define at least one showcase model"
+        );
+    }
+
+    #[test]
     fn from_toml_parses_and_rejects_unknown_fields() {
         let raw = indoc! {r#"
             [[models]]

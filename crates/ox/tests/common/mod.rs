@@ -24,6 +24,7 @@ pub const ISOLATED_ENV_REMOVALS: &[&str] = &[
     "OX_LOG",
     "OX_LOG_STDERR",
     "OX_MCP_SOCK",
+    "OX_MODELS_DEV_URL",
     "OX_NO_DAEMON",
     "OX_SCHEDULE_SCOPE",
     "OX_SCHEDULE_STORE",

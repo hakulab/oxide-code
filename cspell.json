@@ -12,5 +12,10 @@
     }
   ],
   "dictionaries": ["project-words"],
-  "ignorePaths": ["Cargo.lock", "website/pnpm-lock.yaml", "**/*.snap"]
+  "ignorePaths": [
+    "Cargo.lock",
+    "crates/ox-core/catalog/models.toml",
+    "website/pnpm-lock.yaml",
+    "**/*.snap"
+  ]
 }

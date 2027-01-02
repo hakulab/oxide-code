@@ -98,7 +98,7 @@ The daemon splits out-of-process plugins into two hosting tiers:
 
 ### Daemon-Global Singletons
 
-Official plugins `catalog`, `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes.
+Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes.
 
 The daemon sets `OX_SCHEDULE_SCOPE=global` by default when spawning `schedule` (unless overridden in `[[plugins]].env`) so one timer loop tracks and fires schedules across all workspaces regardless of the daemon's startup directory. Standalone `ox acp` keeps `schedule` workspace-scoped per working directory.
 

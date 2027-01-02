@@ -18,7 +18,7 @@ use super::super::{
 use super::stub_file_tools_registry;
 use crate::CANCELLED_BY_USER_MESSAGE;
 use crate::attachments::{AttachmentResolver, attachment_from_bytes};
-use crate::catalog::{CatalogModel, InputModality, ModelPricing, ResolvedModelMetadata};
+use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     anthropic, openai,
@@ -32,7 +32,7 @@ use crate::plugin::{
 use crate::session::SessionStore;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
-    events_turn, stream_events_turn, test_catalog_model, test_manifest, text_turn, tool_call_turn,
+    events_turn, stream_events_turn, test_manifest, text_turn, tool_call_turn,
 };
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolProgressSink, ToolRegistry};
 
@@ -1080,62 +1080,6 @@ async fn set_plugins_updates_active_attachment_resolver() {
     );
 
     _ = p2.shutdown().await;
-}
-
-#[test]
-fn refresh_catalog_metadata_updates_limits_pricing_and_rebuilds_attachment_resolver() {
-    let dir = tempdir().unwrap();
-    let initial_model = test_catalog_model(vec![InputModality::Text], None);
-    let resolver = Arc::new(AttachmentResolver::new(
-        AttachmentsConfig::default(),
-        initial_model,
-    ));
-    let mut agent = AgentTestBuilder::new(dir.path())
-        .build()
-        .with_attachment_resolver(resolver);
-
-    let updated_model = test_catalog_model(
-        vec![
-            InputModality::Text,
-            InputModality::Image,
-            InputModality::Pdf,
-        ],
-        None,
-    );
-    let pricing = ModelPricing {
-        input: 2.0,
-        output: 8.0,
-        cache_read: 0.2,
-        cache_write: 0.0,
-    };
-    let metadata = ResolvedModelMetadata {
-        display_name: Some("Updated Model".to_owned()),
-        pricing: Some(pricing),
-        context_window: Some(256_000),
-        max_output_tokens: Some(32_768),
-        reasoning_effort: Some(ReasoningEffort::Medium),
-        catalog_model: Some(updated_model),
-    };
-
-    agent.refresh_catalog_metadata(&metadata);
-    assert_eq!(agent.config().pricing, Some(pricing));
-    assert_eq!(agent.config().context_window, Some(256_000));
-    assert_eq!(agent.config().max_output_tokens, Some(32_768));
-    assert_eq!(
-        agent.config().reasoning_effort,
-        Some(ReasoningEffort::Medium)
-    );
-    let rebuilt = agent
-        .attachment_resolver()
-        .expect("attachment resolver should be rebuilt");
-    assert!(rebuilt.model().supports_media_type("application/pdf"));
-
-    let cleared = ResolvedModelMetadata {
-        catalog_model: None,
-        ..metadata
-    };
-    agent.refresh_catalog_metadata(&cleared);
-    assert!(agent.attachment_resolver().is_none());
 }
 
 async fn pdf_converter_plugin(label: &'static str) -> Arc<PluginClient> {

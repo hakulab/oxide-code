@@ -570,9 +570,6 @@ impl App {
         let mut model_keys = Vec::with_capacity(models.len());
         let mut selected = 0;
 
-        if let Err(err) = resolver.reload_catalog_if_changed() {
-            tracing::warn!(error = %err, "failed to reload model catalog");
-        }
         let catalog = resolver.catalog();
         for (idx, (key, cfg)) in models.iter().enumerate() {
             let is_active = match active_key {
@@ -650,14 +647,10 @@ impl App {
     fn supported_efforts_or_warn(&mut self) -> Option<Vec<ReasoningEffort>> {
         let meta = &self.active_session().meta;
         let entry = match &self.model_resolver {
-            Some(slot) => {
-                if let Err(err) = slot.0.reload_catalog_if_changed() {
-                    tracing::warn!(error = %err, "failed to reload model catalog");
-                }
-                slot.0
-                    .catalog_model_for(meta.active_model_key.as_deref(), &meta.model)
-            }
-            None => self.model_catalog().get(&meta.model).cloned(),
+            Some(slot) => slot
+                .0
+                .catalog_model_for(meta.active_model_key.as_deref(), &meta.model),
+            None => self.model_catalog().get(&meta.model),
         };
         let levels = match entry {
             Some(model) => model.effective_supported_efforts(),

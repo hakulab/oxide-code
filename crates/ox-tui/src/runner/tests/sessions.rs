@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,12 +6,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode};
 use futures_util::{StreamExt as _, stream};
-use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentStopReason, CancellationToken, RunOptions, SteeringMode, steering_channel,
 };
-use ox_core::catalog::{CatalogSources, ModelCatalog};
-use ox_core::client::{ClientError, ReasoningEffort, StopReason, Wire};
+use ox_core::client::{ClientError, StopReason};
 use ox_core::compaction::{CompactionMetadata, CompactionOutcome, CompactionTrigger};
 use ox_core::mailbox::{AgentMailbox, PeerMessage, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
@@ -20,13 +17,10 @@ use ox_core::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, INTERACTIVE_PLACEHOLDER_TITLE, SessionArchiveFilter,
     SessionStore,
 };
-use ox_core::subagent::{AgentSpawner, ConfigModelResolver, ModelResolution, ResolvedModelTarget};
-use ox_core::test_support::{
-    AgentTestBuilder, ScriptedWire, SessionSeed, error_turn, text_turn, tool_call_turn,
-};
+use ox_core::subagent::AgentSpawner;
+use ox_core::test_support::{AgentTestBuilder, SessionSeed, error_turn, text_turn, tool_call_turn};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::{
@@ -35,7 +29,7 @@ use super::super::{
     run_loop, start_mailbox_turn, switch_agent_session,
 };
 use super::{TestHost, fork_from_store, run_loop_with_noop_handlers, test_forked_session};
-use crate::app::{App, AppAction, PluginLoadKind, TranscriptEntry};
+use crate::app::{AppAction, PluginLoadKind, TranscriptEntry};
 use crate::notices::NoticeSeverity;
 use crate::style::config::TuiConfig;
 use crate::test_support::{key, test_app, test_app_with_sessions};
@@ -1908,7 +1902,6 @@ fn test_agent_host(
         agent: AgentTestBuilder::new(dir).build(),
         session_store,
         model_resolver: None,
-        last_synced_catalog_gen: 0,
         plugin_reloader: None,
         doctor_runner: None,
         cwd: dir.to_path_buf(),
@@ -3077,92 +3070,4 @@ async fn clear_and_archive_actions_refresh_welcome_recent_sessions() {
         .map(|s| s.id.as_str())
         .collect();
     assert_eq!(after_archive, vec![first.id.as_str()]);
-}
-
-#[test]
-fn agent_host_refresh_catalog_updates_agent_and_app_even_after_read_only_reload() {
-    let dir = TempDir::new().expect("tempdir");
-    let cache_path = dir.path().join("models.toml");
-    let sources = CatalogSources {
-        cache_path: Some(cache_path.clone()),
-        user_path: None,
-        project_path: None,
-    };
-    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let default_target = ResolvedModelTarget {
-        wire: Arc::clone(&wire),
-        model: "acme-pro-1".to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: None,
-        max_output_tokens: None,
-        reasoning_effort: Some(ReasoningEffort::High),
-        catalog_model: None,
-        resolution: ModelResolution::Inherited,
-    };
-    let resolver = Arc::new(
-        ConfigModelResolver::new(
-            Arc::clone(&wire),
-            Some("primary".to_owned()),
-            default_target,
-            BTreeMap::new(),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            ModelCatalog::load_layers(&sources).expect("load catalog"),
-        )
-        .with_catalog_sources(sources),
-    );
-    let mut agent = AgentTestBuilder::new(dir.path())
-        .wire(wire)
-        .model("acme-pro-1")
-        .build();
-    agent.set_reasoning_effort(Some(ReasoningEffort::High));
-    let mut host = AgentHost {
-        agent,
-        session_store: None,
-        model_resolver: Some(Arc::clone(&resolver)),
-        last_synced_catalog_gen: resolver.catalog_generation(),
-        plugin_reloader: None,
-        doctor_runner: None,
-        cwd: dir.path().to_path_buf(),
-        keyboard_enhancement: false,
-    };
-    let mut app = App::new("acme-pro-1").with_model_resolver(Arc::clone(&resolver));
-
-    std::fs::write(
-        &cache_path,
-        indoc! {r#"
-            [[models]]
-            id = "acme-pro-1"
-            name = "Acme Pro 1"
-            provider_wire = "openai"
-            context_window = 256000
-            max_output_tokens = 32768
-            supports_reasoning = true
-            supported_efforts = ["low", "medium"]
-
-            [models.pricing]
-            input = 2.0
-            output = 8.0
-        "#},
-    )
-    .expect("write cache");
-
-    // Simulate a read-only reload (for example /model or /effort) before host refresh.
-    assert!(
-        resolver
-            .reload_catalog_if_changed()
-            .expect("read-only reload")
-    );
-    assert_eq!(resolver.catalog_generation(), 1);
-
-    host.refresh_catalog_if_changed(&mut app);
-    assert_eq!(host.agent.config().context_window, Some(256_000));
-    assert_eq!(
-        host.agent.config().reasoning_effort,
-        Some(ReasoningEffort::Medium)
-    );
-    assert_eq!(app.model_display_name(), "Acme Pro 1");
-    assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::Medium));
 }

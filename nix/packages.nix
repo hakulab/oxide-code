@@ -49,7 +49,6 @@ let
 
   extraBuildInputs = {
     ox-plugin-auth-openai = [ pkgs.aws-lc ];
-    ox-plugin-catalog = [ pkgs.aws-lc ];
     ox-plugin-mcp = [ pkgs.aws-lc ];
     ox-plugin-stats = [ pkgs.sqlite ];
   };

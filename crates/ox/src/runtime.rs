@@ -122,7 +122,6 @@ pub(crate) struct SubagentRuntimeConfig {
     pub(crate) profiles: BTreeMap<String, AgentProfile>,
     pub(crate) active_provider: Option<String>,
     pub(crate) catalog: ModelCatalog,
-    pub(crate) catalog_sources: CatalogSources,
 }
 
 impl SubagentRuntimeConfig {
@@ -242,7 +241,6 @@ impl ResolvedRuntime {
                 self.subagent.profiles.clone(),
                 self.subagent.catalog.clone(),
             )
-            .with_catalog_sources(self.subagent.catalog_sources.clone())
             .with_auth_registry(self.auth_registry.clone()),
         )
     }
@@ -269,7 +267,6 @@ impl ResolvedRuntime {
             default_target,
             self.subagent.profiles.clone(),
             self.subagent.catalog.clone(),
-            self.subagent.catalog_sources.clone(),
         )
     }
 
@@ -279,7 +276,6 @@ impl ResolvedRuntime {
         default_target: ResolvedModelTarget,
         profiles: BTreeMap<String, AgentProfile>,
         catalog: ModelCatalog,
-        catalog_sources: CatalogSources,
     ) -> Arc<ConfigModelResolver> {
         Arc::new(
             ConfigModelResolver::new(
@@ -291,7 +287,6 @@ impl ResolvedRuntime {
                 profiles,
                 catalog,
             )
-            .with_catalog_sources(catalog_sources)
             .with_default_model_key(self.model.config_key.clone())
             .with_auth_registry(self.auth_registry.clone()),
         )
@@ -331,14 +326,14 @@ pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
 pub(crate) fn load_session_model_catalog(
     project_root: Option<&Path>,
     models: &BTreeMap<String, ModelConfig>,
-) -> Result<(ModelCatalog, CatalogSources)> {
+) -> Result<ModelCatalog> {
     let user_path =
         ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
     let (catalog, sources) = load_model_catalog(user_path.as_deref(), project_root)?;
     catalog
         .validate_model_configs(models)
         .map_err(|err| anyhow!(format_catalog_error(&err, &sources)))?;
-    Ok((catalog, sources))
+    Ok(catalog)
 }
 
 pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
@@ -360,7 +355,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     )
     .await?;
     if let Some(path) = path {
-        return resolve_runtime_from_config(fallback_loaded, &path, lookup, catalog, sources);
+        return resolve_runtime_from_config(fallback_loaded, &path, lookup, catalog, &sources);
     }
 
     let tui = resolve_tui_from_loaded(&mut fallback_loaded, None);
@@ -420,7 +415,6 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             base_profiles,
             profiles,
             catalog,
-            catalog_sources: sources,
             ..SubagentRuntimeConfig::default()
         },
         auth_registry: AuthPluginRegistry::new(),
@@ -458,7 +452,7 @@ fn resolve_runtime_from_config(
     path: &Path,
     lookup: ProviderLookup<'_>,
     catalog: ModelCatalog,
-    catalog_sources: CatalogSources,
+    catalog_sources: &CatalogSources,
 ) -> Result<ResolvedRuntime> {
     let tui = resolve_tui_from_loaded(&mut loaded, Some(path));
     let extensions = WorkspaceExtensions::take_from(&mut loaded, Some(path))?;
@@ -466,7 +460,7 @@ fn resolve_runtime_from_config(
 
     catalog
         .validate_model_configs(&cfg.models)
-        .map_err(|err| anyhow!(format_catalog_error(&err, &catalog_sources)))
+        .map_err(|err| anyhow!(format_catalog_error(&err, catalog_sources)))
         .with_context(|| format!("failed to validate model overrides from {}", path.display()))?;
 
     let base_profiles = cfg.profiles;
@@ -539,7 +533,6 @@ fn resolve_runtime_from_config(
             profiles,
             active_provider: Some(active_provider),
             catalog,
-            catalog_sources,
         },
         auth_registry: AuthPluginRegistry::new(),
     })
@@ -735,8 +728,9 @@ pub(crate) fn format_catalog_error(err: &CatalogError, sources: &CatalogSources)
     if matches!(err, CatalogError::UnknownBaseModel { .. })
         && sources.cache_path.as_deref().is_some_and(|p| !p.is_file())
     {
-        message
-            .push_str(". Synced model catalog cache not found. Run `/models sync` to populate it");
+        message.push_str(
+            ". Synced model catalog cache not found. Run `ox models sync` to populate it",
+        );
     }
     message
 }

@@ -7,6 +7,7 @@ mod headless;
 mod interactive;
 mod logging;
 mod mcp;
+mod models;
 mod plugin_test;
 mod runtime;
 mod sandbox_exec;
@@ -32,6 +33,7 @@ use crate::doctor::{DoctorArgs, run_doctor};
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_auth, run_mcp_call, run_mcp_list};
+use crate::models::{ModelsArgs, run_models_command};
 use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
@@ -460,6 +462,8 @@ enum Command {
         #[arg(long, env = "OX_MCP_SOCK", global = true, value_name = "PATH")]
         socket: Option<PathBuf>,
     },
+    /// Inspect and sync the local model catalog.
+    Models(ModelsArgs),
     /// Inspect and validate out-of-process plugins.
     Plugin {
         /// Plugin subcommand action.
@@ -603,6 +607,7 @@ pub async fn run() -> Result<()> {
             | Command::Daemon { .. }
             | Command::Doctor(_)
             | Command::Mcp { .. }
+            | Command::Models(_)
             | Command::Plugin { .. }
             | Command::Run(_)
             | Command::Sessions { .. },
@@ -647,6 +652,10 @@ async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
             run_doctor(args, std::io::stdout()).await
         }
         Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket, cli.config).await,
+        Some(Command::Models(mut args)) => {
+            args.config = cli.config;
+            run_models_command(args, std::io::stdout()).await
+        }
         Some(Command::Plugin { action }) => match action {
             PluginCommand::Test(mut args) => {
                 args.config = cli.config;

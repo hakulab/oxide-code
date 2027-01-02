@@ -859,7 +859,7 @@ fn check_models_catalog_fails_on_unknown_extends_target() {
     let check = check_models_catalog_with_sources(Some(&loaded), &sources);
     assert_eq!(check.status, CheckStatus::Fail);
     assert!(check.details.iter().any(|d| d.contains("nonexistent-base")));
-    assert!(check.details.iter().any(|d| d.contains("/models sync")));
+    assert!(check.details.iter().any(|d| d.contains("ox models sync")));
 }
 
 #[test]

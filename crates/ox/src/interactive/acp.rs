@@ -362,15 +362,13 @@ impl AcpSessionBuilder<'_> {
 
         let profiles = Arc::new(self.ws.runtime.subagent.profiles_for_workdir(project_root));
 
-        let (catalog, catalog_sources) =
-            load_session_model_catalog(project_root, &self.ws.runtime.subagent.models)?;
+        let catalog = load_session_model_catalog(project_root, &self.ws.runtime.subagent.models)?;
         let default_target = self.resolve_session_default_target(&catalog);
         let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
             Arc::clone(&self.ws.wire),
             default_target.clone(),
             (*profiles).clone(),
             catalog,
-            catalog_sources,
         );
         let model_resolver: Arc<dyn ModelResolver> = config_model_resolver.clone();
 

@@ -1,0 +1,34 @@
+# Synthetic and preview showcase models merged into the bundled catalog by
+# `ox models sync --overrides`. Keep this overlay scoped to synthetic or
+# preview-only models absent from `models.dev`, since the synced user cache
+# layer overrides built-in entries at runtime.
+
+[[models]]
+id = "claude-opus-5-5"
+name = "Claude Opus 5.5"
+provider_wire = "anthropic"
+context_window = 1000000
+max_output_tokens = 128000
+supports_reasoning = true
+supported_efforts = ["low", "medium", "high", "xhigh", "max"]
+input_modalities = ["text", "image", "pdf"]
+
+[[models]]
+id = "gemini-4-neon"
+name = "Gemini 4 Neon"
+provider_wire = "google"
+context_window = 1048576
+max_output_tokens = 65536
+supports_reasoning = true
+supported_efforts = ["low", "medium", "high", "xhigh"]
+input_modalities = ["text", "image", "pdf"]
+
+[[models]]
+id = "gpt-6.3-astra"
+name = "GPT-6.3 Astra"
+provider_wire = "openai"
+context_window = 1050000
+max_output_tokens = 128000
+supports_reasoning = true
+supported_efforts = ["low", "medium", "high", "xhigh", "max"]
+input_modalities = ["text", "image", "pdf"]

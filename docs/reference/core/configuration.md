@@ -28,23 +28,23 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 
 ### Core State and Runtime (Read-Write)
 
-| Path                                | Purpose                                                                                                    |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `$XDG_DATA_HOME/ox/sessions.db`     | SQLite session transcripts, blobs, and compaction epochs (`--session-db`, see [Sessions])                  |
-| `$XDG_STATE_HOME/ox/trusted.toml`   | Canonicalized trusted workspace roots updated atomically (see [Project Trust])                             |
-| `$XDG_STATE_HOME/ox/history.jsonl`  | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)                            |
-| `$XDG_STATE_HOME/ox/tui-hints.json` | TUI contextual hint display counts, dismissals, and demonstrated-feature retirements                       |
-| `$XDG_STATE_HOME/ox/logs/ox.log`    | Rotating scrubbed diagnostic and `ox daemon` lifecycle logs (see [Logging] and [Daemon])                   |
-| `$XDG_STATE_HOME/ox/daemon.log`     | Stderr capture for background and auto-started `ox daemon` processes (see [Daemon])                        |
-| `$XDG_STATE_HOME/ox/tool-outputs/`  | Private (`0700` / `0600`) spilled outputs for oversized tool results (skipped if XDG state is unavailable) |
-| `$XDG_RUNTIME_DIR/ox/daemon.sock`   | Private (`0600`) Unix domain socket for `ox daemon` (falls back to `$XDG_STATE_HOME/ox/`, see [Daemon])    |
-| `$XDG_RUNTIME_DIR/ox/peers/`        | Live cross-process session peer registry records and sockets (falls back to `$XDG_STATE_HOME/ox/peers/`)   |
+| Path                                | Purpose                                                                                                           |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `$XDG_CACHE_HOME/ox/catalog/`       | Synced model catalog (`models.toml`) and ETag metadata (`meta.json`) refreshed by `ox models sync` (see [Models]) |
+| `$XDG_DATA_HOME/ox/sessions.db`     | SQLite session transcripts, blobs, and compaction epochs (`--session-db`, see [Sessions])                         |
+| `$XDG_STATE_HOME/ox/trusted.toml`   | Canonicalized trusted workspace roots updated atomically (see [Project Trust])                                    |
+| `$XDG_STATE_HOME/ox/history.jsonl`  | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)                                   |
+| `$XDG_STATE_HOME/ox/tui-hints.json` | TUI contextual hint display counts, dismissals, and demonstrated-feature retirements                              |
+| `$XDG_STATE_HOME/ox/logs/ox.log`    | Rotating scrubbed diagnostic and `ox daemon` lifecycle logs (see [Logging] and [Daemon])                          |
+| `$XDG_STATE_HOME/ox/daemon.log`     | Stderr capture for background and auto-started `ox daemon` processes (see [Daemon])                               |
+| `$XDG_STATE_HOME/ox/tool-outputs/`  | Private (`0700` / `0600`) spilled outputs for oversized tool results (skipped if XDG state is unavailable)        |
+| `$XDG_RUNTIME_DIR/ox/daemon.sock`   | Private (`0600`) Unix domain socket for `ox daemon` (falls back to `$XDG_STATE_HOME/ox/`, see [Daemon])           |
+| `$XDG_RUNTIME_DIR/ox/peers/`        | Live cross-process session peer registry records and sockets (falls back to `$XDG_STATE_HOME/ox/peers/`)          |
 
 ### Plugin State (Read-Write)
 
 | Path                                  | Purpose                                                                                                                                               |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `$XDG_CACHE_HOME/ox/catalog/`         | Synced model catalog (`models.toml`) and ETag / TTL metadata (`meta.json`) managed by [`ox-plugin-catalog`][Catalog Plugin]                           |
 | `$XDG_STATE_HOME/ox/goals/`           | Private (`0600`) per-session autonomous goal state files managed by [`ox-plugin-goal`][Goal Plugin]                                                   |
 | `$XDG_STATE_HOME/ox/schedules.json`   | Private (`0600`) persisted timers and cron jobs managed by [`ox-plugin-schedule`][Schedule Plugin] (`OX_SCHEDULE_STORE`)                              |
 | `$XDG_STATE_HOME/ox/stats.db`         | SQLite usage and tool telemetry managed by [`ox-plugin-stats`][Stats Plugin] (`OX_STATS_DB`)                                                          |
@@ -399,7 +399,6 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
 [auth-resolve]: ../plugins/methods.md#authresolve
-[Catalog Plugin]: ../../../plugins/ox-plugin-catalog/README.md
 [cli-auth]: cli.md#ox-auth
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
