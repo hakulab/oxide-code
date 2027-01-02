@@ -389,11 +389,13 @@ impl AgentSpawner {
         outcome
     }
 
-    /// Spawns an [`Agent`] configured by `spec` and `options`, returning its live event stream and
-    /// resolved persisted session identifier without waiting for completion.
+    /// Spawns an ephemeral [`Agent`] configured by `spec` and `options`, returning its live event
+    /// stream without waiting for completion.
     ///
-    /// Callers driving the returned stream directly are responsible for persisting completed
-    /// messages from [`AgentEvent::Done`] and firing [`HookEvent::SubagentStop`] if desired.
+    /// Supports [`SpawnPersistence::Ephemeral`] only and returns [`SpawnError::SessionError`] when
+    /// `spec.persistence` requests a persisted session. Callers needing session persistence should
+    /// use [`Self::spawn_stream_async`]. Callers driving the returned stream directly are
+    /// responsible for firing [`HookEvent::SubagentStop`] if desired.
     ///
     /// [`HookEvent::SubagentStop`]: crate::hooks::HookEvent::SubagentStop
     pub fn spawn_stream(
@@ -618,7 +620,7 @@ impl AgentSpawner {
 
     /// Forks persisted session `source_id` at `at` with an optional `title` without blocking an
     /// async worker thread.
-    pub async fn fork_session_async(
+    pub async fn fork_session(
         &self,
         source_id: &str,
         at: ForkPoint,
@@ -643,7 +645,7 @@ impl AgentSpawner {
     /// When `compacted` is `true`, skips the currently active persisted prefix (such as the
     /// recorded compaction summary and any retained prior messages) instead of `prefix_len`
     /// so post-compaction messages are neither dropped nor duplicated.
-    pub async fn persist_spawn_messages_with_compaction_async(
+    pub async fn persist_spawn_messages_with_compaction(
         &self,
         session_id: Option<&str>,
         messages: &[Message],

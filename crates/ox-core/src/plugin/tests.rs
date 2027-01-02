@@ -1231,6 +1231,73 @@ async fn find_attachment_converter_prefers_exact_over_wildcards() {
 }
 
 #[tokio::test]
+async fn plugin_manager_collect_prompt_sections_combines_static_dynamic_and_error_fallback() {
+    let mut static_manifest = test_manifest("static-plugin");
+    static_manifest.prompt_sections = vec![PromptSection::new("static_sec", "from manifest")];
+    let static_client = Arc::new(
+        ScriptedPlugin::new(static_manifest)
+            .connect()
+            .await
+            .expect("connect static plugin"),
+    );
+
+    let mut dynamic_ok_manifest = test_manifest("dynamic-ok");
+    dynamic_ok_manifest.capabilities.dynamic_prompt_sections = true;
+    dynamic_ok_manifest.prompt_sections =
+        vec![PromptSection::new("unused_fallback", "should not appear")];
+    let dynamic_ok_client = Arc::new(
+        ScriptedPlugin::new(dynamic_ok_manifest)
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Result(json!({
+                    "sections": [{ "name": "dyn_sec", "content": "from dynamic" }],
+                    "context_tags": ["tag-a"],
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect dynamic-ok plugin"),
+    );
+
+    let mut dynamic_err_manifest = test_manifest("dynamic-err");
+    dynamic_err_manifest.capabilities.dynamic_prompt_sections = true;
+    dynamic_err_manifest.prompt_sections =
+        vec![PromptSection::new("fallback_sec", "from fallback")];
+    let dynamic_err_client = Arc::new(
+        ScriptedPlugin::new(dynamic_err_manifest)
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Error(RpcError::internal_error("dynamic failure"))
+            })
+            .connect()
+            .await
+            .expect("connect dynamic-err plugin"),
+    );
+
+    let manager = PluginManager::from_clients(vec![
+        Arc::clone(&static_client),
+        Arc::clone(&dynamic_ok_client),
+        Arc::clone(&dynamic_err_client),
+    ]);
+
+    let (sections, context_tags) = manager
+        .collect_prompt_sections(&PromptSectionsParams::default())
+        .await;
+
+    assert_eq!(
+        sections,
+        vec![
+            PromptSection::new("static_sec", "from manifest"),
+            PromptSection::new("dyn_sec", "from dynamic"),
+            PromptSection::new("fallback_sec", "from fallback"),
+        ]
+    );
+    assert_eq!(context_tags, vec!["tag-a".to_owned()]);
+
+    _ = static_client.shutdown().await;
+    _ = dynamic_ok_client.shutdown().await;
+    _ = dynamic_err_client.shutdown().await;
+}
+
+#[tokio::test]
 async fn spawn_rejects_invalid_command() {
     type ErrorPredicate = fn(&PluginError) -> bool;
 
@@ -2714,7 +2781,7 @@ async fn cancelled_restart_init_aborts_without_marking_unavailable() {
 }
 
 #[tokio::test]
-async fn spawn_cancellable_cancels_mid_handshake_and_reaps_child() {
+async fn spawn_cancels_mid_handshake_and_reaps_child() {
     let dir = tempdir().expect("tempdir");
     let pid_file = dir.path().join("hang-init.pid");
     let cfg = PluginConfig {
@@ -2907,7 +2974,7 @@ async fn shutdown_prevents_subsequent_restart() {
 }
 
 #[tokio::test]
-async fn cancel_task_round_trips_through_client_and_manager_and_notifies_disconnect() {
+async fn cancel_task_round_trips_through_client_and_notifies_disconnect() {
     let mut manifest = test_manifest("tools");
     manifest.capabilities.background_tasks = true;
     let disconnected = Arc::new(Notify::new());
@@ -3641,71 +3708,4 @@ async fn connect_auth_rpc_peer(hang_login_seen: Arc<Notify>) -> PluginClient {
     )
     .await
     .expect("connect peer")
-}
-
-#[tokio::test]
-async fn plugin_manager_collect_prompt_sections_combines_static_dynamic_and_error_fallback() {
-    let mut static_manifest = test_manifest("static-plugin");
-    static_manifest.prompt_sections = vec![PromptSection::new("static_sec", "from manifest")];
-    let static_client = Arc::new(
-        ScriptedPlugin::new(static_manifest)
-            .connect()
-            .await
-            .expect("connect static plugin"),
-    );
-
-    let mut dynamic_ok_manifest = test_manifest("dynamic-ok");
-    dynamic_ok_manifest.capabilities.dynamic_prompt_sections = true;
-    dynamic_ok_manifest.prompt_sections =
-        vec![PromptSection::new("unused_fallback", "should not appear")];
-    let dynamic_ok_client = Arc::new(
-        ScriptedPlugin::new(dynamic_ok_manifest)
-            .on_request("prompt/sections", |_| {
-                ScriptedReply::Result(json!({
-                    "sections": [{ "name": "dyn_sec", "content": "from dynamic" }],
-                    "context_tags": ["tag-a"],
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect dynamic-ok plugin"),
-    );
-
-    let mut dynamic_err_manifest = test_manifest("dynamic-err");
-    dynamic_err_manifest.capabilities.dynamic_prompt_sections = true;
-    dynamic_err_manifest.prompt_sections =
-        vec![PromptSection::new("fallback_sec", "from fallback")];
-    let dynamic_err_client = Arc::new(
-        ScriptedPlugin::new(dynamic_err_manifest)
-            .on_request("prompt/sections", |_| {
-                ScriptedReply::Error(RpcError::internal_error("dynamic failure"))
-            })
-            .connect()
-            .await
-            .expect("connect dynamic-err plugin"),
-    );
-
-    let manager = PluginManager::from_clients(vec![
-        Arc::clone(&static_client),
-        Arc::clone(&dynamic_ok_client),
-        Arc::clone(&dynamic_err_client),
-    ]);
-
-    let (sections, context_tags) = manager
-        .collect_prompt_sections(&PromptSectionsParams::default())
-        .await;
-
-    assert_eq!(
-        sections,
-        vec![
-            PromptSection::new("static_sec", "from manifest"),
-            PromptSection::new("dyn_sec", "from dynamic"),
-            PromptSection::new("fallback_sec", "from fallback"),
-        ]
-    );
-    assert_eq!(context_tags, vec!["tag-a".to_owned()]);
-
-    _ = static_client.shutdown().await;
-    _ = dynamic_ok_client.shutdown().await;
-    _ = dynamic_err_client.shutdown().await;
 }

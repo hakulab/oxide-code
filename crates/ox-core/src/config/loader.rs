@@ -587,23 +587,7 @@ fn load_root_fragments(
         sources.push(path);
     }
 
-    for (name, profile, path) in load_profiles_in_dir(
-        &root_dir.join("profiles"),
-        |path, source| {
-            Err(ConfigError::ReadDir {
-                path: path.to_path_buf(),
-                source,
-            })
-        },
-        |path, source| {
-            Err(ConfigError::ReadFile {
-                path: path.to_path_buf(),
-                source,
-            })
-        },
-        |_path, err| Err(err),
-        |_path, err| Err(ConfigError::Profile(err)),
-    )? {
+    for (name, profile, path) in load_profiles_in_dir(&root_dir.join("profiles"), Err)? {
         let value = toml::Value::try_from(&profile)
             .expect("AgentProfile serializes cleanly to a TOML value");
         insert_named_entry(target, "profiles", name, value);
@@ -785,13 +769,9 @@ pub(super) fn read_toml_file<T: serde::de::DeserializeOwned>(
 }
 
 fn list_toml_files(dir: &Path) -> Result<Vec<PathBuf>, ConfigError> {
-    list_files_with_ext(dir, "toml")
-}
-
-fn list_files_with_ext(dir: &Path, expected_ext: &str) -> Result<Vec<PathBuf>, ConfigError> {
     list_regular_files_with_extensions(
         dir,
-        &[expected_ext],
+        &["toml"],
         |path, source| {
             Err(ConfigError::ReadDir {
                 path: path.to_path_buf(),

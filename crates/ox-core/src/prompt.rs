@@ -104,14 +104,6 @@ impl SystemPromptBuilder {
         self.sections.iter().find(|s| s.name == name)
     }
 
-    fn remove_section(&mut self, name: &str) -> bool {
-        let Some(index) = self.sections.iter().position(|s| s.name == name) else {
-            return false;
-        };
-        self.sections.remove(index);
-        true
-    }
-
     /// Applies declarative `<section-name>.md` overrides from `dir` with per-file fault isolation.
     ///
     /// Behavior:
@@ -178,6 +170,14 @@ impl SystemPromptBuilder {
             ));
             true
         }
+    }
+
+    fn remove_section(&mut self, name: &str) -> bool {
+        let Some(index) = self.sections.iter().position(|s| s.name == name) else {
+            return false;
+        };
+        self.sections.remove(index);
+        true
     }
 
     /// Filters registered sections using an optional `allowlist` and a `denylist`.

@@ -933,6 +933,26 @@ mod tests {
     #[tokio::test]
     async fn evaluate_pre_tool_use_fails_closed_on_cancel_without_mutating_arguments() {
         let dir = TempDir::new().expect("create temp dir");
+
+        let pre_cancelled = CancellationToken::new();
+        pre_cancelled.cancel();
+
+        let empty_hooks = HookRunner::default();
+        let mut empty_args = json!({ "command": "original" });
+        let mut empty_ctx = gate_ctx(dir.path(), SessionMode::Auto, &empty_hooks, None);
+        empty_ctx.cancel = Some(&pre_cancelled);
+
+        let empty_decision = evaluate_pre_tool_use(&empty_ctx, "bash", &mut empty_args, None).await;
+        assert_eq!(
+            empty_decision,
+            PreToolUseDecision::Block {
+                message: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+            }
+        );
+        assert_eq!(empty_args, json!({ "command": "original" }));
+
+        let hook_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let hook_calls_in_plugin = std::sync::Arc::clone(&hook_calls);
         let cancel_mid_hook = CancellationToken::new();
         let cancel_in_plugin = cancel_mid_hook.clone();
         let plugin = std::sync::Arc::new(
@@ -946,6 +966,7 @@ mod tests {
                 ..PluginManifest::new("pre-tool-cancel", "0.1.0")
             })
             .on_request("hook/invoke", move |_params| {
+                hook_calls_in_plugin.fetch_add(1, Ordering::SeqCst);
                 cancel_in_plugin.cancel();
                 ScriptedReply::Result(json!({
                     "hookSpecificOutput": {
@@ -959,8 +980,6 @@ mod tests {
         );
         let hooks = HookRunner::default().with_plugins(vec![std::sync::Arc::clone(&plugin)]);
 
-        let pre_cancelled = CancellationToken::new();
-        pre_cancelled.cancel();
         let mut pre_args = json!({ "command": "original" });
         let mut pre_ctx = gate_ctx(dir.path(), SessionMode::Auto, &hooks, None);
         pre_ctx.cancel = Some(&pre_cancelled);
@@ -973,6 +992,7 @@ mod tests {
             }
         );
         assert_eq!(pre_args, json!({ "command": "original" }));
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
 
         let mut mid_args = json!({ "command": "original" });
         let mut mid_ctx = gate_ctx(dir.path(), SessionMode::Auto, &hooks, None);
@@ -986,6 +1006,7 @@ mod tests {
             }
         );
         assert_eq!(mid_args, json!({ "command": "original" }));
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
 
         _ = plugin.shutdown().await;
     }

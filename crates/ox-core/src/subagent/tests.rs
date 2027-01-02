@@ -1101,6 +1101,40 @@ async fn spawn_stream_honors_external_cancellation() {
     assert_eq!(wire.recorded_requests().len(), 0);
 }
 
+#[test]
+fn spawn_stream_rejects_persisted_specs() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(store);
+
+    let mut persist_new_spec = SpawnSpec::new("persist new", dir.path());
+    persist_new_spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: None,
+        title: Some("Child".to_owned()),
+    };
+    let Err(persist_new_err) = spawner.spawn_stream(persist_new_spec, RunOptions::default()) else {
+        panic!("PersistNew must fail on synchronous spawn_stream");
+    };
+    assert!(
+        matches!(persist_new_err, SpawnError::SessionError(_)),
+        "expected SessionError for PersistNew, got: {persist_new_err:?}"
+    );
+
+    let mut attach_spec = SpawnSpec::new("attach existing", dir.path());
+    attach_spec.persistence = SpawnPersistence::AttachSession("existing-session".to_owned());
+    let Err(attach_err) = spawner.spawn_stream(attach_spec, RunOptions::default()) else {
+        panic!("AttachSession must fail on synchronous spawn_stream");
+    };
+    assert!(
+        matches!(attach_err, SpawnError::SessionError(_)),
+        "expected SessionError for AttachSession, got: {attach_err:?}"
+    );
+}
+
 #[tokio::test]
 async fn invoke_subagent_tool_propagates_parent_cancellation() {
     let dir = tempdir().unwrap();
@@ -1336,7 +1370,7 @@ async fn spawn_persistence_errors_when_no_session_store_attached() {
 }
 
 #[tokio::test]
-async fn spawn_with_options_persists_steering_in_chronological_order() {
+async fn spawn_persists_steering_in_chronological_order() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::from_turns([
         tool_call_turn("call_1", "read", json!({"path": "a.rs"})),
@@ -1398,7 +1432,7 @@ async fn fork_session_supports_head_turn_compaction_and_custom_title() {
     let spawner = AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
 
     let head = spawner
-        .fork_session_async("s-src", ForkPoint::Head, None)
+        .fork_session("s-src", ForkPoint::Head, None)
         .await
         .expect("fork at head");
     assert_eq!(head.record.parent_session_id.as_deref(), Some("s-src"));
@@ -1412,7 +1446,7 @@ async fn fork_session_supports_head_turn_compaction_and_custom_title() {
     );
 
     let turn = spawner
-        .fork_session_async("s-src", ForkPoint::UserTurn(0), Some("Branch 0"))
+        .fork_session("s-src", ForkPoint::UserTurn(0), Some("Branch 0"))
         .await
         .expect("fork at user turn");
     assert_eq!(turn.record.title, "Branch 0");
@@ -1420,7 +1454,7 @@ async fn fork_session_supports_head_turn_compaction_and_custom_title() {
     assert_eq!(turn.messages, vec![Message::user("u0")]);
 
     let pre_compact = spawner
-        .fork_session_async("s-src", ForkPoint::BeforeCompaction(1), Some("Pre-compact"))
+        .fork_session("s-src", ForkPoint::BeforeCompaction(1), Some("Pre-compact"))
         .await
         .expect("fork before compaction");
     assert_eq!(pre_compact.record.title, "Pre-compact");
@@ -1438,7 +1472,7 @@ async fn fork_session_errors_without_session_store() {
     let spawner = AgentSpawner::new(wire, tools, TEST_MODEL);
 
     let err = spawner
-        .fork_session_async("s-src", ForkPoint::Head, None)
+        .fork_session("s-src", ForkPoint::Head, None)
         .await
         .expect_err("fork without store should fail");
     assert_eq!(
@@ -1459,7 +1493,7 @@ async fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
 
     let detached = AgentSpawner::new(wire.clone(), tools.clone(), TEST_MODEL);
     detached
-        .persist_spawn_messages_with_compaction_async(Some("s-1"), &messages, 1, false)
+        .persist_spawn_messages_with_compaction(Some("s-1"), &messages, 1, false)
         .await
         .expect("detached spawner is a no-op");
 
@@ -1470,11 +1504,11 @@ async fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
         AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
 
     attached
-        .persist_spawn_messages_with_compaction_async(None, &messages, 1, false)
+        .persist_spawn_messages_with_compaction(None, &messages, 1, false)
         .await
         .expect("None session id is a no-op");
     attached
-        .persist_spawn_messages_with_compaction_async(Some("s-1"), &messages, 1, false)
+        .persist_spawn_messages_with_compaction(Some("s-1"), &messages, 1, false)
         .await
         .expect("persist suffix");
 

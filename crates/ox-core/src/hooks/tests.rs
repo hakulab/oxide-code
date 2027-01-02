@@ -1516,10 +1516,10 @@ async fn cancelling_plugin_hook_sends_cancel_request_and_logs_debug_without_bloc
             .map(String::as_str),
         Some("plugin")
     );
+    let event_fields: Vec<_> = events.iter().map(|e| &e.fields).collect();
     assert!(
         !events.iter().any(|ev| ev.level == Level::WARN),
-        "cancelled plugin hook must not log a warning: {:?}",
-        events.iter().map(|e| &e.fields).collect::<Vec<_>>()
+        "cancelled plugin hook must not log a warning: {event_fields:?}"
     );
 }
 

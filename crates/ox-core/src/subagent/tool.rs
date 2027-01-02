@@ -426,7 +426,7 @@ impl Tool for InvokeSubagentTool {
                     Some(found) => (Some(name.to_owned()), Some(found)),
                     None => {
                         return Ok(ToolOutput::error(crate::config::format_missing_profile(
-                            &format!("unknown profile `{name}`"),
+                            format_args!("unknown profile `{name}`"),
                             &self.spawner.profiles,
                         )));
                     }

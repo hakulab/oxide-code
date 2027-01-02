@@ -204,13 +204,13 @@ pub fn lookup_profile<'a>(
         return Ok((name, found));
     }
     Err(format_missing_profile(
-        &format!("{source_label} `{name}` not found"),
+        format_args!("{source_label} `{name}` not found"),
         profiles,
     ))
 }
 
 pub(crate) fn format_missing_profile(
-    prefix: &str,
+    prefix: impl fmt::Display,
     profiles: &BTreeMap<String, AgentProfile>,
 ) -> String {
     if profiles.is_empty() {
@@ -307,6 +307,78 @@ pub enum ProfileError {
         /// Description of the parse or validation failure.
         reason: String,
     },
+}
+
+/// Discovers non-hidden `*.toml` and `*.md` profile files inside `dir`.
+///
+/// Scans `*.toml` files first and `*.md` files second, each sorted by filename, so Markdown
+/// overrides TOML on key collisions within the same directory. Symlinks to regular files are
+/// followed, and missing directories or malformed files are skipped with warnings.
+#[must_use]
+pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
+    let Ok(entries) = load_profiles_in_dir::<std::convert::Infallible>(dir, |err| {
+        tracing::warn!(error = %err, "skipping profile error while discovering directory");
+        Ok(())
+    });
+
+    let mut profiles = BTreeMap::new();
+    for (name, profile, _path) in entries {
+        profiles.insert(name, profile);
+    }
+    profiles
+}
+
+pub(super) fn load_profiles_in_dir<E>(
+    dir: &Path,
+    on_err: impl Fn(ConfigError) -> Result<(), E>,
+) -> Result<Vec<(String, AgentProfile, PathBuf)>, E> {
+    let files = list_regular_files_with_extensions(
+        dir,
+        &["toml", "md"],
+        |path, source| {
+            on_err(ConfigError::ReadDir {
+                path: path.to_path_buf(),
+                source,
+            })
+        },
+        |path, source| {
+            on_err(ConfigError::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            })
+        },
+    )?;
+
+    let (toml_files, md_files): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+    });
+
+    let mut loaded = Vec::with_capacity(toml_files.len() + md_files.len());
+
+    for path in toml_files {
+        let Some(stem) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::trim)
+            .filter(|stem| !stem.is_empty())
+        else {
+            continue;
+        };
+        match read_toml_file::<AgentProfile>(&path) {
+            Ok(profile) => loaded.push((stem.to_owned(), profile, path)),
+            Err(err) => on_err(err)?,
+        }
+    }
+
+    for path in md_files {
+        match parse_profile_file(&path) {
+            Ok((name, profile)) => loaded.push((name, profile, path)),
+            Err(err) => on_err(ConfigError::Profile(err))?,
+        }
+    }
+
+    Ok(loaded)
 }
 
 /// Reads and parses a Markdown [`AgentProfile`] from `path`, returning `(name, profile)`.
@@ -468,97 +540,6 @@ fn parse_frontmatter_max_turns(
                 })
         })
         .transpose()
-}
-
-/// Discovers non-hidden `*.toml` and `*.md` profile files inside `dir`.
-///
-/// Scans `*.toml` files first and `*.md` files second, each sorted by filename, so Markdown
-/// overrides TOML on key collisions within the same directory. Symlinks to regular files are
-/// followed, and missing directories or malformed files are skipped with warnings.
-#[must_use]
-pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
-    let Ok(entries) = load_profiles_in_dir::<std::convert::Infallible>(
-        dir,
-        |dir, err| {
-            tracing::warn!(
-                dir = %dir.display(),
-                error = %err,
-                "failed to read profiles directory"
-            );
-            Ok(())
-        },
-        |path, err| {
-            tracing::warn!(
-                path = %path.display(),
-                error = %err,
-                "skipping unreadable profile file"
-            );
-            Ok(())
-        },
-        |path, err| {
-            tracing::warn!(
-                path = %path.display(),
-                error = %err,
-                "skipping invalid TOML profile file"
-            );
-            Ok(())
-        },
-        |path, err| {
-            tracing::warn!(
-                path = %path.display(),
-                error = %err,
-                "skipping invalid Markdown profile file"
-            );
-            Ok(())
-        },
-    );
-
-    let mut profiles = BTreeMap::new();
-    for (name, profile, _path) in entries {
-        profiles.insert(name, profile);
-    }
-    profiles
-}
-
-pub(super) fn load_profiles_in_dir<E>(
-    dir: &Path,
-    on_dir_err: impl FnMut(&Path, std::io::Error) -> Result<(), E>,
-    on_file_err: impl FnMut(&Path, std::io::Error) -> Result<(), E>,
-    mut on_toml_err: impl FnMut(&Path, ConfigError) -> Result<(), E>,
-    mut on_md_err: impl FnMut(&Path, ProfileError) -> Result<(), E>,
-) -> Result<Vec<(String, AgentProfile, PathBuf)>, E> {
-    let files = list_regular_files_with_extensions(dir, &["toml", "md"], on_dir_err, on_file_err)?;
-
-    let (toml_files, md_files): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| {
-        path.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-    });
-
-    let mut loaded = Vec::with_capacity(toml_files.len() + md_files.len());
-
-    for path in toml_files {
-        let Some(stem) = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(str::trim)
-            .filter(|stem| !stem.is_empty())
-        else {
-            continue;
-        };
-        match read_toml_file::<AgentProfile>(&path) {
-            Ok(profile) => loaded.push((stem.to_owned(), profile, path)),
-            Err(err) => on_toml_err(&path, err)?,
-        }
-    }
-
-    for path in md_files {
-        match parse_profile_file(&path) {
-            Ok((name, profile)) => loaded.push((name, profile, path)),
-            Err(err) => on_md_err(&path, err)?,
-        }
-    }
-
-    Ok(loaded)
 }
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {
