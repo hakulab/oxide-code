@@ -169,6 +169,9 @@ pub(crate) struct ProviderArgs {
     /// Named agent profile from configuration or `profiles/`.
     #[arg(long)]
     pub(crate) profile: Option<String>,
+    /// Ignore any configured `default_profile` for this run.
+    #[arg(long, conflicts_with = "profile")]
+    pub(crate) no_profile: bool,
     /// Optional system instruction.
     #[arg(short, long)]
     pub(crate) system: Option<String>,
@@ -192,6 +195,7 @@ impl ProviderArgs {
             project_root,
             model_arg: self.model.as_deref(),
             profile_arg: self.profile.as_deref(),
+            no_profile: self.no_profile,
             base_url: self.base_url.clone(),
             api_key: self.api_key.clone(),
             reasoning_effort_arg: self.reasoning_effort,
@@ -714,7 +718,18 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
         runtime
             .active_profile
             .as_ref()
-            .and_then(|active| active.profile.system_prompt.clone())
+            .and_then(|active| active.profile.system_prompt.as_deref())
+            .map(|body| {
+                let cwd_str = cwd
+                    .as_deref()
+                    .map(|path| path.to_string_lossy())
+                    .unwrap_or_default();
+                let mut vars = vec![("model", runtime.model.wire_model.as_str())];
+                if !cwd_str.is_empty() {
+                    vars.push(("cwd", cwd_str.as_ref()));
+                }
+                ox_core::prompt::render_template(body, &vars)
+            })
     });
     let req = Request {
         model: runtime.model.wire_model,
@@ -1669,5 +1684,16 @@ mod tests {
         let vacuum_output = String::from_utf8(stdout).expect("utf8");
         assert!(vacuum_output.contains("Vacuumed session database:"));
         assert!(vacuum_output.contains("reclaimed"));
+    }
+
+    #[test]
+    fn cli_parses_no_profile_and_rejects_conflict_with_profile() {
+        let parsed = Cli::try_parse_from(["ox", "--no-profile"]).expect("parse --no-profile");
+        assert!(parsed.chat.workspace.provider.no_profile);
+        assert_eq!(parsed.chat.workspace.provider.profile, None);
+
+        let err = Cli::try_parse_from(["ox", "--profile", "coding", "--no-profile"])
+            .expect_err("--profile and --no-profile must conflict");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 }

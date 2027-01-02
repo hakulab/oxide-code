@@ -2389,3 +2389,137 @@ fn assert_deploy_palette_prefill_and_run(app: &mut App) {
     assert!(app.overlay().is_none());
     assert_eq!(app.input(), "");
 }
+
+#[test]
+fn profile_command_opens_picker_handles_none_and_rejects_while_busy() {
+    let parent_wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
+    };
+    let profiles = BTreeMap::from([
+        (
+            "coding".to_owned(),
+            ox_core::config::AgentProfile {
+                description: Some("Coding workflow".to_owned()),
+                ..ox_core::config::AgentProfile::default()
+            },
+        ),
+        (
+            "writing".to_owned(),
+            ox_core::config::AgentProfile {
+                description: Some("Writing workflow".to_owned()),
+                ..ox_core::config::AgentProfile::default()
+            },
+        ),
+    ]);
+    let resolver = Arc::new(ConfigModelResolver::new(
+        parent_wire,
+        Some("openai".to_owned()),
+        default_target,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        profiles,
+        ModelCatalog::default(),
+    ));
+
+    let mut app = test_app()
+        .with_model_resolver(resolver)
+        .with_active_profile("coding");
+
+    app.set_input("/profile".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let Some(Overlay::Select { list, .. }) = app.overlay() else {
+        panic!("expected profile picker overlay");
+    };
+    assert_eq!(
+        list.items,
+        vec![
+            "none - base config",
+            "coding - Coding workflow (active)",
+            "writing - Writing workflow",
+        ]
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SwitchProfile(Some("coding".to_owned())))
+    );
+
+    // Selecting `none - base config` from picker emits `SwitchProfile(None)`.
+    app.set_input("/profile".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SwitchProfile(None))
+    );
+
+    app.set_input("/profile none".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SwitchProfile(None))
+    );
+
+    // Busy guard rejects both direct `/profile` and confirming a picker selection.
+    app.submit_user_message("working".into(), Vec::new());
+    app.set_input("/profile writing".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let busy_notice = app
+        .notices()
+        .get(crate::app::PROFILE_SWITCH_NOTICE_KEY)
+        .expect("busy warning notice");
+    assert_eq!(busy_notice.severity, NoticeSeverity::Warn);
+    assert!(busy_notice.message.contains("while a turn is active"));
+}
+
+#[test]
+fn profile_command_warns_in_daemon_mode_and_when_no_profiles_configured() {
+    let mut daemon_app = test_app().with_daemon_mode(true);
+    daemon_app.set_input("/profile".into());
+    assert_eq!(daemon_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(
+        daemon_app
+            .notices()
+            .get(crate::app::PROFILE_SWITCH_NOTICE_KEY)
+            .is_some_and(|n| n.message.contains("daemon mode"))
+    );
+
+    let empty_wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let empty_resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&empty_wire),
+        None,
+        ResolvedModelTarget {
+            wire: empty_wire,
+            model: TEST_MODEL.to_owned(),
+            provider: None,
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            catalog_model: None,
+            resolution: ox_core::subagent::ModelResolution::Inherited,
+        },
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        ModelCatalog::default(),
+    ));
+    let mut empty_app = test_app().with_model_resolver(empty_resolver);
+    empty_app.set_input("/profile".into());
+    assert_eq!(empty_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(
+        empty_app
+            .notices()
+            .get(crate::app::PROFILE_SWITCH_NOTICE_KEY)
+            .is_some_and(|n| n.message.contains("No profiles configured"))
+    );
+}

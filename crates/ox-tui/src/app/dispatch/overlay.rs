@@ -6,7 +6,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
 
-use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, OverlayKind};
+use crate::app::{
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, OverlayKind, PROFILE_SWITCH_BUSY_MESSAGE,
+    PROFILE_SWITCH_NOTICE_KEY,
+};
 use crate::input::inspector::InspectorActionKind;
 use crate::input::overlay::{HelpAction, Overlay, OverlayOutcome, PaletteTarget};
 use crate::notices::NoticeSeverity;
@@ -134,6 +137,23 @@ impl App {
             }
             (OverlayKind::ModelPicker { model_keys }, OverlayOutcome::Selected { index, .. }) => {
                 model_keys.get(*index).cloned().map(AppAction::SwitchModel)
+            }
+            (
+                OverlayKind::ProfilePicker { profile_names },
+                OverlayOutcome::Selected { index, .. },
+            ) => {
+                if self.is_busy() {
+                    self.queue_model_warning(
+                        PROFILE_SWITCH_NOTICE_KEY,
+                        PROFILE_SWITCH_BUSY_MESSAGE,
+                    );
+                    None
+                } else {
+                    profile_names
+                        .get(*index)
+                        .cloned()
+                        .map(AppAction::SwitchProfile)
+                }
             }
             (OverlayKind::EffortPicker { levels }, OverlayOutcome::Selected { index, .. }) => {
                 levels

@@ -411,6 +411,109 @@ fn token_breakdown_classifies_sections_and_skips_blank_entries() {
     assert_eq!(breakdown.total_tokens, 14);
 }
 
+#[test]
+fn filter_sections_applies_allowlist_and_denylist() {
+    let base = || {
+        SystemPromptBuilder::new()
+            .with_section("instructions", "AGENTS")
+            .with_section("skills", "SKILLS")
+            .with_section("mcp", "MCP")
+            .with_section("goal", "GOAL")
+    };
+
+    let mut allow_only = base();
+    allow_only.filter_sections(Some(&["instructions".into(), "skills".into()]), &[]);
+    assert_eq!(allow_only.render(), "AGENTS\n\nSKILLS");
+
+    let mut deny_only = base();
+    deny_only.filter_sections(None, &["instructions".into(), "mcp".into()]);
+    assert_eq!(deny_only.render(), "SKILLS\n\nGOAL");
+
+    let mut both = base();
+    both.filter_sections(
+        Some(&["instructions".into(), "skills".into(), "mcp".into()]),
+        &["mcp".into()],
+    );
+    assert_eq!(both.render(), "AGENTS\n\nSKILLS");
+
+    let mut empty_allow = base();
+    empty_allow.filter_sections(Some(&[]), &[]);
+    assert_eq!(empty_allow.render(), "");
+}
+
+#[test]
+fn insert_section_after_replaces_in_place_inserts_after_target_or_prepends() {
+    let mut builder = SystemPromptBuilder::new()
+        .with_section("instructions", "AGENTS")
+        .with_section("skills", "SKILLS");
+
+    builder.insert_section_after("instructions", PromptSection::new("profile", "PROFILE"));
+    assert_eq!(builder.render(), "AGENTS\n\nPROFILE\n\nSKILLS");
+
+    builder.insert_section_after("instructions", PromptSection::new("profile", "UPDATED"));
+    assert_eq!(builder.render(), "AGENTS\n\nUPDATED\n\nSKILLS");
+
+    let mut without_instructions = SystemPromptBuilder::new().with_section("skills", "SKILLS");
+    without_instructions
+        .insert_section_after("instructions", PromptSection::new("profile", "PROFILE"));
+    assert_eq!(without_instructions.render(), "PROFILE\n\nSKILLS");
+}
+
+#[test]
+fn prompt_prefix_cache_invalidated_checks_history_system_and_tools() {
+    let tool_a = crate::message::ToolSpec {
+        name: "read".to_owned(),
+        description: "Read file".to_owned(),
+        input_schema: serde_json::json!({}),
+        read_only: true,
+        parallel_safe: true,
+        deferred: false,
+        backgroundable: false,
+        subagent_only: false,
+        display_arg: None,
+    };
+    let tool_b = crate::message::ToolSpec {
+        name: "write".to_owned(),
+        description: "Write file".to_owned(),
+        input_schema: serde_json::json!({}),
+        read_only: false,
+        parallel_safe: false,
+        deferred: false,
+        backgroundable: false,
+        subagent_only: false,
+        display_arg: None,
+    };
+
+    assert!(!prompt_prefix_cache_invalidated(
+        false,
+        Some("old"),
+        Some("new"),
+        std::slice::from_ref(&tool_a),
+        std::slice::from_ref(&tool_b),
+    ));
+    assert!(!prompt_prefix_cache_invalidated(
+        true,
+        Some("same"),
+        Some("same"),
+        std::slice::from_ref(&tool_a),
+        std::slice::from_ref(&tool_a),
+    ));
+    assert!(prompt_prefix_cache_invalidated(
+        true,
+        Some("old"),
+        Some("new"),
+        std::slice::from_ref(&tool_a),
+        std::slice::from_ref(&tool_a),
+    ));
+    assert!(prompt_prefix_cache_invalidated(
+        true,
+        Some("same"),
+        Some("same"),
+        std::slice::from_ref(&tool_a),
+        &[tool_a.clone(), tool_b],
+    ));
+}
+
 fn mkfifo(path: &std::path::Path) {
     let status = std::process::Command::new("mkfifo")
         .arg(path)

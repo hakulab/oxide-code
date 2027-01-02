@@ -486,6 +486,13 @@ fn validate_daemon_client_overrides_enforces_run_and_acp_bridge_rules() {
     assert!(acp_msg.contains("--model"));
     assert!(acp_msg.contains("--mode"));
 
+    ws.provider.no_profile = true;
+    let no_profile_err =
+        validate_daemon_client_overrides(&ws, &storage, false, DaemonOverrideMode::Run)
+            .expect_err("daemon mode rejects --no-profile");
+    assert!(no_profile_err.to_string().contains("--no-profile"));
+    ws.provider.no_profile = false;
+
     // `--trust` is rejected in run, chat, and ACP bridge modes to avoid widening daemon trust.
     ws.trust = true;
     for mode in [

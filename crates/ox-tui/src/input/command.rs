@@ -125,6 +125,8 @@ pub enum CommandEffect {
     Recap,
     /// `Some(name)` switches directly, and `None` opens the model picker.
     Model(Option<String>),
+    /// `Some(name)` switches directly (`"none"` clears), and `None` opens the profile picker.
+    Profile(Option<String>),
     /// `Some(name)` switches directly, and `None` opens the live-preview theme picker.
     Theme(Option<String>),
     /// `Some(level)` sets directly, and `None` opens the effort picker.

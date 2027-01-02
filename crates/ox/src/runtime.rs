@@ -11,7 +11,7 @@ use ox_core::client::{AuthPluginRegistry, ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
     ModelConfig, ProviderConfig, ProviderWire, SandboxConfig, default_bundled_package_dirs,
-    discover_profiles_in_dir,
+    discover_profiles_in_dir, lookup_profile, resolve_model_role,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::permissions::SessionMode;
@@ -118,6 +118,9 @@ pub(crate) struct RawTuiConfig {
 pub(crate) struct SubagentRuntimeConfig {
     pub(crate) providers: BTreeMap<String, ProviderConfig>,
     pub(crate) models: BTreeMap<String, ModelConfig>,
+    pub(crate) model_roles: BTreeMap<String, String>,
+    pub(crate) default_model_key: Option<String>,
+    pub(crate) cli_reasoning_effort: Option<ReasoningEffort>,
     pub(crate) base_profiles: BTreeMap<String, AgentProfile>,
     pub(crate) profiles: BTreeMap<String, AgentProfile>,
     pub(crate) active_provider: Option<String>,
@@ -206,6 +209,7 @@ impl ResolvedRuntime {
         &self,
         agent: &ox_core::agent::Agent,
         startup_wire: &Arc<dyn Wire>,
+        active_profile: Option<&AgentProfile>,
     ) -> Arc<dyn ModelResolver> {
         let live_wire = Arc::clone(agent.wire());
         let active_provider = Arc::ptr_eq(&live_wire, startup_wire)
@@ -240,6 +244,16 @@ impl ResolvedRuntime {
                 self.subagent.models.clone(),
                 self.subagent.profiles.clone(),
                 self.subagent.catalog.clone(),
+            )
+            .with_model_roles(self.subagent.model_roles.clone())
+            .with_active_profile_model_roles(
+                active_profile
+                    .map(|p| p.model_roles.clone())
+                    .unwrap_or_default(),
+            )
+            .with_base_model_fallback(
+                self.subagent.default_model_key.clone(),
+                self.subagent.cli_reasoning_effort,
             )
             .with_auth_registry(self.auth_registry.clone()),
         )
@@ -287,6 +301,16 @@ impl ResolvedRuntime {
                 profiles,
                 catalog,
             )
+            .with_model_roles(self.subagent.model_roles.clone())
+            .with_active_profile_model_roles(
+                self.active_profile()
+                    .map(|p| p.model_roles.clone())
+                    .unwrap_or_default(),
+            )
+            .with_base_model_fallback(
+                self.subagent.default_model_key.clone(),
+                self.subagent.cli_reasoning_effort,
+            )
             .with_default_model_key(self.model.config_key.clone())
             .with_auth_registry(self.auth_registry.clone()),
         )
@@ -301,6 +325,7 @@ pub(crate) struct ProviderLookup<'a> {
     pub(crate) project_root: Option<&'a Path>,
     pub(crate) model_arg: Option<&'a str>,
     pub(crate) profile_arg: Option<&'a str>,
+    pub(crate) no_profile: bool,
     pub(crate) base_url: Option<String>,
     pub(crate) api_key: Option<String>,
     pub(crate) reasoning_effort_arg: Option<ReasoningEffort>,
@@ -363,16 +388,25 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     let cfg = fallback_loaded.config;
     let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
-    let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
-    let model = lookup
+    let active_profile = resolve_active_profile(
+        lookup.no_profile,
+        lookup.profile_arg,
+        cfg.default_profile.as_deref(),
+        &profiles,
+    )?;
+    let raw_model = lookup
         .model_arg
         .or_else(|| {
             active_profile
                 .as_ref()
                 .and_then(|active| active.profile.model.as_deref())
         })
-        .context("pass --model <id> (defaults to the google wire without config), --config <path>, or configure ~/.config/ox/config.toml with default_model")?
-        .to_owned();
+        .context("pass --model <id> (defaults to the google wire without config), --config <path>, or configure ~/.config/ox/config.toml with default_model")?;
+    let empty_roles = BTreeMap::new();
+    let profile_roles = active_profile
+        .as_ref()
+        .map_or(&empty_roles, |active| &active.profile.model_roles);
+    let model = resolve_model_role(raw_model, &[profile_roles, &cfg.model_roles])?.to_owned();
     let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
         active_profile
             .as_ref()
@@ -412,6 +446,8 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         tui,
         acp: cfg.acp,
         subagent: SubagentRuntimeConfig {
+            model_roles: cfg.model_roles,
+            cli_reasoning_effort: lookup.reasoning_effort_arg,
             base_profiles,
             profiles,
             catalog,
@@ -465,9 +501,14 @@ fn resolve_runtime_from_config(
 
     let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
-    let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
+    let active_profile = resolve_active_profile(
+        lookup.no_profile,
+        lookup.profile_arg,
+        cfg.default_profile.as_deref(),
+        &profiles,
+    )?;
 
-    let model_key = select_model_key(
+    let raw_model_key = select_model_key(
         cfg.default_model.as_deref(),
         path,
         lookup.model_arg,
@@ -475,6 +516,11 @@ fn resolve_runtime_from_config(
             .as_ref()
             .and_then(|active| active.profile.model.as_deref()),
     )?;
+    let empty_roles = BTreeMap::new();
+    let profile_roles = active_profile
+        .as_ref()
+        .map_or(&empty_roles, |active| &active.profile.model_roles);
+    let model_key = resolve_model_role(raw_model_key, &[profile_roles, &cfg.model_roles])?;
     let Some(model_cfg) = cfg.models.get(model_key) else {
         if cfg.models.is_empty() {
             bail!(
@@ -529,6 +575,9 @@ fn resolve_runtime_from_config(
         subagent: SubagentRuntimeConfig {
             providers: cfg.providers,
             models: cfg.models,
+            model_roles: cfg.model_roles,
+            default_model_key: cfg.default_model,
+            cli_reasoning_effort: lookup.reasoning_effort_arg,
             base_profiles,
             profiles,
             active_provider: Some(active_provider),
@@ -584,30 +633,28 @@ fn overlay_project_profiles(
 }
 
 fn resolve_active_profile(
+    no_profile: bool,
     profile_arg: Option<&str>,
+    default_profile: Option<&str>,
     profiles: &BTreeMap<String, AgentProfile>,
 ) -> Result<Option<ActiveProfile>> {
-    let Some(raw_name) = profile_arg else {
+    if no_profile {
         return Ok(None);
+    }
+    let (raw_name, source_label) = match profile_arg {
+        Some(raw) if raw.trim().is_empty() => bail!("--profile must not be empty"),
+        Some(raw) => (raw, "profile"),
+        None => match default_profile.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => (raw, "default_profile"),
+            None => return Ok(None),
+        },
     };
-    let name = raw_name.trim();
-    if name.is_empty() {
-        bail!("--profile must not be empty");
-    }
-    if let Some(found) = profiles.get(name) {
-        return Ok(Some(ActiveProfile {
-            name: name.to_owned(),
-            profile: found.clone(),
-        }));
-    }
-    if profiles.is_empty() {
-        bail!("profile `{name}` not found (no profiles configured)");
-    }
-    let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
-    bail!(
-        "profile `{name}` not found (available profiles: {})",
-        available.join(", ")
-    );
+    let (name, found) =
+        lookup_profile(profiles, raw_name, source_label).map_err(|msg| anyhow!(msg))?;
+    Ok(Some(ActiveProfile {
+        name: name.to_owned(),
+        profile: found.clone(),
+    }))
 }
 
 fn select_model_key<'a>(
@@ -2032,6 +2079,84 @@ mod tests {
                 && empty_msg.contains("(no models configured)"),
             "unexpected error: {empty_msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_honors_default_profile_no_profile_precedence_and_model_roles() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            formatdoc! {r#"
+                default_model = "@flagship"
+                default_profile = "coding"
+
+                [model_roles]
+                flagship = "primary"
+                mini = "helper"
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "openai-key"
+
+                [models.primary]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+
+                [models.helper]
+                provider = "openai"
+                model = "{TEST_MODEL_ALT}"
+
+                [profiles.coding]
+                model = "@mini"
+
+                [profiles.writing]
+                model = "@prose"
+
+                [profiles.writing.model_roles]
+                prose = "helper"
+            "#},
+        )
+        .expect("write config");
+
+        let from_default = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path.clone()),
+            ..isolated_lookup()
+        })
+        .await
+        .expect("default_profile activates automatically");
+        assert_eq!(from_default.active_profile_name(), Some("coding"));
+        assert_eq!(from_default.model.wire_model, TEST_MODEL_ALT);
+
+        let from_explicit = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path.clone()),
+            profile_arg: Some("writing"),
+            ..isolated_lookup()
+        })
+        .await
+        .expect("--profile overrides default_profile and resolves profile model_roles");
+        assert_eq!(from_explicit.active_profile_name(), Some("writing"));
+        assert_eq!(from_explicit.model.wire_model, TEST_MODEL_ALT);
+
+        let from_no_profile = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path.clone()),
+            no_profile: true,
+            ..isolated_lookup()
+        })
+        .await
+        .expect("--no-profile clears default_profile and uses default_model @flagship");
+        assert_eq!(from_no_profile.active_profile_name(), None);
+        assert_eq!(from_no_profile.model.wire_model, TEST_MODEL);
+
+        let from_cli_role = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path),
+            no_profile: true,
+            model_arg: Some("@mini"),
+            ..isolated_lookup()
+        })
+        .await
+        .expect("--model @mini resolves via base model_roles");
+        assert_eq!(from_cli_role.model.wire_model, TEST_MODEL_ALT);
     }
 
     fn isolated_lookup<'a>() -> ProviderLookup<'a> {

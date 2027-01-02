@@ -18,7 +18,7 @@ commands).
 │    /compact      │
 │    /concurrency  │
 │                  │
-╰ ↑/↓ sele… ↓ 1/77 ╯
+╰ ↑/↓ sele… ↓ 1/78 ╯
 
 ──────────── MANUAL
 ❯ Ask anything...
@@ -40,7 +40,7 @@ begin (/help for commands).
 │    /compact       Compact conversat… │
 │    /concurrency   Show or set max p… │
 │                                      │
-╰ ↑/↓ select · Enter run · Esc… ↓ 1/77 ╯
+╰ ↑/↓ select · Enter run · Esc… ↓ 1/78 ╯
 
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
@@ -62,7 +62,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /compact       Compact conversation history ([focus])                     │
 │    /concurrency   Show or set max parallel tool calls                        │
 │                                                                              │
-╰ ↑/↓ select · Enter run · Esc cancel ───────────────────────────────── ↓ 1/77 ╯
+╰ ↑/↓ select · Enter run · Esc cancel ───────────────────────────────── ↓ 1/78 ╯
 
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)

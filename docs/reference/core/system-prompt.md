@@ -15,11 +15,12 @@ In agent sessions, `ox` assembles the system prompt from ordered sections. You c
 
 | Section         | Purpose                                                                                |
 | --------------- | -------------------------------------------------------------------------------------- |
-| `instructions`  | Layered `AGENTS.md` files and CLI or profile instructions                              |
+| `instructions`  | Layered `AGENTS.md` files and CLI `--system` instructions                              |
+| `profile`       | Active [profile]'s `system_prompt` rendered with `{{cwd}}` and `{{model}}`             |
 | `skills`        | Always-active [skill][Skills] bodies and on-demand skill index                         |
 | Plugin sections | Static `prompt_sections` from a plugin manifest or [`prompt/sections`][Plugin Methods] |
 
-Updating a section by name replaces it in place while preserving section order, and new section names append at the end. When rendering the final system prompt, `ox` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
+Updating a section by name replaces it in place while preserving section order, and new section names append at the end. When an active [profile] declares `sections` (allowlist) or `exclude_sections` (denylist), `ox` filters inherited sections while keeping the profile's own `system_prompt` unless CLI `--system` overrides it. When rendering the final system prompt, `ox` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
 
 ## `AGENTS.md` Instruction Loading
 
@@ -29,7 +30,7 @@ Before applying directory overrides, `ox` builds the `instructions` section by j
 2. `<package_root>/AGENTS.md` for each explicit root in list order
 3. `<config_root>/AGENTS.md` in the user configuration directory
 4. `<workdir>/AGENTS.md` in the active workspace (requires workspace trust, see [Project Trust])
-5. CLI `--system` text or, when omitted, the active [profile]'s `system_prompt`
+5. CLI `--system` text
 
 `ox` skips missing and whitespace-only files and includes each canonical path only once, at its first occurrence in this order. It warns about unreadable or non-UTF-8 files and continues loading the rest.
 
@@ -60,7 +61,7 @@ Directory loading follows these rules:
 
 ## Template Placeholders
 
-Declarative prompt overrides and custom [compaction][Compaction] prompts expand `{{...}}` placeholders before replacing a section or system prompt.
+Declarative prompt overrides, profile `system_prompt` bodies, and custom [compaction][Compaction] prompts expand `{{...}}` placeholders before replacing a section or system prompt.
 
 - **Syntax**: Placeholders use `{{name}}` with lowercase ASCII letters, digits, or underscores (`[a-z0-9_]+`) and optional ASCII spaces inside the braces.
 - **Escaping**: Prefix a valid placeholder with a backslash (`\{{name}}`) to emit literal `{{name}}` without the backslash.

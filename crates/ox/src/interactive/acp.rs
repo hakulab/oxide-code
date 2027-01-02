@@ -672,6 +672,7 @@ impl AcpSessionBuilder<'_> {
                 workdir: assembly.workdir.clone(),
                 trust: assembly.trust,
                 agent_cfg,
+                explicit_system: self.options.explicit_system.map(str::to_owned),
                 tools,
                 plugins: self.plugins,
                 prompt_sections,

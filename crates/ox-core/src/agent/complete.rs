@@ -133,9 +133,9 @@ fn resolve_complete_target(
                 params.reasoning_effort,
             )
             .map_err(|err| match err {
-                SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
-                    HostCompleteError::InvalidParams(err.to_string())
-                }
+                SpawnError::UnknownProfile(_)
+                | SpawnError::UnknownProvider { .. }
+                | SpawnError::ModelRole(_) => HostCompleteError::InvalidParams(err.to_string()),
                 other => HostCompleteError::Internal(other.to_string()),
             })?,
         (None, Some(profile)) => {
@@ -881,5 +881,39 @@ mod tests {
                 "non-fallback error should not include raw-fallback note: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn run_host_complete_maps_model_role_error_to_invalid_params() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let resolver = crate::subagent::ConfigModelResolver::new(
+            Arc::clone(&wire),
+            None,
+            ResolvedModelTarget {
+                wire: Arc::clone(&wire),
+                model: TEST_MODEL.into(),
+                provider: Some("openai".into()),
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                catalog_model: None,
+                resolution: ModelResolution::Inherited,
+            },
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+            crate::catalog::ModelCatalog::default(),
+        );
+        let params = raw_complete_params("@missing");
+
+        let err = run_host_complete_cancellable(wire, TEST_MODEL, &params, Some(&resolver), None)
+            .await
+            .expect_err("unknown role should fail");
+        assert!(
+            matches!(err, HostCompleteError::InvalidParams(ref msg) if msg.contains("@missing")),
+            "expected InvalidParams for unknown @role, got: {err:?}"
+        );
     }
 }

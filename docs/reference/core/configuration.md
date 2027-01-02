@@ -85,7 +85,7 @@ Hidden files (leading `.`) are ignored. `profiles/` loads `.toml` files first an
 
 Merge behavior depends on value kind:
 
-- **Named maps** (`providers`, `models`, `profiles`): replace whole entries by key.
+- **Named maps** (`providers`, `models`, `profiles`, `model_roles`): replace whole entries by key.
 - **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
 - **Nested tables** (see [Agent Behavior], [Extensions], and [TUI][tui-section] below): merge recursively by key.
 - **Scalars**: take the highest-precedence non-empty value.
@@ -145,14 +145,16 @@ env = { RUST_LOG = "info" }
 
 ## Top-Level Fields
 
-| Field                     | Type      | Default | Description                                                                                                                         |
-| ------------------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `default_model`           | `string`  | None    | Key in `[models]` used when neither `--model` nor the selected profile specifies a model                                            |
-| `max_stop_blocks`         | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
-| `max_parallel_tool_calls` | `integer` | None    | Optional cap on concurrent `parallel_safe` tool calls per wave (`≥ 1`, omitted runs the entire wave concurrently)                   |
-| `session_mode`            | `string`  | None    | Default [session mode][Permissions], overridden by `--mode`                                                                         |
-| `theme`                   | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
-| `package_roots`           | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration (see [Packages])                                |
+| Field                     | Type                  | Default | Description                                                                                                                         |
+| ------------------------- | --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `default_model`           | `string`              | None    | Key in `[models]` or `@<role>` alias used when neither `--model` nor the selected profile specifies a model                         |
+| `default_profile`         | `string`              | None    | Profile name applied at startup unless overridden by `--profile` or disabled with `--no-profile`                                    |
+| `model_roles`             | `map<string, string>` | `{}`    | Logical model role aliases (`mini = "fast"`) resolved whenever a model reference starts with `@`                                    |
+| `max_stop_blocks`         | `integer`             | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
+| `max_parallel_tool_calls` | `integer`             | None    | Optional cap on concurrent `parallel_safe` tool calls per wave (`≥ 1`, omitted runs the entire wave concurrently)                   |
+| `session_mode`            | `string`              | None    | Default [session mode][Permissions], overridden by `--mode`                                                                         |
+| `theme`                   | `string`              | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
+| `package_roots`           | `path[]`              | `[]`    | Declarative package root directories loaded in list order before user configuration (see [Packages])                                |
 
 ## Models and Providers
 
@@ -250,18 +252,22 @@ pricing = { input = 1.25, output = 5.0 }
 
 An optional table mapping user-defined profile names to either a model string shorthand (`fast = "gemini-fast"`) or a full `[profiles.<name>]` table. Profiles can also be defined as standalone `profiles/<name>.toml` or Markdown `profiles/<name>.md` files in package roots, the user configuration root, and trusted project `<workdir>/.ox/profiles/` directories.
 
-| Field              | Type              | Default | Description                                                                                |
-| ------------------ | ----------------- | ------- | ------------------------------------------------------------------------------------------ |
-| `description`      | `string`          | None    | Short summary advertised in `invoke_subagent` when set                                     |
-| `model`            | `string`          | None    | Model key or ID (defaults to `default_model` on the CLI or the parent model for subagents) |
-| `reasoning_effort` | `string`          | None    | Default reasoning effort (same values as [`[models.<name>]`][models-section])              |
-| `tools`            | `string[]` or CSV | None    | Tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)                 |
-| `read_only`        | `boolean`         | `false` | Keep only tools declaring `read_only: true`, with an exception for teammate messaging      |
-| `max_turns`        | `integer` (`≥ 1`) | None    | Optional maximum model turn cap                                                            |
-| `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)  |
-| `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                |
+| Field              | Type                  | Default | Description                                                                                                            |
+| ------------------ | --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `description`      | `string`              | None    | Short summary advertised in `invoke_subagent` and `/profile` when set                                                  |
+| `model`            | `string`              | None    | Model key, `@<role>` alias, or ID (defaults to `default_model` on the CLI or the parent model for subagents)           |
+| `model_roles`      | `map<string, string>` | `{}`    | Profile-local `@<role>` aliases overriding top-level `[model_roles]` while this profile is active                      |
+| `reasoning_effort` | `string`              | None    | Default reasoning effort (same values as [`[models.<name>]`][models-section])                                          |
+| `tools`            | `string[]` or CSV     | None    | Tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)                                             |
+| `sections`         | `string[]` or CSV     | None    | Optional allowlist of inherited system prompt section names (`"instructions"`, `"skills"`, or plugin section names)    |
+| `exclude_sections` | `string[]` or CSV     | `[]`    | Inherited system prompt section names excluded from the rendered prompt                                                |
+| `read_only`        | `boolean`             | `false` | Keep only tools declaring `read_only: true`, with an exception for teammate messaging                                  |
+| `max_turns`        | `integer` (`≥ 1`)     | None    | Optional maximum model turn cap                                                                                        |
+| `system_prompt`    | `string`              | None    | Optional system prompt supporting `{{cwd}}` and `{{model}}` (populated from the Markdown body in `profiles/<name>.md`) |
+| `skills`           | `string[]` or CSV     | `[]`    | Skill names pinned at session start from the skill registry                                                            |
 
-- **Model resolution**: With configuration loaded, the CLI resolves a profile's `model` as a `[models]` key (falling back to a raw model ID on the `google` wire without configuration). Passing `--model` overrides the profile, and subagents also accept raw model IDs on the session's wire.
+- **Profile selection**: Top-level sessions resolve the initial profile in precedence order `--no-profile` > `--profile` > `default_profile` > none. Interactive TUI sessions can switch profiles mid-session with `/profile [name | none]`.
+- **Model resolution**: Model strings starting with `@` (such as `@mini`, `@flagship`, or `@prose`) resolve against the active profile's `model_roles` first and fall back to top-level `[model_roles]`, rejecting unknown or cyclic role aliases. With configuration loaded, the CLI resolves the resulting key in `[models]` (falling back to a raw model ID on the `google` wire without configuration). Passing `--model` overrides the profile, and subagents also accept raw model IDs on the session's wire.
 - **Teammate messaging**: [Persistent teammates][teammate-tools] retain `send_message` and `list_peers` even when `tools` omits them or `read_only` is `true`.
 
 See [Models] and [Subagents] for catalog, discovery, and delegation rules.

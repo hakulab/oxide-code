@@ -102,6 +102,7 @@ impl AppEnvironment {
 pub(super) struct SessionMeta {
     pub(super) model: String,
     pub(super) active_model_key: Option<String>,
+    pub(super) active_profile: Option<String>,
     pub(super) model_display_name: Option<String>,
     pub(super) provider: Option<String>,
     pub(super) reasoning_effort: Option<ReasoningEffort>,
@@ -118,6 +119,7 @@ impl SessionMeta {
         Self {
             model,
             active_model_key: None,
+            active_profile: None,
             model_display_name: None,
             provider: None,
             reasoning_effort: None,

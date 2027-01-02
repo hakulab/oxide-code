@@ -12,7 +12,9 @@ use ox_core::session::SessionError;
 use crate::app::{
     ARCHIVED_ANCESTOR_UNARCHIVE_WARN, AUTH_LOGIN_NOTICE_KEY, App, AppAction,
     BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
-    MODEL_SWITCH_NOTICE_KEY, OverlayKind, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
+    MODEL_SWITCH_NOTICE_KEY, OverlayKind, PROFILE_SWITCH_BUSY_MESSAGE,
+    PROFILE_SWITCH_DAEMON_UNAVAILABLE_MESSAGE, PROFILE_SWITCH_NOTICE_KEY,
+    PROFILE_SWITCH_UNAVAILABLE_MESSAGE, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
     CommandContext, CommandEffect, ConcurrencyCmd, DiffPaneCmd, HistoryCmd, LocalEffect,
@@ -128,6 +130,10 @@ impl App {
 
             CommandEffect::Model(target) => {
                 self.guard_writable(|this| this.apply_model_command(target))
+            }
+
+            CommandEffect::Profile(target) => {
+                self.guard_writable(|this| this.apply_profile_command(target))
             }
 
             CommandEffect::Theme(target) => self.apply_theme_command(target),
@@ -594,6 +600,77 @@ impl App {
         );
     }
 
+    fn apply_profile_command(&mut self, target: Option<String>) -> Option<AppAction> {
+        if self.is_busy() {
+            self.queue_model_warning(PROFILE_SWITCH_NOTICE_KEY, PROFILE_SWITCH_BUSY_MESSAGE);
+            return None;
+        }
+        if let Some(raw) = target {
+            if raw.eq_ignore_ascii_case("none") {
+                Some(AppAction::SwitchProfile(None))
+            } else {
+                Some(AppAction::SwitchProfile(Some(raw)))
+            }
+        } else {
+            self.open_profile_picker();
+            None
+        }
+    }
+
+    fn open_profile_picker(&mut self) {
+        if self.is_daemon_mode() {
+            self.queue_model_warning(
+                PROFILE_SWITCH_NOTICE_KEY,
+                PROFILE_SWITCH_DAEMON_UNAVAILABLE_MESSAGE,
+            );
+            return;
+        }
+        let Some(resolver) = self.model_resolver() else {
+            self.queue_model_warning(
+                PROFILE_SWITCH_NOTICE_KEY,
+                PROFILE_SWITCH_UNAVAILABLE_MESSAGE,
+            );
+            return;
+        };
+        let profiles = resolver.profiles();
+        let active_profile = self.active_profile();
+        if profiles.is_empty() && active_profile.is_none() {
+            self.queue_model_warning(PROFILE_SWITCH_NOTICE_KEY, "No profiles configured");
+            return;
+        }
+
+        let mut items = Vec::with_capacity(profiles.len() + 1);
+        let mut profile_names = Vec::with_capacity(profiles.len() + 1);
+        let mut selected = 0;
+
+        let none_suffix = if active_profile.is_none() {
+            " (active)"
+        } else {
+            ""
+        };
+        items.push(format!("none - base config{none_suffix}"));
+        profile_names.push(None);
+
+        for (name, profile) in profiles {
+            let is_active = active_profile == Some(name.as_str());
+            if is_active {
+                selected = items.len();
+            }
+            let suffix = if is_active { " (active)" } else { "" };
+            let label = match profile.description.as_deref() {
+                Some(desc) => format!("{name} - {desc}{suffix}"),
+                None => format!("{name}{suffix}"),
+            };
+            items.push(label);
+            profile_names.push(Some(name.clone()));
+        }
+
+        self.open_overlay_with_kind(
+            Overlay::select_with_selected("Switch profile", items, selected),
+            OverlayKind::ProfilePicker { profile_names },
+        );
+    }
+
     fn apply_effort_command(&mut self, level: Option<ReasoningEffort>) -> Option<AppAction> {
         if let Some(level) = level {
             Some(AppAction::SetReasoningEffort(level))
@@ -667,7 +744,7 @@ impl App {
         Some(levels)
     }
 
-    fn queue_model_warning(&mut self, key: &str, message: impl Into<String>) {
+    pub(super) fn queue_model_warning(&mut self, key: &str, message: impl Into<String>) {
         self.upsert_notice(
             Notice::new(key, NoticeSeverity::Warn, message).queued_for(MODEL_NOTICE_TTL),
         );
@@ -740,6 +817,7 @@ fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
         | CommandEffect::Compact(_)
         | CommandEffect::Recap
         | CommandEffect::Model(_)
+        | CommandEffect::Profile(_)
         | CommandEffect::Effort(_)
         | CommandEffect::Concurrency(_)
         | CommandEffect::SetSessionMode(_)

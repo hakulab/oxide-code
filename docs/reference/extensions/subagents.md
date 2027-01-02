@@ -14,7 +14,7 @@ Each subagent run is configured from the calling session's defaults, an optional
 - **Context and lifecycle**: Foreground and one-shot background runs start with a fresh history and return their final output when done. Persistent background teammates stay alive to receive follow-up mailbox messages.
 - **Session persistence**: Foreground subagents run ephemerally unless promoted to the background, while background subagents and persistent teammates persist a linked child [session][Sessions] when session storage is active. If a persisted background subagent is cancelled before completion, completed progress is flushed to its child session so [`/resume`][Commands] retains it.
 - **Working directory and trust**: Child agents inherit the parent's working directory and workspace trust state.
-- **Model, prompt, and skills**: Subagents can target a named profile, a `[models.<name>]` key, or a raw wire model identifier, with optional `reasoning_effort`, `system_prompt`, and pinned [skills][Skills].
+- **Model, prompt, and skills**: Subagents can target a named profile (shared with CLI `--profile` and TUI `/profile`), a `[models.<name>]` key, a `@<role>` alias from `model_roles`, or a raw wire model identifier, with optional `reasoning_effort`, `system_prompt`, and pinned [skills][Skills].
 - **Tool and safety bounds**: In addition to [tool filtering], subagents respect `max_turns` (default: unlimited), `max_stop_blocks` (default: `3`), and `max_depth` (default: `3`).
 
 ## Cross-Provider Model and Profile Resolution

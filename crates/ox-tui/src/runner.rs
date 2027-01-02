@@ -55,7 +55,7 @@ use self::host::{
 };
 pub use self::host::{
     AuthLoginExecutor, AuthLoginRequest, PluginReloadOutcome, PluginReloader, PreparedPlugins,
-    SinglePluginReloadOutcome,
+    ProfileSwitchOutcome, SinglePluginReloadOutcome,
 };
 #[cfg(test)]
 use self::host::{CompactPrepared, CompleteFuture, DetachedCompactFuture, spawn_prompt_wait_hooks};
@@ -129,8 +129,10 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let model_resolver = app.model_resolver();
     let plugin_reloader = app.take_plugin_reloader();
     let doctor_runner = app.take_doctor_runner();
+    let base_tools = Arc::clone(agent.tools());
     let host = AgentHost {
         agent,
+        base_tools,
         session_store,
         model_resolver,
         plugin_reloader,

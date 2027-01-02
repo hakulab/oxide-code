@@ -78,6 +78,7 @@ pub(crate) struct PluginChannels {
 
 pub(crate) struct AssembleAgentInputs {
     pub(crate) agent_cfg: AgentConfig,
+    pub(crate) explicit_system: Option<String>,
     pub(crate) channels: PluginChannels,
     pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
@@ -90,6 +91,7 @@ pub(crate) struct BuildAgentInputs<'a> {
     pub(crate) workdir: PathBuf,
     pub(crate) trust: TrustDecision,
     pub(crate) agent_cfg: AgentConfig,
+    pub(crate) explicit_system: Option<String>,
     pub(crate) tools: Arc<ToolRegistry>,
     pub(crate) plugins: &'a WorkspacePlugins,
     pub(crate) prompt_sections: Vec<PromptSection>,
@@ -315,11 +317,17 @@ fn rewire_agent_plugins(
             trust: inputs.trust,
             model: Some(agent.config().model.clone()),
             instruction_files: inputs.instruction_files,
-            explicit_system: inputs.explicit_system.or_else(|| {
-                inputs
-                    .active_profile
-                    .and_then(|profile| profile.system_prompt.clone())
-            }),
+            explicit_system: inputs.explicit_system,
+            profile_system: inputs
+                .active_profile
+                .and_then(|profile| profile.system_prompt.clone()),
+            allowed_sections: inputs
+                .active_profile
+                .and_then(|profile| profile.sections.clone()),
+            excluded_sections: inputs
+                .active_profile
+                .map(|profile| profile.exclude_sections.clone())
+                .unwrap_or_default(),
             plugin_sections: inputs.prompt_sections,
             prompt_dirs: inputs.prompt_dirs,
         });
@@ -340,6 +348,7 @@ fn rewire_agent_plugins(
 pub(crate) struct PluginApplyInputs<'a> {
     pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
     pub(crate) explicit_system: Option<&'a str>,
+    pub(crate) active_profile: Option<&'a ox_core::config::AgentProfile>,
     pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
@@ -621,6 +630,7 @@ impl WorkspaceRuntime {
             workdir: self.workdir.clone(),
             trust: self.trust,
             agent_cfg: inputs.agent_cfg,
+            explicit_system: inputs.explicit_system,
             tools,
             plugins: &plugins,
             prompt_sections,
@@ -647,6 +657,7 @@ impl WorkspaceRuntime {
         host_callback: Arc<WorkspaceHostCallback>,
         lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
         reloaded_extensions: Option<WorkspaceExtensions>,
+        pinned_context: &[String],
     ) -> PreparedWorkspacePlugins {
         let plugin_configs = reloaded_extensions
             .as_ref()
@@ -666,11 +677,6 @@ impl WorkspaceRuntime {
             config_names.push((client.manifest().name.clone(), config_name));
             clients.push(client);
         }
-        let pinned_context = self
-            .runtime
-            .active_profile
-            .as_ref()
-            .map_or(&[][..], |profile| profile.profile.skills.as_slice());
         let (plugin_prompt_sections, preloaded_context_tags) =
             collect_plugin_prompt_sections_by_plugin(
                 &clients,
@@ -696,6 +702,7 @@ impl WorkspaceRuntime {
         host_callback: Arc<WorkspaceHostCallback>,
         lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
         plugins: &[PluginConfig],
+        pinned_context: &[String],
     ) -> Result<PreparedSinglePlugin> {
         let Some(plugin_cfg) = find_plugin_config(plugins, target, config_name_override) else {
             bail!("plugin `{target}` is not configured");
@@ -710,11 +717,6 @@ impl WorkspaceRuntime {
         .await
         {
             Ok(client) => {
-                let pinned_context = self
-                    .runtime
-                    .active_profile
-                    .as_ref()
-                    .map_or(&[][..], |profile| profile.profile.skills.as_slice());
                 let (prompt_sections, preloaded_context_tags) = collect_plugin_prompt_sections(
                     std::slice::from_ref(&client),
                     &self.workdir,
@@ -770,9 +772,12 @@ impl WorkspaceRuntime {
         inputs: PluginApplyInputs<'_>,
     ) {
         self.runtime.auth_registry.sync_from_clients(clients);
+        let active_profile = inputs
+            .active_profile
+            .or_else(|| self.runtime.active_profile());
         let model_resolver = inputs.model_resolver.unwrap_or_else(|| {
             self.runtime
-                .build_model_resolver_for_agent(agent, &self.wire)
+                .build_model_resolver_for_agent(agent, &self.wire, active_profile)
         });
         let catalog_model = agent
             .attachment_resolver()
@@ -796,7 +801,7 @@ impl WorkspaceRuntime {
                 command_hooks: agent.hooks().command_hooks().to_vec(),
                 clients,
                 profiles: Arc::new(self.runtime.subagent.profiles.clone()),
-                active_profile: self.runtime.active_profile(),
+                active_profile,
                 session_overlay: None,
                 model_resolver,
                 permission_handler: inputs.permission_handler,
@@ -861,18 +866,26 @@ impl WorkspaceRuntime {
             workdir,
             trust,
             mut agent_cfg,
+            explicit_system,
             tools,
             plugins,
             prompt_sections,
             attachment_resolver,
         } = inputs;
+        let active_profile = self.runtime.active_profile();
+        let profile_system = active_profile.and_then(|profile| profile.system_prompt.clone());
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
                 workdir: workdir.clone(),
                 trust,
                 model: Some(agent_cfg.model.clone()),
                 instruction_files: self.runtime.extensions.instruction_files.clone(),
-                explicit_system: agent_cfg.system.clone(),
+                explicit_system,
+                profile_system,
+                allowed_sections: active_profile.and_then(|profile| profile.sections.clone()),
+                excluded_sections: active_profile
+                    .map(|profile| profile.exclude_sections.clone())
+                    .unwrap_or_default(),
                 plugin_sections: prompt_sections,
                 prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
             });

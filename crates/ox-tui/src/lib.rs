@@ -30,8 +30,9 @@ pub use permissions::{PermissionRequestReceiver, permission_channel};
 pub use render::statusline::StatusLineConfig;
 pub use runner::{
     AuthLoginExecutor, AuthLoginRequest, DaemonSessionStartup, DaemonTuiExit, DaemonTuiOptions,
-    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome,
-    restore_terminal_on_panic, run_tui, run_tui_daemon, run_tui_daemon_with_test_backend,
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, ProfileSwitchOutcome,
+    SinglePluginReloadOutcome, restore_terminal_on_panic, run_tui, run_tui_daemon,
+    run_tui_daemon_with_test_backend,
 };
 pub use style::config::{
     TuiConfig, load_builtin_tui_preset, load_tui_preset_file, resolve_tui_config,

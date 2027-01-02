@@ -12,6 +12,7 @@ use crate::agent::Agent;
 use crate::agent::{AgentEventStream, AgentStopReason};
 use crate::catalog::ModelPricing;
 use crate::client::{ReasoningEffort, Usage};
+use crate::config::ModelRoleError;
 use crate::message::Message;
 #[cfg(doc)]
 use crate::message::ToolSpec;
@@ -185,6 +186,10 @@ pub enum SpawnError {
     /// Requested profile name was not found in configuration.
     #[error("unknown profile `{0}`")]
     UnknownProfile(String),
+
+    /// A `@<role>` logical model role alias could not be resolved.
+    #[error(transparent)]
+    ModelRole(#[from] ModelRoleError),
 
     /// Configured model entry referenced a provider missing from `[providers]`.
     #[error("{}", format_unknown_provider(model, provider, available_providers))]

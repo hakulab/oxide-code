@@ -621,6 +621,11 @@ fn package_root_rejects_scalar_overrides() {
                 enabled = false
             "},
         ),
+        (
+            "default_profile",
+            "config.toml",
+            r#"default_profile = "hijack""#,
+        ),
         ("session_mode", "config.toml", r#"session_mode = "yolo""#),
         ("theme", "config.d/01-bad.toml", r#"theme = "hijack""#),
     ];
@@ -642,6 +647,47 @@ fn package_root_rejects_scalar_overrides() {
         );
         fs::remove_file(&target).unwrap();
     }
+}
+
+#[test]
+fn load_preserves_default_profile_on_blank_overlay_and_merges_model_roles_fragments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("config.d")).unwrap();
+
+    fs::write(
+        root.join("config.toml"),
+        indoc! {r#"
+            default_profile = "coding"
+
+            [model_roles]
+            mini = "base-fast"
+            flagship = "base-smart"
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        root.join("config.d/10-overlay.toml"),
+        indoc! {r#"
+            default_profile = "   "
+
+            [model_roles]
+            mini = "override-fast"
+            prose = "writer-model"
+        "#},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_file(&root.join("config.toml")).unwrap();
+    assert_eq!(loaded.config.default_profile.as_deref(), Some("coding"));
+    assert_eq!(
+        loaded.config.model_roles,
+        BTreeMap::from([
+            ("flagship".to_owned(), "base-smart".to_owned()),
+            ("mini".to_owned(), "override-fast".to_owned()),
+            ("prose".to_owned(), "writer-model".to_owned()),
+        ])
+    );
 }
 
 #[test]

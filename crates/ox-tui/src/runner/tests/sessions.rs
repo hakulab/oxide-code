@@ -1898,8 +1898,11 @@ fn test_agent_host(
     dir: &std::path::Path,
     session_store: Option<Arc<std::sync::Mutex<SessionStore>>>,
 ) -> AgentHost {
+    let agent = AgentTestBuilder::new(dir).build();
+    let base_tools = Arc::clone(agent.tools());
     AgentHost {
-        agent: AgentTestBuilder::new(dir).build(),
+        agent,
+        base_tools,
         session_store,
         model_resolver: None,
         plugin_reloader: None,

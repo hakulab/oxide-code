@@ -1000,7 +1000,9 @@ impl Agent {
         Arc::clone(&self.runtime.max_parallel_tool_calls)
     }
 
-    pub(crate) fn active_tool_specs(&self) -> (Vec<ToolSpec>, u64) {
+    /// Returns the currently active tool specifications and total registered tool count.
+    #[must_use]
+    pub fn active_tool_specs(&self) -> (Vec<ToolSpec>, u64) {
         let tools = self.runtime.build_active_tool_specs(self.session_mode());
         (tools.specs, tools.registered)
     }
@@ -1072,6 +1074,21 @@ impl Agent {
     /// Updates the active reasoning effort level used on subsequent turns.
     pub const fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
         self.config.reasoning_effort = effort;
+    }
+
+    /// Updates the active agent profile name reported in telemetry hooks.
+    pub fn set_agent_profile(&mut self, profile: Option<String>) {
+        self.config.agent_profile = profile;
+    }
+
+    /// Replaces the pinned context identifiers forwarded to `prompt/sections` and compaction hooks.
+    pub fn set_pinned_context(&mut self, pinned_context: Vec<String>) {
+        self.config.pinned_context = pinned_context;
+    }
+
+    /// Updates the optional maximum turn cap for subsequent runs.
+    pub const fn set_max_turns(&mut self, max_turns: Option<usize>) {
+        self.config.max_turns = max_turns;
     }
 
     /// Replaces the system prompt, optional token breakdown, and [`SystemPromptRefresher`]

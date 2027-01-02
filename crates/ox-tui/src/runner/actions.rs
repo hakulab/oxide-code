@@ -3,6 +3,7 @@
 mod compact;
 mod model;
 mod plugins;
+mod profile;
 mod session;
 mod shell_clipboard;
 mod turns;
@@ -39,6 +40,8 @@ use self::plugins::{
     handle_invoke_plugin_action, handle_reload_plugin, handle_reload_plugins,
     handle_restart_plugin_service,
 };
+use self::profile::handle_switch_profile;
+pub(super) use self::profile::switch_agent_profile;
 pub(super) use self::session::{ensure_agent_session, rewind_agent_session, switch_agent_session};
 #[cfg(test)]
 pub(super) use self::session::{
@@ -80,6 +83,10 @@ use crate::notices::{Notice, NoticeSeverity};
 pub(super) const MOUSE_CAPTURE_NOTICE_KEY: &str = "tui.mouse_capture";
 const QUIT_TASK_CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "central AppAction dispatch table routing each variant to its handler"
+)]
 pub(super) async fn handle_app_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
     action: AppAction,
@@ -175,6 +182,7 @@ where
         } => handle_auth_login(ctx, provider.as_deref(), device, no_browser),
         AppAction::CancelAuthLogin => handle_cancel_auth_login(ctx),
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
+        AppAction::SwitchProfile(target) => handle_switch_profile(ctx, target.as_deref()).await,
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetMaxParallelToolCalls(limit) => handle_set_max_parallel_tool_calls(ctx, limit),
         AppAction::SetSessionMode(mode) => handle_set_session_mode(ctx, mode),

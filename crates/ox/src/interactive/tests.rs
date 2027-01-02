@@ -1977,7 +1977,7 @@ async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire(
     let mut agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire_a))
         .build();
-    let before_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a);
+    let before_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a, None);
     let startup_target = before_switch
         .resolve(None, Some("fast"), None)
         .expect("resolve startup provider before switch");
@@ -2000,7 +2000,7 @@ async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire(
     };
     agent.apply_model_target(&target_b);
 
-    let after_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a);
+    let after_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a, None);
     let inherited = after_switch
         .resolve(None, None, None)
         .expect("resolve inherited target after switch");
@@ -2054,6 +2054,7 @@ fn empty_plugin_apply_inputs(
         session_store: None,
         team: None,
         explicit_system: None,
+        active_profile: None,
     }
 }
 
@@ -2455,6 +2456,7 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
     let mut assembled = ws.assemble_agent_without_plugins(
         crate::workspace::AssembleAgentInputs {
             agent_cfg,
+            explicit_system: None,
             channels: crate::workspace::PluginChannels::default(),
             model_resolver: Some(Arc::clone(&shared_resolver)),
             permission_handler: None,
@@ -2500,6 +2502,7 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
         crate::workspace::PluginApplyInputs {
             host_callback: &assembled.host_callback,
             explicit_system: None,
+            active_profile: None,
             model_resolver: Some(Arc::clone(&shared_resolver)),
             permission_handler: None,
             mailbox: None,

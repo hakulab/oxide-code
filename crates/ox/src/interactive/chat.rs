@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use anyhow::Result;
 use async_trait::async_trait;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
-use ox_core::config::{Config, default_bundled_package_dirs};
+use ox_core::config::{AgentProfile, Config, default_bundled_package_dirs};
 use ox_core::hooks::HookEvent;
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode as PermissionSessionMode;
@@ -40,17 +40,18 @@ use crate::auth::{StandaloneAuthContext, WorkspaceAuthLoginExecutor};
 use crate::daemon::{DaemonClientTargetRequest, DaemonOverrideMode, resolve_daemon_client_target};
 use crate::doctor::DoctorArgs;
 use crate::runtime::{
-    ModelRuntime, WorkspaceExtensions, resolve_config_source, resolve_default_config_path,
-    resolve_tui_from_loaded, resolve_workdir,
+    ActiveProfile, ModelRuntime, WorkspaceExtensions, resolve_config_source,
+    resolve_default_config_path, resolve_tui_from_loaded, resolve_workdir,
 };
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
     AssembleAgentInputs, EnqueuePromptFuture, EnqueuePromptHandler, InitialSessionMode,
     PluginApplyInputs, PluginChannels, PreparedSinglePlugin, PreparedWorkspacePlugins,
     ProcessPluginDiscoveryEnv, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime,
-    flatten_plugin_prompt_sections, persist_workspace_trust, prepare_workspace_trust_prompt,
-    resolve_effective_plugins_with_ctx, resolve_initial_session_mode, resolve_session_trust,
-    shutdown_plugins, start_peer_session_handle, update_plugin_prompt_section_cache,
+    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
+    persist_workspace_trust, prepare_workspace_trust_prompt, resolve_effective_plugins_with_ctx,
+    resolve_initial_session_mode, resolve_session_trust, shutdown_plugins,
+    start_peer_session_handle, update_plugin_prompt_section_cache,
 };
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
@@ -357,6 +358,7 @@ pub(super) async fn build_chat_agent(
     let assembled = ws.assemble_agent_without_plugins(
         AssembleAgentInputs {
             agent_cfg,
+            explicit_system: explicit_system.clone(),
             channels: chat_channels.plugins,
             model_resolver: Some(Arc::clone(&shared_model_resolver)),
             permission_handler: Some(Arc::clone(&permission_handler)),
@@ -412,11 +414,13 @@ pub(super) async fn build_chat_agent(
             standalone_auth,
         )))
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
+            active_profile: Mutex::new(ws.runtime.active_profile.clone()),
             ws,
             config_path,
             default_config_path,
             host_callback: assembled.host_callback,
             explicit_system,
+            cli_max_turns: chat.workspace.max_turns,
             model_resolver: shared_model_resolver,
             permission_handler: Some(permission_handler),
             mailbox: Some(mailbox),
@@ -761,6 +765,9 @@ fn build_chat_app(
     if let Some(rx) = receivers.team_event {
         app = app.with_team_event_receiver(rx);
     }
+    if let Some(active) = &ws.runtime.active_profile {
+        app = app.with_active_profile(active.name.clone());
+    }
     Ok(app)
 }
 
@@ -847,6 +854,7 @@ struct WorkspacePluginReloader {
     default_config_path: Option<PathBuf>,
     host_callback: Arc<WorkspaceHostCallback>,
     explicit_system: Option<String>,
+    cli_max_turns: Option<usize>,
     model_resolver: Arc<dyn ModelResolver>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     mailbox: Option<Arc<AgentMailbox>>,
@@ -854,21 +862,33 @@ struct WorkspacePluginReloader {
     team: Option<Arc<TeamHandle>>,
     lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
     active_plugins: ActivePlugins,
+    active_profile: Mutex<Option<ActiveProfile>>,
     manifest_to_config: Mutex<BTreeMap<String, String>>,
     plugin_prompt_sections: Mutex<BTreeMap<String, Vec<PromptSection>>>,
 }
 
 impl WorkspacePluginReloader {
-    fn apply_inputs(&self) -> PluginApplyInputs<'_> {
+    fn apply_inputs<'a>(
+        &'a self,
+        active_profile: Option<&'a AgentProfile>,
+    ) -> PluginApplyInputs<'a> {
         PluginApplyInputs {
             host_callback: &self.host_callback,
             explicit_system: self.explicit_system.as_deref(),
+            active_profile,
             model_resolver: Some(Arc::clone(&self.model_resolver)),
             permission_handler: self.permission_handler.clone(),
             mailbox: self.mailbox.clone(),
             session_store: self.session_store.clone(),
             team: self.team.clone(),
         }
+    }
+
+    fn current_pinned_context(&self) -> Vec<String> {
+        lock_unpoisoned(&self.active_profile)
+            .as_ref()
+            .map(|active| active.profile.skills.clone())
+            .unwrap_or_default()
     }
 
     fn collect_cached_prompt_sections(&self, clients: &[Arc<PluginClient>]) -> Vec<PromptSection> {
@@ -892,12 +912,14 @@ impl PluginReloader for WorkspacePluginReloader {
         } else {
             None
         };
+        let pinned_context = self.current_pinned_context();
         let prepared = self
             .ws
             .prepare_plugins(
                 Arc::clone(&self.host_callback),
                 self.lifecycle_tx.as_ref(),
                 reloaded_extensions,
+                &pinned_context,
             )
             .await;
         Ok(PreparedPlugins::new(prepared))
@@ -930,9 +952,12 @@ impl PluginReloader for WorkspacePluginReloader {
             }
         }
         lock_unpoisoned(&self.plugin_prompt_sections).clone_from(&prepared.plugin_prompt_sections);
-        let (plugins, failed) =
-            self.ws
-                .apply_prepared_plugins(agent, prepared, self.apply_inputs());
+        let active_profile = lock_unpoisoned(&self.active_profile).clone();
+        let (plugins, failed) = self.ws.apply_prepared_plugins(
+            agent,
+            prepared,
+            self.apply_inputs(active_profile.as_ref().map(|active| &active.profile)),
+        );
         lock_unpoisoned(&self.active_plugins).clone_from(&plugins);
         PluginReloadOutcome { plugins, failed }
     }
@@ -946,6 +971,7 @@ impl PluginReloader for WorkspacePluginReloader {
             )
             .await?;
         let config_override = lock_unpoisoned(&self.manifest_to_config).get(name).cloned();
+        let pinned_context = self.current_pinned_context();
         let prepared = self
             .ws
             .prepare_single_plugin(
@@ -954,6 +980,7 @@ impl PluginReloader for WorkspacePluginReloader {
                 Arc::clone(&self.host_callback),
                 self.lifecycle_tx.as_ref(),
                 &reloaded_extensions.plugins,
+                &pinned_context,
             )
             .await?;
         Ok(PreparedPlugins::new(prepared))
@@ -1044,8 +1071,13 @@ impl PluginReloader for WorkspacePluginReloader {
             });
         }
         let prompt_sections = self.collect_cached_prompt_sections(&clients);
-        self.ws
-            .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs());
+        let active_profile = lock_unpoisoned(&self.active_profile).clone();
+        self.ws.rebuild_agent_plugins(
+            agent,
+            &clients,
+            prompt_sections,
+            self.apply_inputs(active_profile.as_ref().map(|active| &active.profile)),
+        );
         outcome
     }
 
@@ -1065,21 +1097,70 @@ impl PluginReloader for WorkspacePluginReloader {
                 refreshed_prompt_sections,
             )
         };
+        let active_profile = lock_unpoisoned(&self.active_profile).clone();
+        self.ws.rebuild_agent_plugins(
+            agent,
+            &clients,
+            prompt_sections,
+            self.apply_inputs(active_profile.as_ref().map(|active| &active.profile)),
+        );
+    }
+
+    async fn rewire_for_profile(
+        &self,
+        agent: &mut Agent,
+        profile_name: Option<&str>,
+        profile: Option<&AgentProfile>,
+    ) -> std::result::Result<bool, String> {
+        let resolved = profile_name.zip(profile).map(|(name, p)| ActiveProfile {
+            name: name.to_owned(),
+            profile: p.clone(),
+        });
+        if let Some(cli_max_turns) = self.cli_max_turns {
+            agent.set_max_turns(Some(cli_max_turns));
+        }
+
+        let clients = lock_unpoisoned(&self.active_plugins).clone();
+        if clients.is_empty() {
+            agent.set_preloaded_context_tags(Vec::new());
+        } else {
+            let pinned_context = profile.map_or(&[][..], |p| p.skills.as_slice());
+            let (sections_by_plugin, preloaded_context_tags) =
+                collect_plugin_prompt_sections_by_plugin(
+                    &clients,
+                    &self.ws.workdir,
+                    self.ws.trust,
+                    pinned_context,
+                )
+                .await;
+            *lock_unpoisoned(&self.plugin_prompt_sections) = sections_by_plugin;
+            agent.set_preloaded_context_tags(preloaded_context_tags);
+        }
+
+        lock_unpoisoned(&self.active_profile).clone_from(&resolved);
+        let prompt_sections = self.collect_cached_prompt_sections(&clients);
         self.ws
-            .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs());
+            .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs(profile));
+        Ok(true)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, RwLock};
+    use std::sync::{Arc, Mutex, RwLock};
 
     use indoc::{formatdoc, indoc};
+    use ox_core::agent::{Agent, AgentConfig};
+    use ox_core::client::{AuthPluginRegistry, Wire};
+    use ox_core::config::{AgentProfile, Config};
     use ox_core::mailbox::ROOT_PEER_ID;
     use ox_core::plugin::{EnqueueDelivery, HostEnqueuePromptParams};
-    use ox_core::test_support::TEST_MODEL;
+    use ox_core::test_support::{ScriptedWire, TEST_MODEL};
+    use ox_core::tools::{ToolContext, ToolRegistry};
     use ox_core::trust::TrustDecision;
+    use ox_tui::PluginReloader as _;
     use tempfile::TempDir;
 
     use super::{
@@ -1349,5 +1430,136 @@ mod tests {
         let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].body, "run on next turn");
+    }
+
+    #[tokio::test]
+    async fn workspace_plugin_reloader_rewires_profile_retains_across_reload_and_restores_none() {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("AGENTS.md"), "Workspace base rules.").unwrap();
+        let (reloader, mut agent, writing) = reloader_profile_fixture(dir.path());
+
+        let rewired = reloader
+            .rewire_for_profile(&mut agent, Some("writing"), Some(&writing))
+            .await
+            .expect("rewire to writing");
+        assert!(rewired);
+        assert_eq!(agent.config().max_turns, Some(12));
+        let writing_sys = agent.config().system.as_deref().unwrap_or_default();
+        assert!(writing_sys.contains("Writing in"));
+        assert!(!writing_sys.contains("Workspace base rules."));
+
+        // Full `/plugin reload` (`prepare` + `apply`) preserves the runtime-switched profile.
+        let prepared = reloader.prepare(false).await.expect("prepare reload");
+        _ = reloader.apply(&mut agent, prepared);
+        let after_reload_sys = agent.config().system.as_deref().unwrap_or_default();
+        assert!(after_reload_sys.contains("Writing in"));
+        assert!(!after_reload_sys.contains("Workspace base rules."));
+
+        // Switching to `None` clears the profile and restores base `AGENTS.md`.
+        let cleared = reloader
+            .rewire_for_profile(&mut agent, None, None)
+            .await
+            .expect("rewire to none");
+        assert!(cleared);
+        let none_sys = agent.config().system.as_deref().unwrap_or_default();
+        assert!(none_sys.contains("Workspace base rules."));
+        assert!(!none_sys.contains("Writing in"));
+    }
+
+    fn reloader_profile_fixture(
+        workdir: &std::path::Path,
+    ) -> (super::WorkspacePluginReloader, Agent, AgentProfile) {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let coding = AgentProfile {
+            system_prompt: Some("Coding in {{cwd}} with {{model}}.".to_owned()),
+            skills: vec!["rust".to_owned()],
+            max_turns: Some(8),
+            ..AgentProfile::default()
+        };
+        let writing = AgentProfile {
+            system_prompt: Some("Writing in {{cwd}} with {{model}}.".to_owned()),
+            exclude_sections: vec!["instructions".to_owned()],
+            skills: vec!["prose".to_owned()],
+            read_only: true,
+            ..AgentProfile::default()
+        };
+        let provider = Config::from_toml(indoc! {r#"
+            [providers.primary]
+            wire = "openai"
+            api_key = "test-key"
+        "#})
+        .expect("parse provider")
+        .providers
+        .remove("primary")
+        .expect("primary provider");
+
+        let runtime = crate::runtime::ResolvedRuntime {
+            model: crate::runtime::ModelRuntime {
+                config_key: None,
+                provider,
+                wire_model: TEST_MODEL.to_owned(),
+                display_name: None,
+                pricing: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                catalog_model: None,
+            },
+            active_profile: Some(super::ActiveProfile {
+                name: "coding".to_owned(),
+                profile: coding.clone(),
+            }),
+            extensions: crate::runtime::WorkspaceExtensions::default(),
+            tui: crate::runtime::RawTuiConfig::default(),
+            acp: toml::Table::new(),
+            subagent: crate::runtime::SubagentRuntimeConfig {
+                profiles: BTreeMap::from([
+                    ("coding".to_owned(), coding),
+                    ("writing".to_owned(), writing.clone()),
+                ]),
+                ..crate::runtime::SubagentRuntimeConfig::default()
+            },
+            auth_registry: AuthPluginRegistry::new(),
+        };
+        let model_resolver = runtime.build_model_resolver(Arc::clone(&wire), None);
+        let initial_active = runtime.active_profile.clone();
+        let ws = crate::workspace::WorkspaceRuntime {
+            workdir: workdir.to_path_buf(),
+            trust: TrustDecision::Allowed,
+            runtime,
+            wire: Arc::clone(&wire),
+        };
+        let host_callback = Arc::new(crate::workspace::WorkspaceHostCallback::new(
+            workdir.to_path_buf(),
+            Arc::clone(&wire),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let reloader = super::WorkspacePluginReloader {
+            active_profile: Mutex::new(initial_active),
+            ws,
+            config_path: None,
+            default_config_path: None,
+            host_callback,
+            explicit_system: None,
+            cli_max_turns: Some(12),
+            model_resolver,
+            permission_handler: None,
+            mailbox: None,
+            session_store: None,
+            team: None,
+            lifecycle_tx: None,
+            active_plugins: Arc::new(Mutex::new(Vec::new())),
+            manifest_to_config: Mutex::default(),
+            plugin_prompt_sections: Mutex::default(),
+        };
+        let agent = Agent::new(
+            wire,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(workdir.to_path_buf()),
+            AgentConfig::new(TEST_MODEL),
+        );
+        (reloader, agent, writing)
     }
 }

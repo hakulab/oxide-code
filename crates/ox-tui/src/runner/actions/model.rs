@@ -1,7 +1,7 @@
 use ox_core::agent::Agent;
 use ox_core::client::ReasoningEffort;
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
-use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
+use ox_core::subagent::{ConfigModelResolver, ModelResolution, ModelResolver as _};
 use ratatui::backend::Backend;
 
 use crate::app::{App, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY};
@@ -99,10 +99,10 @@ pub(in crate::runner) fn switch_agent_model(
     let switched = resolver
         .resolve(None, Some(target), current_effort)
         .map_err(|err| err.to_string())?;
-    let active_model_key = resolver
-        .models()
-        .contains_key(target)
-        .then(|| target.to_owned());
+    let active_model_key = match &switched.resolution {
+        ModelResolution::ConfiguredKey { key, .. } => Some(key.clone()),
+        _ => None,
+    };
     resolver.set_default_target_with_key(switched.clone(), active_model_key.clone());
     agent.apply_model_target(&switched);
     Ok(ModelSwitchOutcome {

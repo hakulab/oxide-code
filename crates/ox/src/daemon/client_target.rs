@@ -262,6 +262,9 @@ fn find_daemon_client_override_conflict(
     if workspace.provider.profile.is_some() {
         unsupported.push("--profile");
     }
+    if workspace.provider.no_profile {
+        unsupported.push("--no-profile");
+    }
     if workspace.provider.base_url.is_some() {
         unsupported.push("--base-url");
     }

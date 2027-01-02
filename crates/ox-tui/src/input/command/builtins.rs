@@ -164,6 +164,14 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
     );
     register_spec(
         registry,
+        "profile",
+        "Switch active profile (or open profile picker)",
+        Some("[name | none]"),
+        CommandExecution::Immediate,
+        handle_profile_command,
+    );
+    register_spec(
+        registry,
         "resume",
         "Resume a session or open the session picker",
         Some("[id]"),
@@ -539,6 +547,18 @@ fn handle_plugin_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
         (Some("reload"), None) => CommandEffect::Plugin(PluginCmd::Reload),
         _ => CommandEffect::system_message(format!("Usage: {prefix}plugin [reload]")),
     }
+}
+
+fn handle_profile_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return CommandEffect::Profile(None);
+    }
+    if trimmed.split_whitespace().count() > 1 {
+        let prefix = ctx.command_prefix;
+        return CommandEffect::system_message(format!("Usage: {prefix}profile [name | none]"));
+    }
+    CommandEffect::Profile(Some(trimmed.to_owned()))
 }
 
 fn handle_resume_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
