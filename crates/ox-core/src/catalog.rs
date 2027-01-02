@@ -357,8 +357,18 @@ impl ModelCatalog {
     /// Parses a [`ModelCatalog`] from TOML data.
     pub fn from_toml(input: &str) -> Result<Self, CatalogError> {
         let mut catalog = Self::default();
-        catalog.apply_toml_with_path(input, None)?;
+        catalog.apply_toml(input)?;
         Ok(catalog)
+    }
+
+    /// Merges TOML model entries into `self` in document order.
+    ///
+    /// Entries whose `id` matches an existing model (exact or slash-suffix) or that declare
+    /// `extends` patch only the specified fields onto that base entry. Brand-new standalone
+    /// entries without `extends` require `provider_wire`, `context_window`, and
+    /// `max_output_tokens`.
+    pub fn apply_toml(&mut self, input: &str) -> Result<(), CatalogError> {
+        self.apply_toml_with_path(input, None)
     }
 
     fn apply_toml_with_path(
@@ -1249,6 +1259,213 @@ mod tests {
         })
         .unwrap();
         assert_eq!(missing_catalog, ModelCatalog::builtin());
+    }
+
+    #[test]
+    fn apply_toml_patches_existing_models_and_rejects_incomplete_new_models() {
+        let mut catalog = ModelCatalog::builtin();
+        let base = catalog.models().next().unwrap().clone();
+        let base_id = &base.id;
+
+        catalog
+            .apply_toml(&formatdoc! {r#"
+                [[models]]
+                id = "{base_id}"
+                context_window = 524288
+                supported_efforts = ["low", "high"]
+                max_attachment_bytes = 20971520
+                pricing = {{ input = 1.25, output = 5.0 }}
+            "#})
+            .unwrap();
+
+        let patched = catalog.get(base_id).unwrap();
+        assert_eq!(patched.wire, base.wire);
+        assert_eq!(patched.max_output_tokens, base.max_output_tokens);
+        assert_eq!(patched.input_modalities, base.input_modalities);
+        assert_eq!(patched.context_window, 524_288);
+        assert_eq!(
+            patched.supported_efforts,
+            vec![ReasoningEffort::Low, ReasoningEffort::High]
+        );
+        assert_eq!(patched.max_attachment_bytes, Some(20_971_520));
+        assert_eq!(
+            patched.pricing,
+            Some(ModelPricing {
+                input: 1.25,
+                output: 5.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            })
+        );
+
+        let err = catalog
+            .apply_toml(indoc! {r#"
+                [[models]]
+                id = "unknown-standalone-model"
+                max_attachment_bytes = 10485760
+            "#})
+            .unwrap_err();
+        assert!(matches!(
+            &err,
+            CatalogError::IncompleteModel {
+                path: None,
+                id,
+                missing,
+            } if id == "unknown-standalone-model"
+                && missing == &["provider_wire", "context_window", "max_output_tokens"]
+        ));
+    }
+
+    #[test]
+    fn load_layers_overlays_embedded_and_synced_cache_models() {
+        let dir = TempDir::new().unwrap();
+        let cache_path = dir.path().join("cache.toml");
+        let user_path = dir.path().join("user.toml");
+        let project_path = dir.path().join("project.toml");
+        let builtin = ModelCatalog::builtin();
+        let embedded_base = builtin.models().next().unwrap().clone();
+        let embedded_id = &embedded_base.id;
+
+        std::fs::write(
+            &cache_path,
+            indoc! {r#"
+                [[models]]
+                id = "synced-only-model"
+                name = "Synced Only"
+                provider_wire = "anthropic"
+                context_window = 200000
+                max_output_tokens = 16384
+                supports_reasoning = true
+                supported_efforts = ["low", "medium", "high"]
+                input_modalities = ["text", "image"]
+            "#},
+        )
+        .unwrap();
+        std::fs::write(
+            &user_path,
+            formatdoc! {r#"
+                [[models]]
+                id = "{embedded_id}"
+                max_attachment_bytes = 15728640
+                supported_efforts = ["low", "medium"]
+
+                [[models]]
+                id = "synced-only-model"
+                max_attachment_bytes = 20971520
+                context_window = 300000
+            "#},
+        )
+        .unwrap();
+        std::fs::write(
+            &project_path,
+            formatdoc! {r#"
+                [[models]]
+                id = "{embedded_id}"
+                pricing = {{ input = 2.0, output = 8.0 }}
+
+                [[models]]
+                id = "synced-only-model"
+                supported_efforts = ["medium", "high"]
+                pricing = {{ input = 3.0, output = 15.0, cache_read = 0.3 }}
+            "#},
+        )
+        .unwrap();
+
+        let catalog = ModelCatalog::load_layers(&CatalogSources {
+            cache_path: Some(cache_path),
+            user_path: Some(user_path),
+            project_path: Some(project_path),
+        })
+        .unwrap();
+
+        let embedded = catalog.get(embedded_id).unwrap();
+        assert_eq!(embedded.wire, embedded_base.wire);
+        assert_eq!(embedded.context_window, embedded_base.context_window);
+        assert_eq!(embedded.max_output_tokens, embedded_base.max_output_tokens);
+        assert_eq!(embedded.max_attachment_bytes, Some(15_728_640));
+        assert_eq!(
+            embedded.supported_efforts,
+            vec![ReasoningEffort::Low, ReasoningEffort::Medium]
+        );
+        assert_eq!(
+            embedded.pricing,
+            Some(ModelPricing {
+                input: 2.0,
+                output: 8.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            })
+        );
+
+        let synced = catalog.get("synced-only-model").unwrap();
+        assert_eq!(synced.display_name(), "Synced Only");
+        assert_eq!(synced.wire, ProviderWire::Anthropic);
+        assert_eq!(synced.context_window, 300_000);
+        assert_eq!(synced.max_output_tokens, 16_384);
+        assert!(synced.supports_reasoning);
+        assert_eq!(
+            synced.supported_efforts,
+            vec![ReasoningEffort::Medium, ReasoningEffort::High]
+        );
+        assert_eq!(
+            synced.input_modalities,
+            vec![InputModality::Text, InputModality::Image]
+        );
+        assert_eq!(synced.max_attachment_bytes, Some(20_971_520));
+        assert_eq!(
+            synced.pricing,
+            Some(ModelPricing {
+                input: 3.0,
+                output: 15.0,
+                cache_read: 0.3,
+                cache_write: 0.0,
+            })
+        );
+    }
+
+    #[test]
+    fn load_layers_rejects_incomplete_brand_new_model() {
+        let dir = TempDir::new().unwrap();
+        let cache_path = dir.path().join("cache.toml");
+        let user_path = dir.path().join("incomplete-user.toml");
+
+        std::fs::write(
+            &cache_path,
+            indoc! {r#"
+                [[models]]
+                id = "synced-only-model"
+                provider_wire = "anthropic"
+                context_window = 200000
+                max_output_tokens = 16384
+            "#},
+        )
+        .unwrap();
+        std::fs::write(
+            &user_path,
+            indoc! {r#"
+                [[models]]
+                id = "brand-new-model"
+                max_attachment_bytes = 10485760
+            "#},
+        )
+        .unwrap();
+
+        let err = ModelCatalog::load_layers(&CatalogSources {
+            cache_path: Some(cache_path),
+            user_path: Some(user_path.clone()),
+            project_path: None,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            &err,
+            CatalogError::IncompleteModel {
+                path: Some(path),
+                id,
+                missing,
+            } if path == &user_path
+                && id == "brand-new-model"
+                && missing == &["provider_wire", "context_window", "max_output_tokens"]
+        ));
     }
 
     #[test]
