@@ -340,22 +340,16 @@ fn decode_ansi_c_escape(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
             Some(val) => out.push(char::from(u8::try_from(val & 0xff).expect("masked to u8"))),
             None => out.push_str("\\x"),
         },
-        'u' => match read_hex_escape(chars, 4) {
-            Some(val) => {
+        esc @ ('u' | 'U') => {
+            if let Some(val) = read_hex_escape(chars, if esc == 'u' { 4 } else { 8 }) {
                 if let Some(ch) = char::from_u32(val) {
                     out.push(ch);
                 }
+            } else {
+                out.push('\\');
+                out.push(esc);
             }
-            None => out.push_str("\\u"),
-        },
-        'U' => match read_hex_escape(chars, 8) {
-            Some(val) => {
-                if let Some(ch) = char::from_u32(val) {
-                    out.push(ch);
-                }
-            }
-            None => out.push_str("\\U"),
-        },
+        }
         'c' => match chars.next() {
             Some('?') => out.push('\x7f'),
             Some(ctrl) if ctrl.is_ascii() => {
