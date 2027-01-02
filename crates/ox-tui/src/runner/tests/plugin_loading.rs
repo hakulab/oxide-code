@@ -19,7 +19,7 @@ use ox_core::plugin::{
     RpcError, ServiceRestartResult,
 };
 use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL};
-use ox_protocol::plugin::{PROTOCOL_VERSION, PluginServiceState, PluginServiceStatus};
+use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -1304,21 +1304,11 @@ fn service_manifest(
     service: PluginServiceStatus,
 ) -> PluginManifest {
     PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        protocol_version: Some(PROTOCOL_VERSION),
-        supported_protocol_versions: Vec::new(),
         capabilities: PluginCapabilities {
             service_restart,
             ..PluginCapabilities::default()
         },
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
         services: vec![service],
+        ..PluginManifest::new(name, "0.1.0")
     }
 }

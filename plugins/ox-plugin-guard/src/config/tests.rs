@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use indoc::indoc;
-use ox_protocol::plugin::{HookErrorPolicy, HookEvent, ReasoningEffort, SessionMode};
+use ox_protocol::plugin::{
+    HookErrorPolicy, HookEvent, PluginDiagnosticStatus, ReasoningEffort, SessionMode,
+};
 
 use super::{
     DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS, DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS, GuardConfig,
@@ -1558,6 +1560,77 @@ fn project_overlay_cannot_replace_allow_paths_or_append_out_of_workspace_pattern
         vec!["$WORKSPACE/docs/**", "generated"]
     );
     assert_eq!(empty_fe.allow_paths_append, Vec::<String>::new());
+}
+
+#[test]
+fn policy_diagnostic_reports_defaults_disabled_rules_and_warnings() {
+    let default_compiled = GuardConfig::builtin_default()
+        .compile()
+        .expect("compile default config");
+    let default_diag = default_compiled.policy_diagnostic(&[]);
+    assert_eq!(default_diag.name, "policy");
+    assert_eq!(default_diag.status, PluginDiagnosticStatus::Pass);
+    assert_eq!(default_diag.summary, "2 active guard rule(s)");
+    assert_eq!(
+        default_diag.details,
+        vec![
+            "[active] file-edits (PermissionRequest [edit, write], modes: auto, manual): allow 1, ask 4, deny 0",
+            "[active] auto-classifier (PermissionRequest [*], modes: auto): llm-classifier (on_error: ask)",
+        ]
+    );
+
+    let mut layered = GuardConfig::builtin_default();
+    layered.merge_override(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            enabled = false
+
+            [auto_classifier]
+            enabled = false
+
+            [[rules]]
+            name = "block-rm"
+            event = "PreToolUse"
+            kind = "prompt"
+            matchers = ["bash"]
+            session_modes = ["manual", "auto"]
+            on_error = "block"
+            prompt = "Block rm -rf."
+        "#})
+        .expect("parse global override"),
+    );
+    layered.merge_overlay(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [[rules]]
+            name = "audit-stop"
+            event = "Stop"
+            kind = "agent"
+            prompt = "Audit."
+        "#})
+        .expect("parse project overlay"),
+    );
+
+    let warnings = vec![
+        "ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `.ox/guard.toml` because global config is authoritative".to_owned(),
+    ];
+    let compiled = layered.compile().expect("compile layered config");
+    let diag = compiled.policy_diagnostic(&warnings);
+    assert_eq!(diag.name, "policy");
+    assert_eq!(diag.status, PluginDiagnosticStatus::Warn);
+    assert_eq!(
+        diag.summary,
+        "2 active guard rule(s), 2 disabled (1 warning(s))"
+    );
+    assert_eq!(
+        diag.details,
+        vec![
+            "[disabled] file-edits (PermissionRequest [edit, write], modes: auto, manual): disabled",
+            "[active] block-rm (PreToolUse [bash], modes: auto, manual): llm-prompt (on_error: block) [global]",
+            "[active] audit-stop (Stop [*], modes: all): llm-agent (on_error: allow) [overlay]",
+            "[disabled] auto-classifier (PermissionRequest [*], modes: auto): disabled",
+            "[warn] ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `.ox/guard.toml` because global config is authoritative",
+        ]
+    );
 }
 
 fn load_layered(global_path: &Path, overlay_path: &Path) -> GuardConfig {

@@ -46,8 +46,9 @@ pub use self::host::{
 };
 pub use self::manifest::{
     DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_SERVICE_RESTART,
-    METHOD_STATS_SUMMARY, NegotiatedProtocol, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
-    PluginServiceState, PluginServiceStatus, ProtocolVersionMismatch, SUPPORTED_PROTOCOL_VERSIONS,
+    METHOD_STATS_SUMMARY, NegotiatedProtocol, PROTOCOL_VERSION, PluginCapabilities,
+    PluginDiagnostic, PluginDiagnosticStatus, PluginManifest, PluginServiceState,
+    PluginServiceStatus, ProtocolVersionMismatch, SUPPORTED_PROTOCOL_VERSIONS,
     ServiceRestartParams, ServiceRestartResult, negotiate_protocol,
 };
 pub use self::messages::{WireAttachmentSource, WireContentBlock, WireMessage, WireRole};

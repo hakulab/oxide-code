@@ -179,6 +179,15 @@ Response:
         // Optional
         "error": "connection refused"
       }
+    ],
+    "diagnostics": [
+      {
+        "name": "policy",
+        "status": "pass", // "pass", "warn", "fail", or "unknown"
+        "summary": "2 active guard rule(s)",
+        // Optional
+        "details": ["[active] file-edits (PermissionRequest [edit, write], modes: auto, manual): allow 1, ask 4, deny 0"]
+      }
     ]
   }
 }
@@ -201,6 +210,13 @@ Each entry in `services` (omitted when empty) reports the health of a sub-servic
 - `state` (`"ready" | "auth_required" | "degraded" | "failed" | "unknown"`): Current sub-service health state. Hosts deserialize unrecognized future state values as `"unknown"`.
 - `summary` (`string`, optional): Concise readiness detail.
 - `error` (`string`, optional): Actionable detail when `state` is `"auth_required"`, `"degraded"`, or `"failed"`.
+
+Each entry in `diagnostics` (omitted when empty) reports a plugin-owned diagnostic check surfaced by `ox doctor` under `plugin:<plugin_name>:<name>` (falling back to `diagnostic` when `name` is blank):
+
+- `name` (`string`): Stable diagnostic identifier within the plugin.
+- `status` (`"pass" | "warn" | "fail" | "unknown"`): Outcome severity. Hosts deserialize unrecognized future status values as `"unknown"` and report them as warnings.
+- `summary` (`string`): One-line summary of the diagnostic outcome.
+- `details` (`string[]`, optional): Supporting detail lines (omitted when empty).
 
 #### Protocol Version and Capability Negotiation
 
@@ -336,7 +352,7 @@ When a caller cancels an in-flight request (on user interrupt, dropped future, o
 Within protocol v1, wire messages follow strict additive-evolution rules:
 
 - **Unknown fields**: Ignored during deserialization.
-- **Forward-compatible variants**: Unrecognized `services[].state` values deserialize as `"unknown"`, and unrecognized tagged elements inside `ToolDisplay.blocks`, `StatusLineOutput.regions`, and `WireMessage.content` are skipped so older v1 hosts and plugins degrade cleanly while non-array values still fail deserialization.
+- **Forward-compatible variants**: Unrecognized `services[].state` and `diagnostics[].status` values deserialize as `"unknown"`, and unrecognized tagged elements inside `ToolDisplay.blocks`, `StatusLineOutput.regions`, and `WireMessage.content` are skipped so older v1 hosts and plugins degrade cleanly while non-array values still fail deserialization.
 - **Additive changes**: Permitted within v1, including new optional fields with defaults, widening a field to nullable, and new enum or tagged-union variants for decoders that tolerate unknown variants (older hosts reject unknown hook events before negotiation).
 - **Schema drift check**: `wire_schema_matches_golden` detects any wire schema drift against `schemas/v1/wire-schema.json` (regenerated via `UPDATE_WIRE_SCHEMA=1`), and `v1_wire_types_tolerate_unknown_fields` enforces unknown-field tolerance (see [Testing]).
 

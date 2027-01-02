@@ -3679,6 +3679,57 @@
           }
         ]
       },
+      "PluginDiagnostic": {
+        "description": "Single diagnostic check reported by a plugin in its [`PluginManifest`].",
+        "properties": {
+          "details": {
+            "description": "Supporting detail lines (paths, rules, or warnings).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Stable diagnostic identifier within the plugin (for example `policy`).",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/PluginDiagnosticStatus",
+            "description": "Outcome severity of the diagnostic check."
+          },
+          "summary": {
+            "description": "One-line summary of the diagnostic outcome.",
+            "type": "string"
+          }
+        },
+        "required": ["name", "status", "summary"],
+        "type": "object"
+      },
+      "PluginDiagnosticStatus": {
+        "description": "Outcome severity for a plugin-reported diagnostic check in [`PluginManifest`].",
+        "oneOf": [
+          {
+            "const": "pass",
+            "description": "Diagnostic check passed with no issues.",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Diagnostic check completed with non-fatal warnings.",
+            "type": "string"
+          },
+          {
+            "const": "fail",
+            "description": "Diagnostic check failed and requires attention.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized diagnostic status emitted by a newer plugin.",
+            "type": "string"
+          }
+        ]
+      },
       "PluginHint": {
         "description": "Contextual TUI hint advertised by a plugin in its [`PluginManifest`].",
         "properties": {
@@ -3759,6 +3810,13 @@
           "compaction": {
             "description": "Whether this plugin handles custom conversation compaction via `compaction/compact`.",
             "type": "boolean"
+          },
+          "diagnostics": {
+            "description": "Diagnostic checks reported by this plugin (surfaced by `ox doctor`).",
+            "items": {
+              "$ref": "#/$defs/PluginDiagnostic"
+            },
+            "type": "array"
           },
           "hints": {
             "description": "Static contextual hints contributed by the plugin.",
@@ -4038,6 +4096,88 @@
     "required": ["name"],
     "title": "PluginConfig",
     "type": "object"
+  },
+  "PluginDiagnostic": {
+    "$defs": {
+      "PluginDiagnosticStatus": {
+        "description": "Outcome severity for a plugin-reported diagnostic check in [`PluginManifest`].",
+        "oneOf": [
+          {
+            "const": "pass",
+            "description": "Diagnostic check passed with no issues.",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Diagnostic check completed with non-fatal warnings.",
+            "type": "string"
+          },
+          {
+            "const": "fail",
+            "description": "Diagnostic check failed and requires attention.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized diagnostic status emitted by a newer plugin.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Single diagnostic check reported by a plugin in its [`PluginManifest`].",
+    "properties": {
+      "details": {
+        "description": "Supporting detail lines (paths, rules, or warnings).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "name": {
+        "description": "Stable diagnostic identifier within the plugin (for example `policy`).",
+        "type": "string"
+      },
+      "status": {
+        "$ref": "#/$defs/PluginDiagnosticStatus",
+        "description": "Outcome severity of the diagnostic check."
+      },
+      "summary": {
+        "description": "One-line summary of the diagnostic outcome.",
+        "type": "string"
+      }
+    },
+    "required": ["name", "status", "summary"],
+    "title": "PluginDiagnostic",
+    "type": "object"
+  },
+  "PluginDiagnosticStatus": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Outcome severity for a plugin-reported diagnostic check in [`PluginManifest`].",
+    "oneOf": [
+      {
+        "const": "pass",
+        "description": "Diagnostic check passed with no issues.",
+        "type": "string"
+      },
+      {
+        "const": "warn",
+        "description": "Diagnostic check completed with non-fatal warnings.",
+        "type": "string"
+      },
+      {
+        "const": "fail",
+        "description": "Diagnostic check failed and requires attention.",
+        "type": "string"
+      },
+      {
+        "const": "unknown",
+        "description": "Unrecognized diagnostic status emitted by a newer plugin.",
+        "type": "string"
+      }
+    ],
+    "title": "PluginDiagnosticStatus"
   },
   "PluginHint": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4454,6 +4594,57 @@
         "required": ["name"],
         "type": "object"
       },
+      "PluginDiagnostic": {
+        "description": "Single diagnostic check reported by a plugin in its [`PluginManifest`].",
+        "properties": {
+          "details": {
+            "description": "Supporting detail lines (paths, rules, or warnings).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Stable diagnostic identifier within the plugin (for example `policy`).",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/PluginDiagnosticStatus",
+            "description": "Outcome severity of the diagnostic check."
+          },
+          "summary": {
+            "description": "One-line summary of the diagnostic outcome.",
+            "type": "string"
+          }
+        },
+        "required": ["name", "status", "summary"],
+        "type": "object"
+      },
+      "PluginDiagnosticStatus": {
+        "description": "Outcome severity for a plugin-reported diagnostic check in [`PluginManifest`].",
+        "oneOf": [
+          {
+            "const": "pass",
+            "description": "Diagnostic check passed with no issues.",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Diagnostic check completed with non-fatal warnings.",
+            "type": "string"
+          },
+          {
+            "const": "fail",
+            "description": "Diagnostic check failed and requires attention.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized diagnostic status emitted by a newer plugin.",
+            "type": "string"
+          }
+        ]
+      },
       "PluginHint": {
         "description": "Contextual TUI hint advertised by a plugin in its [`PluginManifest`].",
         "properties": {
@@ -4645,6 +4836,13 @@
       "compaction": {
         "description": "Whether this plugin handles custom conversation compaction via `compaction/compact`.",
         "type": "boolean"
+      },
+      "diagnostics": {
+        "description": "Diagnostic checks reported by this plugin (surfaced by `ox doctor`).",
+        "items": {
+          "$ref": "#/$defs/PluginDiagnostic"
+        },
+        "type": "array"
       },
       "hints": {
         "description": "Static contextual hints contributed by the plugin.",
@@ -5711,6 +5909,57 @@
         "required": ["name"],
         "type": "object"
       },
+      "PluginDiagnostic": {
+        "description": "Single diagnostic check reported by a plugin in its [`PluginManifest`].",
+        "properties": {
+          "details": {
+            "description": "Supporting detail lines (paths, rules, or warnings).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Stable diagnostic identifier within the plugin (for example `policy`).",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/PluginDiagnosticStatus",
+            "description": "Outcome severity of the diagnostic check."
+          },
+          "summary": {
+            "description": "One-line summary of the diagnostic outcome.",
+            "type": "string"
+          }
+        },
+        "required": ["name", "status", "summary"],
+        "type": "object"
+      },
+      "PluginDiagnosticStatus": {
+        "description": "Outcome severity for a plugin-reported diagnostic check in [`PluginManifest`].",
+        "oneOf": [
+          {
+            "const": "pass",
+            "description": "Diagnostic check passed with no issues.",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Diagnostic check completed with non-fatal warnings.",
+            "type": "string"
+          },
+          {
+            "const": "fail",
+            "description": "Diagnostic check failed and requires attention.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized diagnostic status emitted by a newer plugin.",
+            "type": "string"
+          }
+        ]
+      },
       "PluginHint": {
         "description": "Contextual TUI hint advertised by a plugin in its [`PluginManifest`].",
         "properties": {
@@ -5791,6 +6040,13 @@
           "compaction": {
             "description": "Whether this plugin handles custom conversation compaction via `compaction/compact`.",
             "type": "boolean"
+          },
+          "diagnostics": {
+            "description": "Diagnostic checks reported by this plugin (surfaced by `ox doctor`).",
+            "items": {
+              "$ref": "#/$defs/PluginDiagnostic"
+            },
+            "type": "array"
           },
           "hints": {
             "description": "Static contextual hints contributed by the plugin.",

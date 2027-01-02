@@ -7,7 +7,8 @@ use ox_jsonrpc::{
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
-    PermissionDecision, PermissionHookStage, PluginHookResult, PluginManifest,
+    PermissionDecision, PermissionHookStage, PluginDiagnosticStatus, PluginHookResult,
+    PluginManifest,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
@@ -127,9 +128,7 @@ async fn prompt_wait_selects_rules_by_wait_kind() {
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
     let mut host_in = BufReader::new(host_rx);
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
 
     for (id, wait_kind, tool_name, prompt) in [
         (2, "idle_prompt", None, "Idle"),
@@ -747,6 +746,7 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
         plugin_tx,
         GuardConfig::builtin_default(),
         vec![project_overlay],
+        Vec::new(),
     ));
 
     let mut host_in = BufReader::new(host_rx);
@@ -1173,12 +1173,11 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
         plugin_tx,
         config,
         Vec::new(),
+        Vec::new(),
         RuleCircuitBreaker::new(2, Duration::from_secs(60)),
     ));
     let mut host_in = BufReader::new(host_rx);
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
 
     let perm_payload = json!({
         "event": "PermissionRequest",
@@ -1285,12 +1284,11 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
         plugin_tx,
         config,
         Vec::new(),
+        Vec::new(),
         RuleCircuitBreaker::new(2, Duration::from_secs(60)),
     ));
     let mut host_in = BufReader::new(host_rx);
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
 
     let block_payload = json!({
         "event": "PreToolUse",
@@ -1373,12 +1371,11 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
         plugin_tx,
         config,
         Vec::new(),
+        Vec::new(),
         RuleCircuitBreaker::new(1, Duration::from_secs(60)),
     ));
     let mut host_in = BufReader::new(host_rx);
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
 
     let payload = json!({
         "event": "PreToolUse",
@@ -1463,9 +1460,7 @@ async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() 
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
     let mut host_in = BufReader::new(host_rx);
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
 
     send_json(
         &mut host_out,
@@ -1722,6 +1717,7 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
         plugin_tx,
         config,
         Vec::new(),
+        Vec::new(),
         RuleCircuitBreaker::new(1, Duration::from_secs(60)),
     ));
 
@@ -1823,6 +1819,7 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
         plugin_rx,
         plugin_tx,
         GuardConfig::builtin_default(),
+        Vec::new(),
         Vec::new(),
     ));
 
@@ -1935,6 +1932,7 @@ async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
         plugin_tx,
         base,
         vec![overlay],
+        Vec::new(),
     ));
 
     let manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2011,6 +2009,7 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
         plugin_tx,
         base,
         vec![overlay],
+        Vec::new(),
     ));
 
     let manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2124,6 +2123,7 @@ async fn project_overlay_file_edits_cannot_widen_allow_paths_outside_workspace()
         "#})
         .expect("valid base"),
         vec![overlay],
+        Vec::new(),
     ));
 
     _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
@@ -2189,6 +2189,7 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
         plugin_rx,
         plugin_tx,
         config,
+        Vec::new(),
         Vec::new(),
         RuleCircuitBreaker::new(1, Duration::from_secs(60)),
     ));
@@ -2272,6 +2273,7 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
         plugin_tx,
         config,
         Vec::new(),
+        Vec::new(),
         RuleCircuitBreaker::new(1, Duration::from_secs(60)),
     ));
 
@@ -2352,6 +2354,99 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     );
 
     send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
+    let overlay = GuardConfig::from_toml_str(indoc! {r#"
+        [auto_classifier]
+        enabled = false
+
+        [[rules]]
+        name = "overlay-stop"
+        event = "Stop"
+        prompt = "Check stop."
+    "#})
+    .expect("valid overlay");
+    let warnings = overlay.overlay_warnings(std::path::Path::new(".ox/guard.toml"));
+    assert_eq!(warnings.len(), 1);
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+    let mut host_in = BufReader::new(host_rx);
+    let server = tokio::spawn(serve_with_overlays(
+        plugin_rx,
+        plugin_tx,
+        GuardConfig::builtin_default(),
+        vec![overlay],
+        warnings,
+    ));
+
+    let manifest = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        1,
+        json!({
+            "config": {
+                "auto_classifier": { "enabled": false },
+                "rules": [{
+                    "name": "inline-bash",
+                    "event": "PreToolUse",
+                    "matchers": ["bash"],
+                    "on_error": "block",
+                    "prompt": "Check bash."
+                }]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(manifest.diagnostics.len(), 1);
+    let diag = &manifest.diagnostics[0];
+    assert_eq!(diag.name, "policy");
+    assert_eq!(diag.status, PluginDiagnosticStatus::Warn);
+    assert_eq!(
+        diag.summary,
+        "3 active guard rule(s), 1 disabled (1 warning(s))"
+    );
+    assert!(
+        diag.details
+            .iter()
+            .any(|line| line.starts_with("[active] file-edits ")),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details.iter().any(|line| line.contains(
+            "[active] inline-bash (PreToolUse [bash], modes: all): llm-prompt (on_error: block) [global]"
+        )),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details.iter().any(|line| line.contains(
+            "[active] overlay-stop (Stop [*], modes: all): llm-prompt (on_error: allow) [overlay]"
+        )),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details.iter().any(|line| {
+            line == "[disabled] auto-classifier (PermissionRequest [*], modes: auto): disabled"
+        }),
+        "{:?}",
+        diag.details
+    );
+    assert!(
+        diag.details
+            .iter()
+            .any(|line| line.starts_with("[warn] ox-plugin-guard: ignoring [auto_classifier]")),
+        "{:?}",
+        diag.details
+    );
+
+    send_json(&mut host_out, &Request::new(2, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
 }
