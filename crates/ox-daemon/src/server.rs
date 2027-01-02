@@ -25,7 +25,7 @@ use crate::protocol::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
     DAEMON_SHUTDOWN_METHOD, DAEMON_STATUS_METHOD, DaemonAttachMode, DaemonAttachParams,
     DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
-    DaemonSessionInfo, DaemonShutdownParams, DaemonStatusResult,
+    DaemonSessionInfo, DaemonShutdownParams, DaemonShutdownResult, DaemonStatusResult,
 };
 
 /// Configuration for [`DaemonServer`].
@@ -48,7 +48,7 @@ pub struct DaemonServerConfig {
 pub struct DaemonServer {
     config: DaemonServerConfig,
     host: Arc<SessionHost>,
-    exe_path: Option<PathBuf>,
+    exe_path: Option<String>,
     connected_clients: Arc<AtomicUsize>,
     active_standing_hooks: Arc<AtomicUsize>,
     activity_notify: Arc<Notify>,
@@ -70,7 +70,8 @@ impl DaemonServer {
         Self {
             config,
             host,
-            exe_path: resolve_current_exe_path(),
+            exe_path: ox_sys::fs::current_exe_canonical()
+                .and_then(|path| path.into_os_string().into_string().ok()),
             connected_clients: Arc::new(AtomicUsize::new(0)),
             active_standing_hooks: Arc::new(AtomicUsize::new(0)),
             activity_notify: Arc::new(Notify::new()),
@@ -393,7 +394,7 @@ impl Drop for ConnectedClientGuard {
 }
 
 struct DaemonExtraMethodHandler {
-    exe_path: Option<PathBuf>,
+    exe_path: Option<String>,
     socket_path: String,
     config_path: Option<String>,
     auto_started: bool,
@@ -402,11 +403,6 @@ struct DaemonExtraMethodHandler {
     active_standing_hooks: Arc<AtomicUsize>,
     shutdown_requested: Arc<AtomicBool>,
     shutdown_force: Arc<AtomicBool>,
-}
-
-fn resolve_current_exe_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(ox_sys::fs::canonicalize_best_effort(&exe).unwrap_or(exe))
 }
 
 #[async_trait]
@@ -590,12 +586,35 @@ impl DaemonExtraMethodHandler {
         else {
             return Ok(ExtraMethodOutcome::Handled);
         };
+        if parsed.only_if_idle {
+            let live_sessions = ctx.host.live_session_count();
+            if live_sessions > 0 {
+                if let Some(id) = id {
+                    let result = DaemonShutdownResult {
+                        ok: false,
+                        live_sessions,
+                    };
+                    _ = ctx
+                        .writer
+                        .send_result(id, serde_json::to_value(result)?)
+                        .await;
+                }
+                return Ok(ExtraMethodOutcome::Handled);
+            }
+        }
         if parsed.force {
             self.shutdown_force.store(true, Ordering::Release);
         }
         self.shutdown_requested.store(true, Ordering::Release);
         if let Some(id) = id {
-            _ = ctx.writer.send_result(id, json!({ "ok": true })).await;
+            let result = DaemonShutdownResult {
+                ok: true,
+                live_sessions: 0,
+            };
+            _ = ctx
+                .writer
+                .send_result(id, serde_json::to_value(result)?)
+                .await;
         }
         Ok(ExtraMethodOutcome::CloseConnection(None))
     }

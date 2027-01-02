@@ -469,6 +469,12 @@ pub fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
     Some(resolved)
 }
 
+/// Resolves the current executable path, canonicalizing it on a best-effort basis.
+pub fn current_exe_canonical() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(canonicalize_best_effort(&exe).unwrap_or(exe))
+}
+
 enum OwnedComponent {
     Prefix(OsString),
     RootDir,

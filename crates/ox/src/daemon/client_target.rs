@@ -4,13 +4,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
-use ox_daemon::{DaemonMode, DaemonStatusResult, OX_NO_DAEMON_ENV, resolve_socket_path};
+use anyhow::{Result, anyhow, bail};
+use ox_daemon::{
+    DaemonClient, DaemonMode, DaemonStatusResult, OX_NO_DAEMON_ENV, resolve_socket_path,
+};
 use ox_sys::env::{env_flag_enabled_from, is_ci_from};
+use ox_sys::fs::current_exe_canonical;
 
 use super::{
     DAEMON_STOP_WAIT, canonicalize_or_keep, load_daemon_and_attachment_config_from,
-    stop_daemon_with_timeout, try_connect_daemon,
+    try_connect_daemon,
 };
 use crate::runtime::resolve_default_config_path;
 use crate::{DaemonFlags, SessionStorageArgs, WorkspaceArgs};
@@ -53,10 +56,14 @@ pub(crate) async fn resolve_daemon_client_target(
     let requested_config = (!req.config_from_cli)
         .then_some(req.workspace.provider.config.as_deref())
         .flatten();
+    let client_exe = current_exe_canonical();
     if !resolve_daemon_mismatch(
         &target.socket_path,
         requested_config,
+        env!("CARGO_PKG_VERSION"),
+        client_exe.as_deref(),
         target.strict,
+        DAEMON_STOP_WAIT,
         &mut std::io::stderr(),
     )
     .await?
@@ -139,6 +146,189 @@ pub(super) fn resolve_daemon_client_target_with(
         attachment_max_bytes,
         strict,
     }))
+}
+
+pub(super) async fn resolve_daemon_mismatch(
+    socket_path: &Path,
+    requested_config: Option<&Path>,
+    client_version: &str,
+    client_exe: Option<&Path>,
+    strict: bool,
+    stop_timeout: Duration,
+    stderr: &mut impl Write,
+) -> Result<bool> {
+    let Some(mut client) = try_connect_daemon(socket_path).await? else {
+        return Ok(true);
+    };
+
+    let status = match client.status().await {
+        Ok(status) => status,
+        Err(err) => {
+            drop(client);
+            if try_connect_daemon(socket_path).await?.is_none() {
+                return Ok(true);
+            }
+            return Err(err);
+        }
+    };
+
+    let Some(mismatch) =
+        detect_daemon_mismatch(&status, requested_config, client_version, client_exe)
+    else {
+        _ = client.close_connection().await;
+        return Ok(true);
+    };
+
+    let mut live_sessions = status.live_sessions;
+    let restart_cmd = mismatch.restart_hint();
+
+    if mismatch.can_auto_restart(live_sessions) {
+        let desc = mismatch.description(live_sessions);
+        let deadline = tokio::time::Instant::now() + stop_timeout;
+        let stop_outcome = match tokio::time::timeout_at(deadline, client.shutdown_if_idle()).await
+        {
+            Ok(Ok(res)) if !res.ok => {
+                _ = client.close_connection().await;
+                live_sessions = res.live_sessions.max(1);
+                None
+            }
+            Ok(Ok(_)) => {
+                drop(client);
+                Some(wait_for_daemon_pid_exit(socket_path, status.pid, deadline).await)
+            }
+            Ok(Err(err)) => {
+                drop(client);
+                if try_connect_daemon(socket_path).await?.is_none() {
+                    Some(Ok(()))
+                } else {
+                    Some(Err(err))
+                }
+            }
+            Err(_) => {
+                drop(client);
+                Some(Err(anyhow!(
+                    "timed out waiting for ox daemon (pid {}) at {} to stop",
+                    status.pid,
+                    socket_path.display()
+                )))
+            }
+        };
+
+        if let Some(outcome) = stop_outcome {
+            match outcome {
+                Ok(()) => {
+                    _ = writeln!(stderr, "restarting idle ox daemon ({desc}).");
+                    return Ok(true);
+                }
+                Err(err) => {
+                    if strict {
+                        bail!(
+                            "{desc}, and automatic restart failed: {err:#} \
+                             (restart with `{restart_cmd}` or pass --no-daemon to run standalone)"
+                        );
+                    }
+                    _ = writeln!(
+                        stderr,
+                        "warning: {desc}, and automatic restart failed: {err:#}. Running standalone."
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+    } else {
+        _ = client.close_connection().await;
+    }
+
+    let desc = mismatch.description(live_sessions);
+    if strict {
+        bail!("{desc} (restart with `{restart_cmd}` or pass --no-daemon to run standalone)");
+    }
+
+    if matches!(mismatch, DaemonMismatch::Config { .. }) {
+        _ = writeln!(stderr, "warning: {desc}. Running standalone.");
+    } else {
+        _ = writeln!(
+            stderr,
+            "warning: {desc} (run `{restart_cmd}` when ready). Running standalone."
+        );
+    }
+    Ok(false)
+}
+
+pub(super) fn detect_daemon_mismatch(
+    status: &DaemonStatusResult,
+    requested_config: Option<&Path>,
+    client_version: &str,
+    client_exe: Option<&Path>,
+) -> Option<DaemonMismatch> {
+    if let Some(requested_config) = requested_config {
+        let requested = canonicalize_or_keep(requested_config);
+        let daemon_config = status
+            .config_path
+            .as_deref()
+            .map(|path| canonicalize_or_keep(Path::new(path)));
+        if daemon_config.as_deref() != Some(requested.as_path()) {
+            return Some(DaemonMismatch::Config {
+                daemon_config,
+                requested_config: requested,
+            });
+        }
+    }
+
+    if status.version != client_version {
+        return Some(DaemonMismatch::Version {
+            daemon_version: status.version.clone(),
+            client_version: client_version.to_owned(),
+        });
+    }
+
+    if let (Some(daemon_exe), Some(client_exe)) = (status.exe_path.as_deref(), client_exe) {
+        let daemon_exe = canonicalize_or_keep(Path::new(daemon_exe));
+        let client_exe = canonicalize_or_keep(client_exe);
+        if daemon_exe != client_exe {
+            return Some(DaemonMismatch::Executable {
+                daemon_exe,
+                client_exe,
+            });
+        }
+    }
+
+    None
+}
+
+async fn wait_for_daemon_pid_exit(
+    socket_path: &Path,
+    target_pid: u32,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    let check_pid = (target_pid != std::process::id()).then_some(target_pid);
+    while tokio::time::Instant::now() < deadline {
+        if let Some(pid) = check_pid
+            && ox_sys::process::is_pid_alive(pid)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            continue;
+        }
+        match DaemonClient::connect(socket_path).await {
+            Err(_) => return Ok(()),
+            Ok(mut probe) => {
+                let probe_pid = tokio::time::timeout_at(deadline, probe.status())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|status| status.pid);
+                _ = probe.close_connection().await;
+                if probe_pid != Some(target_pid) {
+                    return Ok(());
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    bail!(
+        "timed out waiting for ox daemon (pid {target_pid}) at {} to stop",
+        socket_path.display()
+    );
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,136 +416,6 @@ fn active_sessions_suffix(live_sessions: usize) -> String {
         1 => " (1 active session)".to_owned(),
         n => format!(" ({n} active sessions)"),
     }
-}
-
-fn current_exe_path() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .map(|path| canonicalize_or_keep(&path))
-}
-
-pub(super) fn detect_daemon_mismatch(
-    status: &DaemonStatusResult,
-    requested_config: Option<&Path>,
-    client_version: &str,
-    client_exe: Option<&Path>,
-) -> Option<DaemonMismatch> {
-    if let Some(requested_config) = requested_config {
-        let requested = canonicalize_or_keep(requested_config);
-        let daemon_config = status
-            .config_path
-            .as_deref()
-            .map(|path| canonicalize_or_keep(Path::new(path)));
-        if daemon_config.as_deref() != Some(requested.as_path()) {
-            return Some(DaemonMismatch::Config {
-                daemon_config,
-                requested_config: requested,
-            });
-        }
-    }
-
-    if status.version != client_version {
-        return Some(DaemonMismatch::Version {
-            daemon_version: status.version.clone(),
-            client_version: client_version.to_owned(),
-        });
-    }
-
-    if let (Some(daemon_exe), Some(client_exe)) = (status.exe_path.as_deref(), client_exe) {
-        let daemon_exe = canonicalize_or_keep(daemon_exe);
-        let client_exe = canonicalize_or_keep(client_exe);
-        if daemon_exe != client_exe {
-            return Some(DaemonMismatch::Executable {
-                daemon_exe,
-                client_exe,
-            });
-        }
-    }
-
-    None
-}
-
-async fn resolve_daemon_mismatch(
-    socket_path: &Path,
-    requested_config: Option<&Path>,
-    strict: bool,
-    stderr: &mut impl Write,
-) -> Result<bool> {
-    let client_exe = current_exe_path();
-    resolve_daemon_mismatch_with(
-        socket_path,
-        requested_config,
-        env!("CARGO_PKG_VERSION"),
-        client_exe.as_deref(),
-        strict,
-        DAEMON_STOP_WAIT,
-        stderr,
-    )
-    .await
-}
-
-pub(super) async fn resolve_daemon_mismatch_with(
-    socket_path: &Path,
-    requested_config: Option<&Path>,
-    client_version: &str,
-    client_exe: Option<&Path>,
-    strict: bool,
-    stop_timeout: Duration,
-    stderr: &mut impl Write,
-) -> Result<bool> {
-    let Some(mut client) = try_connect_daemon(socket_path).await? else {
-        return Ok(true);
-    };
-
-    let status = client.status().await?;
-    _ = client.close_connection().await;
-    drop(client);
-
-    let Some(mismatch) =
-        detect_daemon_mismatch(&status, requested_config, client_version, client_exe)
-    else {
-        return Ok(true);
-    };
-
-    let desc = mismatch.description(status.live_sessions);
-    let restart_cmd = mismatch.restart_hint();
-
-    if mismatch.can_auto_restart(status.live_sessions) {
-        match stop_daemon_with_timeout(socket_path, false, stop_timeout, &mut std::io::sink()).await
-        {
-            Ok(()) => {
-                _ = writeln!(stderr, "restarting idle ox daemon ({desc}).");
-                return Ok(true);
-            }
-            Err(err) => {
-                if strict {
-                    bail!(
-                        "{desc}, and automatic restart failed: {err:#} \
-                         (restart with `{restart_cmd}` or pass --no-daemon to run standalone)"
-                    );
-                }
-                _ = writeln!(
-                    stderr,
-                    "warning: {desc}, and automatic restart failed: {err:#}. Running standalone."
-                );
-                return Ok(false);
-            }
-        }
-    }
-
-    if strict {
-        bail!("{desc} (restart with `{restart_cmd}` or pass --no-daemon to run standalone)");
-    }
-
-    if matches!(mismatch, DaemonMismatch::Config { .. }) {
-        _ = writeln!(stderr, "warning: {desc}. Running standalone.");
-    } else {
-        _ = writeln!(
-            stderr,
-            "warning: {desc} (run `{restart_cmd}` when ready). Running standalone."
-        );
-    }
-    Ok(false)
 }
 
 enum DaemonOverrideConflict {

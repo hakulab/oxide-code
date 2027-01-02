@@ -11,11 +11,11 @@ sidebar:
 
 Automatic routing is controlled by `[daemon].enabled` in [`config.toml`][configuration-daemon] and per-invocation flags:
 
-| `[daemon].enabled` | Default routing                                                                            | Override behavior                                                                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `"auto"` (default) | Routes local `ox` / `ox chat` and `ox run` through `ox daemon`, auto-starting it on demand | Falls back to standalone in CI, for `ox acp`, when incompatible CLI flags are passed, or when `OX_CONFIG` differs from a running daemon |
-| `true`             | Routes `ox` / `ox chat`, `ox run`, and `ox acp` through `ox daemon`, including in CI       | Rejects incompatible CLI flags and `OX_CONFIG` mismatches strictly unless `--no-daemon` or `OX_NO_DAEMON` is set                        |
-| `false`            | Runs standalone by default                                                                 | Routes through `ox daemon` only when `--daemon` or `ox run --detach` is passed                                                          |
+| `[daemon].enabled` | Default routing                                                                            | Override behavior                                                                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"auto"` (default) | Routes local `ox` / `ox chat` and `ox run` through `ox daemon`, auto-starting it on demand | Auto-restarts an idle mismatched daemon, and falls back to standalone in CI, for `ox acp`, on incompatible CLI flags, on `OX_CONFIG` mismatch, or on binary / version mismatch with active sessions     |
+| `true`             | Routes `ox` / `ox chat`, `ox run`, and `ox acp` through `ox daemon`, including in CI       | Auto-restarts an idle mismatched daemon, and rejects incompatible CLI flags, `OX_CONFIG` mismatches, and binary / version mismatches with active sessions unless `--no-daemon` or `OX_NO_DAEMON` is set |
+| `false`            | Runs standalone by default                                                                 | Routes through `ox daemon` only when `--daemon` or `ox run --detach` is passed                                                                                                                          |
 
 Additional routing rules:
 
