@@ -632,7 +632,7 @@ impl App {
         }
 
         self.open_overlay_with_kind(
-            Overlay::select_with_selected("Switch model", items, selected),
+            Overlay::select("Switch model", items).with_selected(selected),
             OverlayKind::ModelPicker { model_keys },
         );
     }
@@ -674,7 +674,7 @@ impl App {
         }
 
         self.open_overlay_with_kind(
-            Overlay::select_with_selected("Switch model", items, selected),
+            Overlay::select("Switch model", items).with_selected(selected),
             OverlayKind::ModelPicker { model_keys },
         );
     }
@@ -745,7 +745,7 @@ impl App {
         }
 
         self.open_overlay_with_kind(
-            Overlay::select_with_selected("Switch profile", items, selected),
+            Overlay::select("Switch profile", items).with_selected(selected),
             OverlayKind::ProfilePicker { profile_names },
         );
     }
@@ -780,7 +780,7 @@ impl App {
             .collect();
 
         self.open_overlay_with_kind(
-            Overlay::select_with_selected("Reasoning effort", items, selected),
+            Overlay::select("Reasoning effort", items).with_selected(selected),
             OverlayKind::EffortPicker { levels },
         );
     }

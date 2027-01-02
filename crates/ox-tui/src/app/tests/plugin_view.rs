@@ -635,23 +635,22 @@ fn closing_fullscreen_promotes_queued_permission() {
         "week".into(),
         (104, 25),
     );
-    app.open_palette();
 
     let (tx, mut rx) = tokio::sync::oneshot::channel();
-    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
-        "bash",
-        serde_json::json!({ "command": "echo ok" }),
-        None,
-        tx,
-    ));
+    app.permissions
+        .queued
+        .push_back(crate::permissions::PendingPermissionRequest::new(
+            "bash",
+            serde_json::json!({ "command": "echo ok" }),
+            None,
+            tx,
+        ));
     assert!(app.active_permission_prompt().is_none());
-
-    // Clear the non-permission overlay without dismissing fullscreen, then close fullscreen.
-    app.clear_overlay();
     assert!(matches!(
         app.fullscreen(),
         Some(FullscreenMode::PluginView(_))
     ));
+
     assert_eq!(app.handle_key(key('q')), None);
     assert!(app.fullscreen().is_none());
     assert!(

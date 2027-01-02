@@ -243,7 +243,7 @@ impl App {
         }
         let message = format!("Unfinished work ({summary}). Cancel and exit?");
         self.open_overlay_with_kind(
-            Overlay::confirm_with_labels("Quit?", message, true, "[y] Cancel & exit", "[n] Stay"),
+            Overlay::confirm("Quit?", message).with_labels("[y] Cancel & exit", "[n] Stay"),
             OverlayKind::QuitConfirm,
         );
         None

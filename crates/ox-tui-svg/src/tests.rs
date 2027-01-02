@@ -405,7 +405,7 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
     let escaped = render_with_overlay(
         &buf,
         "esc",
-        Some(InputOverlay::key("<Esc>&").with_label("Run <diff> & \"ok\"")),
+        Some(InputOverlay::key("<Esc>&").with_label(r#"Run <diff> & "ok""#)),
     );
     assert!(escaped.contains(">&lt;Esc&gt;&amp;</text>"), "{escaped}");
     assert!(

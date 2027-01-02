@@ -241,15 +241,15 @@ pub(super) type SwitchProfileFuture<'a> =
     Pin<Box<dyn Future<Output = std::result::Result<ProfileSwitchOutcome, String>> + 'a>>;
 
 /// Result of a runtime `/profile` switch applied to the active [`Agent`].
-pub struct ProfileSwitchOutcome {
+pub(super) struct ProfileSwitchOutcome {
     /// Newly active profile name, or `None` when cleared to base configuration.
-    pub profile_name: Option<String>,
+    pub(super) profile_name: Option<String>,
     /// Resolved model target after applying profile or base config fallback.
-    pub target: ResolvedModelTarget,
+    pub(super) target: ResolvedModelTarget,
     /// Configured `[models.<key>]` for `target`, when applicable.
-    pub active_model_key: Option<String>,
+    pub(super) active_model_key: Option<String>,
     /// Whether the switch invalidated the provider's prompt-prefix cache.
-    pub cache_invalidated: bool,
+    pub(super) cache_invalidated: bool,
 }
 
 pub(super) struct ModelSwitchOutcome {

@@ -574,18 +574,18 @@ pub(super) struct PromptWaitTracker {
 impl PromptWaitTracker {
     pub(super) fn new(app: &App) -> Self {
         Self {
-            was_busy: app.is_busy(),
+            was_busy: app.root_is_busy(),
             last_permission_id: None,
         }
     }
 
     pub(super) fn sync<B: Backend, H: RunnerHost<B>>(&mut self, app: &App, host: &mut H) {
-        let is_busy = app.is_busy();
+        let is_busy = app.root_is_busy();
         if self.was_busy && !is_busy {
             host.on_prompt_wait(
                 HookInput::prompt_wait(
                     prompt_wait_cwd(app),
-                    app.session_id().map(str::to_owned),
+                    app.root_session_id().map(str::to_owned),
                     PromptWaitKind::IdlePrompt,
                 )
                 .with_trusted(app.workspace_trusted()),

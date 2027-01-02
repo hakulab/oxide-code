@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode, KeyEvent};
 use futures_util::stream;
-use ox_core::agent::{PermissionHandler, RunOptions};
-use ox_core::client::Wire;
+use ox_core::agent::{AgentEvent, AgentStopReason, PermissionHandler, RunOptions};
+use ox_core::client::{StopReason, Usage, Wire};
 use ox_core::hooks::{
     HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner, PromptWaitKind,
 };
@@ -27,11 +27,12 @@ use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use super::super::state::PromptWaitTracker;
 use super::super::{run_loop, spawn_prompt_wait_hooks};
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost, wait_for_frame,
 };
-use crate::app::{App, ToolCallStatus, TranscriptEntry};
+use crate::app::{App, SessionTarget, ToolCallStatus, TranscriptEntry};
 use crate::permissions::{PermissionRequestReceiver, TuiPermissionHandler, permission_channel};
 use crate::test_support::{ctrl, key, test_app};
 
@@ -412,6 +413,21 @@ async fn auto_resolved_permissions_never_open_dialog_or_fire_permission_prompt_w
     }
 }
 
+struct ProcessGroupGuard {
+    pid_file: std::path::PathBuf,
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if let Ok(raw) = std::fs::read_to_string(&self.pid_file)
+            && let Ok(pid) = raw.trim().parse::<i32>()
+            && let Some(pid) = rustix::process::Pid::from_raw(pid)
+        {
+            _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+        }
+    }
+}
+
 #[tokio::test]
 async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -422,6 +438,9 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
     let hook_calls = Arc::new(AtomicUsize::new(0));
     let hook_calls_clone = Arc::clone(&hook_calls);
 
+    let _pgid_guard = ProcessGroupGuard {
+        pid_file: pid_file.clone(),
+    };
     let mut app = test_app().with_cwd(dir.path().to_str().expect("utf8 path"));
     let agent = AgentTestBuilder::new(".")
         .turns([text_turn("fast")])
@@ -432,7 +451,7 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
         &[
             "sh",
             "-c",
-            r#"echo "$$" > "$1"; sleep 3; touch "$2""#,
+            r#"echo "$$" > "$1"; sleep 30; touch "$2""#,
             "_",
             &pid_arg,
             &done_arg,
@@ -490,7 +509,7 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
         started.elapsed()
     );
 
-    let pid = tokio::time::timeout(Duration::from_secs(2), async {
+    _ = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Ok(raw) = std::fs::read_to_string(&pid_file)
                 && let Ok(pid) = raw.trim().parse::<i32>()
@@ -502,9 +521,6 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
     })
     .await
     .expect("PromptWait hook process must actually start in the background");
-    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
-        _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
-    }
 }
 
 #[tokio::test]
@@ -1287,4 +1303,65 @@ fn assert_worker_tool_result(
             "{case_label}: worker `{worker}` ToolResult content mismatch"
         );
     }
+}
+
+#[test]
+fn prompt_wait_tracker_ignores_subagent_focus_switches_and_reports_root_session_id() {
+    let mut app = test_app()
+        .with_cwd("/workspace")
+        .with_session_id("root-session");
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-1".into(),
+        description: "audit".into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: Usage::default(),
+        lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("sub-session".into()),
+    }));
+
+    let recorded = Arc::new(Mutex::new(Vec::<HookInput>::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let mut host = TestHost::<TestBackend> {
+        on_prompt_wait: Box::new(move |input| {
+            recorded_cb.lock().expect("lock").push(input);
+        }),
+        ..TestHost::default()
+    };
+
+    let mut tracker = PromptWaitTracker::new(&app);
+
+    assert!(app.focus_subagent("worker-1"));
+    assert!(app.is_busy());
+    assert!(!app.root_is_busy());
+    tracker.sync(&app, &mut host);
+
+    assert!(app.focus_session(SessionTarget::Root));
+    assert!(!app.is_busy());
+    tracker.sync(&app, &mut host);
+    assert!(
+        recorded.lock().expect("lock").is_empty(),
+        "focusing a busy subagent and returning to idle root must not fire IdlePrompt"
+    );
+
+    _ = app.submit_user_message("hello".into(), Vec::new());
+    assert!(app.focus_subagent("worker-1"));
+    assert_eq!(app.session_id(), Some("sub-session"));
+    tracker.sync(&app, &mut host);
+
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    tracker.sync(&app, &mut host);
+
+    let hooks = recorded.lock().expect("lock");
+    assert_eq!(hooks.len(), 1, "root turn completion must fire IdlePrompt");
+    assert_eq!(hooks[0].wait_kind, Some(PromptWaitKind::IdlePrompt));
+    assert_eq!(hooks[0].session_id.as_deref(), Some("root-session"));
 }

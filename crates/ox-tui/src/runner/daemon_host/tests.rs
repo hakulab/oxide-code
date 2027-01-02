@@ -1,10 +1,11 @@
 mod pump;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use futures_util::StreamExt as _;
 use ox_core::agent::{AgentEvent, SteeringMessage, SteeringMode, SteeringOrigin};
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::ContentBlock;
+use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{PermissionCacheTarget, SessionMode};
 use ox_core::session::SessionSummary;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateState};
@@ -2139,5 +2140,65 @@ async fn handle_daemon_select_ignores_turn_complete_during_active_turn_or_manual
     assert!(
         app2.is_busy(),
         "TurnComplete must not clear busy status during an active foreground turn"
+    );
+}
+
+#[tokio::test]
+async fn handle_daemon_select_drains_ready_stream_events_before_steering_queue_update() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut host: TestHost<'_, TestBackend> = TestHost::default();
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    _ = app.submit_user_message("initial".to_owned(), Vec::new());
+    app.set_daemon_pending_steering(vec![SteeringMessage::text("redirect")]);
+    assert_eq!(app.pending_steering().len(), 1);
+
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+    let ready = futures_util::stream::iter(vec![
+        AgentEvent::TextDelta("before-steer".to_owned()),
+        AgentEvent::SteeringInjected {
+            message: Message::user("redirect"),
+            mode: SteeringMode::Interrupt,
+            origin: SteeringOrigin::User,
+        },
+    ]);
+    state.active_turn.stream = Some(Box::pin(ready.chain(futures_util::stream::pending())));
+
+    let timer = tokio::time::sleep(std::time::Duration::from_secs(60));
+    tokio::pin!(timer);
+
+    let ctrl = handle_daemon_select(
+        Some(DaemonHostEvent::SteeringQueueUpdated {
+            pending: Vec::new(),
+        }),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+        timer.as_mut(),
+    )
+    .await
+    .expect("handle_daemon_select for SteeringQueueUpdated");
+    assert!(matches!(ctrl, LoopControl::Continue));
+
+    let entries = app.entries();
+    let assistant_pos = entries
+        .iter()
+        .position(|e| matches!(e, TranscriptEntry::Assistant(text) if text == "before-steer"))
+        .expect("ready TextDelta must be drained before SteeringQueueUpdated");
+    let steer_pos = entries
+        .iter()
+        .position(|e| *e == TranscriptEntry::User("redirect".into()))
+        .expect("ready SteeringInjected must be drained before SteeringQueueUpdated");
+    assert!(
+        assistant_pos < steer_pos,
+        "ready stream events must preserve order: {entries:?}"
+    );
+    assert!(
+        app.pending_steering().is_empty(),
+        "SteeringQueueUpdated must clear pending steering after draining ready stream events"
+    );
+    assert!(
+        state.active_turn.stream.is_some(),
+        "pending tail of active turn stream must remain attached"
     );
 }

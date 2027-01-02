@@ -50,12 +50,12 @@ use self::events::{
     today_rollover_deadline, wait_for_mailbox_notify,
 };
 use self::host::{
-    AgentHost, CompactResult, EditorOutcome, ModelSwitchOutcome, RunnerHost,
+    AgentHost, CompactResult, EditorOutcome, ModelSwitchOutcome, ProfileSwitchOutcome, RunnerHost,
     reload_plugins_in_place, sync_agent_context_metadata,
 };
 pub use self::host::{
     AuthLoginExecutor, AuthLoginRequest, PluginReloadOutcome, PluginReloader, PreparedPlugins,
-    ProfileSwitchOutcome, SinglePluginReloadOutcome,
+    SinglePluginReloadOutcome,
 };
 #[cfg(test)]
 use self::host::{CompactPrepared, CompleteFuture, DetachedCompactFuture, spawn_prompt_wait_hooks};

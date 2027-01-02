@@ -211,9 +211,9 @@ fn narrow_select_overlay_truncates_gracefully() {
     let mut app = test_app();
     app.open_overlay(Overlay::select(
         "Select Active Provider Model",
-        vec![
-            "very-long-model-identifier-with-version-suffix-20260101".into(),
-            "short".into(),
+        [
+            "very-long-model-identifier-with-version-suffix-20260101",
+            "short",
         ],
     ));
 

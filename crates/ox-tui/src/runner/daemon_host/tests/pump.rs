@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 use tokio::net::unix::OwnedWriteHalf;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use super::super::{
     DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions, EffortUpdate,
@@ -48,6 +48,7 @@ struct MockDaemon {
     _dir: TempDir,
     socket_path: PathBuf,
     recorded: Arc<Mutex<Vec<(String, Value)>>>,
+    recorded_notify: Arc<Notify>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -63,6 +64,8 @@ impl MockDaemon {
         let listener = UnixListener::bind(&socket_path).expect("bind mock unix socket");
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let recorded_clone = Arc::clone(&recorded);
+        let recorded_notify = Arc::new(Notify::new());
+        let recorded_notify_clone = Arc::clone(&recorded_notify);
         let handler = Arc::new(handler);
 
         let task = tokio::spawn(async move {
@@ -81,6 +84,7 @@ impl MockDaemon {
                             req.method.clone(),
                             req.params.clone().unwrap_or(Value::Null),
                         ));
+                        recorded_notify_clone.notify_waiters();
                         if !handler(req, &mut write_half).await {
                             break;
                         }
@@ -90,6 +94,7 @@ impl MockDaemon {
                             "__client_response__".to_owned(),
                             resp.result.unwrap_or(Value::Null),
                         ));
+                        recorded_notify_clone.notify_waiters();
                     }
                 }
             }
@@ -99,7 +104,27 @@ impl MockDaemon {
             _dir: dir,
             socket_path,
             recorded,
+            recorded_notify,
             task,
+        }
+    }
+
+    async fn wait_for_recorded(&self, mut predicate: impl FnMut(&str, &Value) -> bool) {
+        let notified = self.recorded_notify.notified();
+        tokio::pin!(notified);
+        loop {
+            notified.as_mut().enable();
+            if self
+                .recorded
+                .lock()
+                .expect("lock")
+                .iter()
+                .any(|(m, p)| predicate(m, p))
+            {
+                return;
+            }
+            notified.as_mut().await;
+            notified.set(self.recorded_notify.notified());
         }
     }
 
@@ -817,23 +842,14 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
     assert!(saw_perm);
 
     // Wait for PermissionResponse to reach the mock server before dropping it to trigger EOF.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        if daemon
-            .recorded
-            .lock()
-            .expect("lock")
-            .iter()
-            .any(|(m, p)| m == "__client_response__" && p["outcome"]["optionId"] == "allow_always")
-        {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for permission response"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        daemon.wait_for_recorded(|m, p| {
+            m == "__client_response__" && p["outcome"]["optionId"] == "allow_always"
+        }),
+    )
+    .await
+    .expect("timed out waiting for permission response");
     drop(daemon);
 
     let mut saw_disconnect = false;

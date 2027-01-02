@@ -43,10 +43,7 @@ use crate::test_support::{
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {
     let mut app = test_app();
-    app.open_overlay(Overlay::select(
-        "Model",
-        vec![TEST_MODEL.into(), TEST_MODEL_ALT.into()],
-    ));
+    app.open_overlay(Overlay::select("Model", [TEST_MODEL, TEST_MODEL_ALT]));
     let select = render_snapshot(&app, 90, 16);
 
     type_text(&mut app, "alt");
@@ -158,10 +155,7 @@ fn render_overlays_align_search_query_with_list_items_across_presets() {
             .expect("resolve built-in preset");
 
         let mut select_app = test_app().with_tui_config(cfg.clone());
-        select_app.open_overlay(Overlay::select(
-            "Model",
-            vec!["alpha-model".into(), "beta-model".into()],
-        ));
+        select_app.open_overlay(Overlay::select("Model", ["alpha-model", "beta-model"]));
         let select_buf = render_buffer(&select_app, 90, 16);
         let query_row = (0..select_buf.area.height)
             .find_map(|y| {
@@ -812,7 +806,7 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
     );
 
     app.set_active_trigger(None);
-    app.open_overlay(Overlay::select_items(
+    app.open_overlay(Overlay::select(
         "Commands",
         vec![
             SelectItem::new("/pal\x1b[31m\tcmd\x1b[0m")
@@ -832,7 +826,7 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
 
     app.open_overlay(Overlay::select(
         concat!("Pick\x1b[31m", "\tTitle\x1b[0m"),
-        vec!["item\x1b[31m\tone\x1b[0m".into()],
+        ["item\x1b[31m\tone\x1b[0m"],
     ));
     let select = render_to_string(&app, 80, 14);
     assert!(
@@ -1007,10 +1001,7 @@ fn permission_overlay_preserves_multiline_and_multikey_argument_lines() {
 #[test]
 fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
     let mut app = test_app();
-    app.open_overlay(Overlay::select(
-        "Select Model",
-        vec!["alpha".into(), "beta".into(), "gamma".into()],
-    ));
+    app.open_overlay(Overlay::select("Select Model", ["alpha", "beta", "gamma"]));
     let (buf, empty_cursor) = render_frame(&app, 80, 16);
     let search_y = (0..buf.area.height)
         .find(|&y| row_text(&buf, y).contains("Type to filter..."))
@@ -1046,7 +1037,7 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
     );
 
     let mut palette_app = test_app();
-    palette_app.open_overlay(Overlay::select_items(
+    palette_app.open_overlay(Overlay::select(
         "Command Palette",
         vec![
             SelectItem::new("/help").with_description("Show help"),
@@ -1081,7 +1072,7 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
     // Overflowing wide CJK query scrolls horizontally so cursor stays inside inner area without
     // landing on an ellipsis.
     let mut cjk_app = test_app();
-    cjk_app.open_overlay(Overlay::select("Select", vec!["item".into()]));
+    cjk_app.open_overlay(Overlay::select("Select", ["item"]));
     type_text(&mut cjk_app, "你好世界测试查询溢出");
     let (cjk_buf, cjk_cursor) = render_frame(&cjk_app, 20, 16);
     let cjk_row = row_text(&cjk_buf, cjk_cursor.y);
@@ -1556,11 +1547,7 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool)> {
             )),
             true,
         ),
-        (
-            "select",
-            Overlay::select("Model", vec!["alpha".into(), "beta".into()]),
-            false,
-        ),
+        ("select", Overlay::select("Model", ["alpha", "beta"]), false),
         (
             "confirm",
             Overlay::confirm("Clear", "Discard history?"),
@@ -1578,7 +1565,7 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool)> {
         ),
         (
             "palette",
-            Overlay::select_items(
+            Overlay::select(
                 "Commands",
                 vec![
                     SelectItem::new("/help").with_description("Show help"),
@@ -1611,13 +1598,15 @@ fn app_with_filled_transcript() -> App {
 #[test]
 fn permission_overlay_compact_small_modal_has_no_scroll_chrome() {
     let mut app = app_with_filled_transcript();
-    app.open_overlay(Overlay::permission_with_arguments(
-        "Permission Required",
-        "Allow `bash` to run?",
-        Some("command: cargo test".into()),
-        true,
-        Some("bash: cargo test".into()),
-    ));
+    app.open_overlay(
+        Overlay::permission(
+            "Permission Required",
+            "Allow `bash` to run?",
+            true,
+            Some("bash: cargo test".into()),
+        )
+        .with_arguments(Some("command: cargo test".into())),
+    );
 
     let buf = render_buffer(&app, 90, 30);
     let (top_y, bottom_y) = rounded_box_bounds(&buf, "small permission");
@@ -1639,13 +1628,13 @@ fn long_permission_overlay() -> Overlay {
         .map(|n| format!("arg_{n:02}: value_{n:02}"))
         .collect::<Vec<_>>()
         .join("\n");
-    Overlay::permission_with_arguments(
+    Overlay::permission(
         "Permission Required",
         "Allow `bash` to run?",
-        Some(long_args),
         true,
         Some("bash: cargo test".into()),
     )
+    .with_arguments(Some(long_args))
 }
 
 #[test]

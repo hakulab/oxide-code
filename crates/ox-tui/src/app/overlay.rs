@@ -68,14 +68,19 @@ impl App {
         let items: Vec<String> = modes
             .iter()
             .map(|&mode| {
+                let name = mode.display_name();
                 let marker = if mode == current { " (active)" } else { "" };
-                format!("{}{} — {}", mode.display_name(), marker, mode.description())
+                let description = mode.description();
+                format!("{name}{marker} — {description}")
             })
             .collect();
         let details = self.format_mode_picker_details();
         let title = format!("Session Mode (current: {})", current.display_name());
         self.open_overlay_with_kind(
-            Overlay::select_non_filterable(title, items, selected, details),
+            Overlay::select(title, items)
+                .with_selected(selected)
+                .with_details(details)
+                .non_filterable(),
             OverlayKind::SessionModeSelect { modes },
         );
     }
@@ -295,6 +300,9 @@ impl App {
             self.notify_permission_pending();
             return;
         }
+        if next.is_some() {
+            self.close_fullscreen();
+        }
         self.cancel_mouse_gesture();
         match mem::replace(&mut self.overlay, next) {
             Some(ActiveOverlay {
@@ -342,7 +350,7 @@ impl App {
         }
 
         self.open_overlay_with_kind(
-            Overlay::select_items("Command Palette", items),
+            Overlay::select("Command Palette", items),
             OverlayKind::Palette { targets },
         );
     }
@@ -373,12 +381,9 @@ impl App {
             });
         }
         self.open_overlay_with_kind(
-            Overlay::select_with_options(
-                params.title,
-                items,
-                params.placeholder,
-                params.allow_custom,
-            ),
+            Overlay::select(params.title, items)
+                .with_placeholder(params.placeholder)
+                .with_allow_custom(params.allow_custom),
             OverlayKind::HostSelect { item_ids, reply_tx },
         );
     }
@@ -779,22 +784,18 @@ impl App {
         self.permissions.next_id = self.permissions.next_id.wrapping_add(1);
         let overlay = if request.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
             let message = format_exit_plan_mode_prompt(&request);
-            Overlay::confirm_with_labels(
-                "Exit Plan Mode",
-                message,
-                false,
-                "[y] Exit Plan",
-                "[n] Stay in Plan",
-            )
+            Overlay::confirm("Exit Plan Mode", message)
+                .with_default(false)
+                .with_labels("[y] Exit Plan", "[n] Stay in Plan")
         } else {
             let (message, arguments) = format_permission_prompt(&request);
-            Overlay::permission_with_arguments(
+            Overlay::permission(
                 "Permission Required",
                 message,
-                arguments,
                 request.cache_target.is_cacheable(),
                 request.cache_target.display_summary(),
             )
+            .with_arguments(arguments)
         };
         let guard_until = self
             .active_session_mut()
@@ -802,7 +803,6 @@ impl App {
             .take_recent_typing(now, PERMISSION_TYPING_RECENCY)
             .then_some(now + PERMISSION_GUARD_WINDOW);
         self.permissions.active = Some((id, request));
-        self.close_fullscreen();
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm { guard_until });
     }
 

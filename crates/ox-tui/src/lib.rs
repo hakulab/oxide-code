@@ -21,7 +21,7 @@ use std::ops::ControlFlow;
 use ox_protocol::display::{strip_ansi_and_controls_with, visit_plain_chars};
 use unicode_width::UnicodeWidthStr as _;
 
-pub use app::{App, LiveSessionBadge, PendingPluginUiRequest, SessionTarget, SessionViewState};
+pub use app::{App, PendingPluginUiRequest, SessionTarget, SessionViewState};
 pub use hints::{HintStore, sanitize_plugin_hint_text};
 pub use input::history::HistoryStore;
 pub use input::keymap::{Keymap, parse_keybindings_table};
@@ -30,9 +30,8 @@ pub use permissions::{PermissionRequestReceiver, permission_channel};
 pub use render::statusline::StatusLineConfig;
 pub use runner::{
     AuthLoginExecutor, AuthLoginRequest, DaemonSessionStartup, DaemonTuiExit, DaemonTuiOptions,
-    PluginReloadOutcome, PluginReloader, PreparedPlugins, ProfileSwitchOutcome,
-    SinglePluginReloadOutcome, restore_terminal_on_panic, run_tui, run_tui_daemon,
-    run_tui_daemon_with_test_backend,
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome,
+    restore_terminal_on_panic, run_tui, run_tui_daemon, run_tui_daemon_with_test_backend,
 };
 pub use style::config::{
     TuiConfig, load_builtin_tui_preset, load_tui_preset_file, resolve_tui_config,

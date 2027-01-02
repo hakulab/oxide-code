@@ -173,12 +173,7 @@ fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_throug
 
     app.open_overlay(Overlay::select(
         "Filtered",
-        vec![
-            "alpha-one".into(),
-            "beta-two".into(),
-            "alpha-three".into(),
-            "gamma-four".into(),
-        ],
+        ["alpha-one", "beta-two", "alpha-three", "gamma-four"],
     ));
     type_text(&mut app, "alpha");
     let buf = render_buffer(&app, 90, 20);
@@ -195,7 +190,7 @@ fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_throug
         })
     );
 
-    app.open_overlay(Overlay::select("Dismiss", vec!["one".into(), "two".into()]));
+    app.open_overlay(Overlay::select("Dismiss", ["one", "two"]));
     let buf = render_buffer(&app, 90, 20);
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 

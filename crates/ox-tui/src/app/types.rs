@@ -655,14 +655,14 @@ pub enum ResumePreviewTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveSessionBadge {
-    pub state: String,
-    pub attached_clients: usize,
+pub(crate) struct LiveSessionBadge {
+    pub(crate) state: String,
+    pub(crate) attached_clients: usize,
 }
 
 impl LiveSessionBadge {
     #[must_use]
-    pub fn label(&self, ascii: bool) -> &'static str {
+    pub(crate) fn label(&self, ascii: bool) -> &'static str {
         match self.state.as_str() {
             "running" => {
                 if ascii {
@@ -692,7 +692,7 @@ impl LiveSessionBadge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeState {
     pub sessions: Vec<SessionSummary>,
-    pub live_sessions: HashMap<String, LiveSessionBadge>,
+    pub(crate) live_sessions: HashMap<String, LiveSessionBadge>,
     pub query: String,
     /// Cursor byte offset within [`Self::query`].
     pub query_cursor: usize,

@@ -73,7 +73,7 @@ impl App {
         });
 
         self.open_overlay_with_kind(
-            Overlay::select_with_selected("Theme", items, selected),
+            Overlay::select("Theme", items).with_selected(selected),
             OverlayKind::ThemePicker {
                 entries,
                 previous,
