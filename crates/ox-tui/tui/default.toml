@@ -14,14 +14,14 @@ ratio = 0.24
 
 [layout.docks.right]
 open = false
-ratio = 0.36
+ratio = 0.42
 
 [layout.docks.bottom]
 open = false
 ratio = 0.28
 
 [layout.panes]
-agents = "left"
+agents = "right"
 side_chat = "right"
 diff = "right"
 sessions = "right"

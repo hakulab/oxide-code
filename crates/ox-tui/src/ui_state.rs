@@ -207,7 +207,7 @@ mod tests {
                 }),
                 right: Some(PersistedDockSlot {
                     open: true,
-                    ratio: Some(0.36),
+                    ratio: Some(0.42),
                     tabs: vec!["side_chat".into()],
                     active: Some("side_chat".into()),
                 }),

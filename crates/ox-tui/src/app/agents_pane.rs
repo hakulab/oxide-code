@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(app.handle_key(alt('[')), None);
         assert_eq!(
             app.focus_target(),
-            FocusTarget::Normal(NormalFocus::Dock(DockSlot::Left))
+            FocusTarget::Normal(NormalFocus::Dock(DockSlot::Right))
         );
 
         assert_eq!(app.handle_key(key(KeyCode::Up)), None);
@@ -601,7 +601,7 @@ mod tests {
             .expect("draw narrow short");
         assert!(has_task_chip(&app, 80, 12));
         assert!(app.focus_task_strip());
-        assert!(app.dock().left.open);
+        assert!(app.dock().right.open);
     }
 
     #[test]

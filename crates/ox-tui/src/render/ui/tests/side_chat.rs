@@ -38,8 +38,8 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
         .find(|&x| buf[(x, 0)].symbol() == "╭")
         .expect("side pane top-left border");
     assert!(
-        (81..=85).contains(&split_x),
-        "expected default 36% right dock around column 83, got {split_x}"
+        (73..=77).contains(&split_x),
+        "expected default 42% right dock around column 75, got {split_x}"
     );
 
     let cursor_x = cursor.x;

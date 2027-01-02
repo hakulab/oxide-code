@@ -253,7 +253,7 @@ pub const SIDE_DOCK_MAX_RATIO: f32 = 0.55;
 pub const BOTTOM_DOCK_MIN_RATIO: f32 = 0.15;
 pub const BOTTOM_DOCK_MAX_RATIO: f32 = 0.50;
 pub const DEFAULT_LEFT_DOCK_RATIO: f32 = 0.24;
-pub const DEFAULT_RIGHT_DOCK_RATIO: f32 = 0.36;
+pub const DEFAULT_RIGHT_DOCK_RATIO: f32 = 0.42;
 pub const DEFAULT_BOTTOM_DOCK_RATIO: f32 = 0.28;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -396,7 +396,7 @@ impl TuiDocksConfig {
 }
 
 const fn default_agents_slot() -> DockSlot {
-    DockSlot::Left
+    DockSlot::Right
 }
 
 const fn default_side_chat_slot() -> DockSlot {

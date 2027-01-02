@@ -227,6 +227,17 @@ impl FrameRecorder {
         None
     }
 
+    pub(crate) fn find_vertical_divider_col(&self) -> Option<u16> {
+        let buffer = self.last_buffer.as_ref()?;
+        let area = buffer.area;
+        if area.height == 0 {
+            return None;
+        }
+        (0..area.width).find(|&col| {
+            (0..area.height).all(|row| buffer[(area.x + col, area.y + row)].symbol() == "│")
+        })
+    }
+
     pub(crate) fn mark_poster(&mut self) {
         let idx = self
             .frames

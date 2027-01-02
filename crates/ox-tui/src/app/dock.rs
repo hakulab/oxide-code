@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn divider_drag_updates_ratio_without_selection_and_double_click_resets() {
         let mut app = test_app().with_ui_state_store(UiStateStore::in_memory());
-        app.toggle_agents_pane();
+        app.dock.move_pane(PaneKind::Agents, DockSlot::Left);
         let initial_ratio = app.dock().left.ratio;
 
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");

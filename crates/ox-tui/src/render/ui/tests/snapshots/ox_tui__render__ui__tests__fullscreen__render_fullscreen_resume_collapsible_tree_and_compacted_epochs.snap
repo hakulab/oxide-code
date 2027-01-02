@@ -3,49 +3,49 @@ source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
 expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", expanded),\n(\"epoch_selected\", epoch_selected),])"
 ---
 === collapsed ===
-Type a prompt below and press Enter to begin (/help for commands).   │╭ Sessions ───────────────────────── × ╮
-                                                                     ││ ⌕  Search...   Current Folder  (1/2) │
-                                                                     ││ ──────────────────────────────────── │
-                                                                     ││ ›  ▸ Auth Refactor [current]         │
-                                                                     ││    now · 4 msgs · 1 branch · 1 comp… │
-                                                                     ││                                      │
-                                                                     ││                                      │
-                                                                     ││                                      │
-                                                                     ││                                      │
-                                                                     ││                                      │
-                                                                     ││                                      │
-───────────────────────────────────────────────────────────── MANUAL ││ ──────────────────────────────────── │
-❯ Ask anything... (/help)                                            ││ ↑/↓ · Enter resume · Esc close       │
-─────────────────────────────────────────────────────────────────────│╰──────────────────────────────────────╯
+Type a prompt below and press Enter to begin (/help for        │╭ Sessions ─────────────────────────────── × ╮
+commands).                                                     ││ ⌕  Search...         Current Folder  (1/2) │
+                                                               ││ ────────────────────────────────────────── │
+                                                               ││ ›  ▸ Auth Refactor [current]               │
+                                                               ││    now · 4 msgs · 1 branch · 1 compaction  │
+                                                               ││                                            │
+                                                               ││                                            │
+                                                               ││                                            │
+                                                               ││                                            │
+                                                               ││                                            │
+                                                               ││                                            │
+─────────────────────────────────────────────────────── MANUAL ││ ────────────────────────────────────────── │
+❯ Ask anything... (/help)                                      ││ ↑/↓ · Tab scope · Enter resume · Esc close │
+───────────────────────────────────────────────────────────────│╰────────────────────────────────────────────╯
 
 === expanded ===
-Type a prompt below and press Enter to begin (/help for commands).   │╭ Sessions ───────────────────────── × ╮
-                                                                     ││ ⌕  Search...   Current Folder  (2/2) │
-                                                                     ││ ──────────────────────────────────── │
-                                                                     ││ ›  ▾ Auth Refactor [current]         │
-                                                                     ││    now · 4 msgs · 1 branch · 1 comp… │
-                                                                     ││    ├─ ⏱ Epoch 1 · 2 msgs             │
-                                                                     ││    │  early auth prompt              │
-                                                                     ││    └─ OAuth Side Chat [fork]         │
-                                                                     ││       now · 0 msgs                   │
-                                                                     ││                                      │
-                                                                     ││                                      │
-───────────────────────────────────────────────────────────── MANUAL ││ ──────────────────────────────────── │
-❯ Ask anything... (/help)                                            ││ ↑/↓ · Enter resume · Esc close       │
-─────────────────────────────────────────────────────────────────────│╰──────────────────────────────────────╯
+Type a prompt below and press Enter to begin (/help for        │╭ Sessions ─────────────────────────────── × ╮
+commands).                                                     ││ ⌕  Search...         Current Folder  (2/2) │
+                                                               ││ ────────────────────────────────────────── │
+                                                               ││ ›  ▾ Auth Refactor [current]               │
+                                                               ││    now · 4 msgs · 1 branch · 1 compaction  │
+                                                               ││    ├─ ⏱ Epoch 1 · 2 msgs                   │
+                                                               ││    │  early auth prompt                    │
+                                                               ││    └─ OAuth Side Chat [fork]               │
+                                                               ││       now · 0 msgs                         │
+                                                               ││                                            │
+                                                               ││                                            │
+─────────────────────────────────────────────────────── MANUAL ││ ────────────────────────────────────────── │
+❯ Ask anything... (/help)                                      ││ ↑/↓ · Tab scope · Enter resume · Esc close │
+───────────────────────────────────────────────────────────────│╰────────────────────────────────────────────╯
 
 === epoch_selected ===
-Type a prompt below and press Enter to begin (/help for commands).   │╭ Sessions ───────────────────────── × ╮
-                                                                     ││ ⌕  Search...   Current Folder  (2/2) │
-                                                                     ││ ──────────────────────────────────── │
-                                                                     ││    ▾ Auth Refactor [current]         │
-                                                                     ││    now · 4 msgs · 1 branch · 1 comp… │
-                                                                     ││ ›  ├─ ⏱ Epoch 1 · 2 msgs             │
-                                                                     ││    │  early auth prompt              │
-                                                                     ││    └─ OAuth Side Chat [fork]         │
-                                                                     ││       now · 0 msgs                   │
-                                                                     ││                                      │
-                                                                     ││                                      │
-───────────────────────────────────────────────────────────── MANUAL ││ ──────────────────────────────────── │
-❯ Ask anything... (/help)                                            ││ ↑/↓ · Enter/Ctrl+F fork · Esc close  │
-─────────────────────────────────────────────────────────────────────│╰──────────────────────────────────────╯
+Type a prompt below and press Enter to begin (/help for        │╭ Sessions ─────────────────────────────── × ╮
+commands).                                                     ││ ⌕  Search...         Current Folder  (2/2) │
+                                                               ││ ────────────────────────────────────────── │
+                                                               ││    ▾ Auth Refactor [current]               │
+                                                               ││    now · 4 msgs · 1 branch · 1 compaction  │
+                                                               ││ ›  ├─ ⏱ Epoch 1 · 2 msgs                   │
+                                                               ││    │  early auth prompt                    │
+                                                               ││    └─ OAuth Side Chat [fork]               │
+                                                               ││       now · 0 msgs                         │
+                                                               ││                                            │
+                                                               ││                                            │
+─────────────────────────────────────────────────────── MANUAL ││ ────────────────────────────────────────── │
+❯ Ask anything... (/help)                                      ││ ↑/↓ · Enter/Ctrl+F fork · Esc close        │
+───────────────────────────────────────────────────────────────│╰────────────────────────────────────────────╯

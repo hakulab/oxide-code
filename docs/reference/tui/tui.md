@@ -75,7 +75,7 @@ When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephe
 The workspace supports fixed `left`, `right`, and `bottom` dock slots around the primary canvas (see [TUI Layer Model]). Each dock slot hosts one or more dockable panes with clickable tab switching and a close button (`×`), and each divider supports mouse dragging to resize and double-clicking to reset to its configured ratio.
 
 - **Slot defaults (`[tui.layout.docks.<slot>]`)**: Configure `open` (`false` by default) and `ratio` as clamped fractions of terminal width or height, using the defaults shown below.
-- **Pane defaults (`[tui.layout.panes]`)**: Assign each dockable pane to `"left"`, `"right"`, or `"bottom"`. By default, `agents` docks on `"left"`, `side_chat`, `diff`, and `sessions` dock on `"right"`, and `plugin_view` docks on `"bottom"`.
+- **Pane defaults (`[tui.layout.panes]`)**: Assign each dockable pane to `"left"`, `"right"`, or `"bottom"`. By default, `agents`, `side_chat`, `diff`, and `sessions` dock on `"right"`, and `plugin_view` docks on `"bottom"`.
 - **Dockable panes**: `Agents` displays active subagents and background tasks with unread tracking, `SideChat` hosts `/side` conversations, `Diff` hosts `/diff` Git changes, `Sessions` hosts the `/resume` session picker, and `PluginView` hosts interactive plugin views such as `/stats`.
 - **Runtime persistence**: Interactive layout changes from divider dragging, keyboard resizing, tab switches, and `/layout` commands persist atomically to `$XDG_STATE_HOME/ox/ui-state.toml` (`schema_version = 1`) so read-only `config.toml` files are never modified. The `side_chat`, `sessions`, and `plugin_view` panes are ephemeral and excluded from startup restore so fresh launches never render empty tabs. Run `/layout reset` to restore the declarative defaults from `config.toml`.
 
@@ -92,14 +92,14 @@ ratio = 0.24
 
 [tui.layout.docks.right]
 open = false
-ratio = 0.36
+ratio = 0.42
 
 [tui.layout.docks.bottom]
 open = false
 ratio = 0.28
 
 [tui.layout.panes]
-agents = "left"
+agents = "right"
 side_chat = "right"
 diff = "right"
 sessions = "right"
