@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +9,8 @@ use ox_core::agent::{
     PermissionHandler as _, PermissionRequest, SteeringMessage, SteeringMode, SteeringOrigin,
     steering_channel,
 };
-use ox_core::client::{StopReason, Usage};
+use ox_core::catalog::{CatalogSources, ModelCatalog};
+use ox_core::client::{ReasoningEffort, StopReason, Usage, Wire};
 use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::compaction::{CompactionError, CompactionTrigger};
 use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
@@ -22,8 +23,9 @@ use ox_core::plugin::{
 };
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::SessionStore;
+use ox_core::subagent::{ConfigModelResolver, ModelResolution, ResolvedModelTarget};
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedPlugin, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
+    AgentTestBuilder, ScriptedPlugin, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
 };
 use ox_core::tools::ToolRegistry;
 use serde_json::{Value, json};
@@ -111,9 +113,13 @@ fn make_worker(
             .expect("config options json"),
         available_commands_update: crate::commands::build_available_commands_update(&[]),
     }));
+    let last_synced_catalog_gen = session
+        .model_resolver()
+        .map_or(0, ConfigModelResolver::catalog_generation);
     let worker = SessionWorker {
         session_id: session_id.to_owned(),
         session,
+        last_synced_catalog_gen,
         messages,
         permission_rx,
         team: None,
@@ -3488,4 +3494,92 @@ async fn daemon_turn_complete_precedes_rpc_reply_and_is_suppressed_on_close() {
     assert_eq!(close_frames[0]["id"], json!(3));
     assert_eq!(close_frames[1]["id"], json!(4));
     assert_eq!(close_frames[1]["result"]["closed"], json!(true));
+}
+
+#[tokio::test]
+async fn refresh_catalog_if_changed_updates_agent_even_after_read_only_reload() {
+    let dir = TempDir::new().expect("tempdir");
+    let cache_path = dir.path().join("models.toml");
+    let sources = CatalogSources {
+        cache_path: Some(cache_path.clone()),
+        user_path: None,
+        project_path: None,
+    };
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&wire),
+        model: "acme-pro-1".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: Some(ReasoningEffort::High),
+        catalog_model: None,
+        resolution: ModelResolution::Inherited,
+    };
+    let resolver = Arc::new(
+        ConfigModelResolver::new(
+            Arc::clone(&wire),
+            Some("primary".to_owned()),
+            default_target,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ModelCatalog::load_layers(&sources).expect("load empty catalog"),
+        )
+        .with_catalog_sources(sources),
+    );
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .model("acme-pro-1")
+        .build();
+    agent.set_reasoning_effort(Some(ReasoningEffort::High));
+    let session = AcpSession::new(agent).with_model_resolver(Arc::clone(&resolver));
+    let (mut worker, _cmd_tx, mut out_rx, _outbound, _perm) =
+        make_worker(dir.path(), "s-catalog", vec![], None, false);
+    worker.session = session;
+    worker.last_synced_catalog_gen = resolver.catalog_generation();
+
+    std::fs::write(
+        &cache_path,
+        indoc! {r#"
+            [[models]]
+            id = "acme-pro-1"
+            name = "Acme Pro 1"
+            provider_wire = "openai"
+            context_window = 256000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "medium"]
+
+            [models.pricing]
+            input = 2.0
+            output = 8.0
+        "#},
+    )
+    .expect("write cache");
+
+    // Simulate a read-only reload via build_config_options before the worker refreshes.
+    let _options = crate::config::build_config_options(&worker.session);
+    assert_eq!(resolver.catalog_generation(), 1);
+
+    let status = worker.refresh_catalog_if_changed().await;
+    assert_eq!(status, WriteStatus::Written);
+    assert_eq!(
+        worker.session.agent().config().context_window,
+        Some(256_000)
+    );
+    assert_eq!(
+        worker.session.agent().config().reasoning_effort,
+        Some(ReasoningEffort::Medium)
+    );
+    let frames = drain_outbound(&mut out_rx);
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["params"]["update"]["sessionUpdate"] == json!("config_option_update")),
+        "expected config_option_update broadcast: {frames:?}"
+    );
 }

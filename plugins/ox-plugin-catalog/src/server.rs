@@ -1,5 +1,7 @@
 //! NDJSON-RPC 2.0 server loop, `/models` dispatch, and `SessionStart` background refresh.
 
+use std::path::{Path, PathBuf};
+use std::result::Result as StdResult;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,15 +12,17 @@ use ox_jsonrpc::{
 };
 use ox_protocol::plugin::{
     CommandInvokeParams, CommandListResult, HookErrorPolicy, HookEvent, HookInput,
-    InitializeParams, PluginCapabilities, PluginHint, PluginHookSubscription, PluginManifest,
+    InitializeParams, PluginCapabilities, PluginCommandOutput, PluginHint, PluginHookSubscription,
+    PluginManifest,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::cache::{build_http_client, is_cache_stale, sync_catalog};
 use crate::commands::{handle_models_command, models_command};
-use crate::config::CatalogPluginConfig;
+use crate::config::{CatalogPluginConfig, default_cache_dir};
 
 const PLUGIN_NAME: &str = "ox-plugin-catalog";
 
@@ -36,8 +40,22 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    serve_with_paths(reader, writer, None, None).await
+}
+
+pub(crate) async fn serve_with_paths<R, W>(
+    reader: R,
+    writer: W,
+    cache_dir_override: Option<PathBuf>,
+    user_catalog_override: Option<PathBuf>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let mut config = CatalogPluginConfig::default();
     let sync_in_flight = Arc::new(AtomicBool::new(false));
+    let sync_lock = Arc::new(Mutex::new(()));
     let shutdown_token = CancellationToken::new();
 
     serve_ndjson(reader, writer, async move |_writer, req| {
@@ -57,17 +75,30 @@ where
                 DispatchAction::Reply(Response::ok_serialize(id, &result))
             }
 
-            "command/invoke" => match handle_command_invoke(params, &config).await {
+            "command/invoke" => match handle_command_invoke(
+                params,
+                &config,
+                cache_dir_override.as_deref(),
+                user_catalog_override.as_deref(),
+                &sync_lock,
+            )
+            .await
+            {
                 Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
-            "hook/invoke" => {
-                match handle_hook_invoke(params, &config, &sync_in_flight, &shutdown_token) {
-                    Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
-                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
-                }
-            }
+            "hook/invoke" => match handle_hook_invoke(
+                params,
+                &config,
+                cache_dir_override.as_deref(),
+                &sync_in_flight,
+                &sync_lock,
+                &shutdown_token,
+            ) {
+                Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
+            },
 
             "shutdown" => {
                 shutdown_token.cancel();
@@ -84,7 +115,7 @@ where
 fn handle_initialize(
     params: Value,
     config: &mut CatalogPluginConfig,
-) -> std::result::Result<PluginManifest, RpcError> {
+) -> StdResult<PluginManifest, RpcError> {
     let parsed: InitializeParams<Option<CatalogPluginConfig>> =
         parse_optional_params("initialize", params)?;
     *config = parsed.config.unwrap_or_default();
@@ -114,7 +145,10 @@ fn plugin_manifest() -> PluginManifest {
 async fn handle_command_invoke(
     params: Value,
     config: &CatalogPluginConfig,
-) -> std::result::Result<ox_protocol::plugin::PluginCommandOutput, RpcError> {
+    cache_dir_override: Option<&Path>,
+    user_catalog_override: Option<&Path>,
+    sync_lock: &Arc<Mutex<()>>,
+) -> StdResult<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
     if invoke.name != "models" {
         return Err(RpcError::invalid_params(format!(
@@ -122,28 +156,48 @@ async fn handle_command_invoke(
             invoke.name
         )));
     }
-    handle_models_command(&invoke, config).await
+    handle_models_command(
+        &invoke,
+        config,
+        cache_dir_override,
+        user_catalog_override,
+        sync_lock,
+    )
+    .await
 }
 
 fn handle_hook_invoke(
     params: Value,
     config: &CatalogPluginConfig,
+    cache_dir_override: Option<&Path>,
     sync_in_flight: &Arc<AtomicBool>,
+    sync_lock: &Arc<Mutex<()>>,
     shutdown_token: &CancellationToken,
-) -> std::result::Result<Value, RpcError> {
+) -> StdResult<Value, RpcError> {
     let input: HookInput = parse_params("hook/invoke", params)?;
     if input.event == HookEvent::SessionStart && config.auto_sync {
-        maybe_spawn_background_sync(config, sync_in_flight, shutdown_token);
+        maybe_spawn_background_sync(
+            config,
+            cache_dir_override,
+            sync_in_flight,
+            sync_lock,
+            shutdown_token,
+        );
     }
     Ok(json!({}))
 }
 
 fn maybe_spawn_background_sync(
     config: &CatalogPluginConfig,
+    cache_dir_override: Option<&Path>,
     sync_in_flight: &Arc<AtomicBool>,
+    sync_lock: &Arc<Mutex<()>>,
     shutdown_token: &CancellationToken,
 ) {
-    let Some(cache_dir) = config.resolve_cache_dir() else {
+    let Some(cache_dir) = cache_dir_override
+        .map(Path::to_path_buf)
+        .or_else(default_cache_dir)
+    else {
         return;
     };
     if !is_cache_stale(&cache_dir, config, Timestamp::now()) {
@@ -158,6 +212,7 @@ fn maybe_spawn_background_sync(
 
     let guard = InFlightGuard(Arc::clone(sync_in_flight));
     let cfg = config.clone();
+    let sync_lock = Arc::clone(sync_lock);
     let cancel = shutdown_token.child_token();
 
     tokio::spawn(async move {
@@ -171,7 +226,10 @@ fn maybe_spawn_background_sync(
         };
         tokio::select! {
             () = cancel.cancelled() => {}
-            outcome = sync_catalog(&cfg, &client, false) => {
+            outcome = async {
+                let _lock = sync_lock.lock().await;
+                sync_catalog(&cfg, &client, Some(&cache_dir), false).await
+            } => {
                 if let Err(err) = outcome {
                     tracing::warn!(error = %format_args!("{err:#}"), "background catalog sync failed");
                 }
@@ -245,9 +303,16 @@ mod tests {
         mount_mock_models_dev(&mock_server).await;
 
         let dir = tempfile::TempDir::new().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let user_catalog = dir.path().join("user-models.toml");
         let (mut writer, server_in) = tokio::io::duplex(64 * 1024);
         let (server_out, client_out) = tokio::io::duplex(64 * 1024);
-        let server_task = tokio::spawn(serve(server_in, server_out));
+        let server_task = tokio::spawn(serve_with_paths(
+            server_in,
+            server_out,
+            Some(cache_dir.clone()),
+            Some(user_catalog),
+        ));
         let mut reader = BufReader::new(client_out);
 
         let init = send_rpc(
@@ -260,7 +325,6 @@ mod tests {
                 "config": {
                     "auto_sync": true,
                     "ttl_hours": 24,
-                    "cache_dir": dir.path(),
                     "sources": {
                         "models_dev": {
                             "enabled": true,
@@ -283,7 +347,7 @@ mod tests {
         .await;
         assert!(hook_resp["error"].is_null());
 
-        let cache_file = models_cache_path(dir.path());
+        let cache_file = models_cache_path(&cache_dir);
         for _ in 0..50 {
             if cache_file.is_file() {
                 break;

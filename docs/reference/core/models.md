@@ -106,7 +106,7 @@ base_url = "http://127.0.0.1:8000/v1"
 
 ## Optional Custom Pricing
 
-The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml`, or set `pricing` directly on `[models.<name>]` in `config.toml`, to enable local cost estimation:
+The bundled seed catalog omits vendor pricing because rates change independently of releases. Running `/models sync` populates current USD-per-million-token pricing from `models.dev` into the synced cache layer. To override or add rates locally, define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml`, or set `pricing` directly on `[models.<name>]` in `config.toml`:
 
 ```toml title="models.toml"
 [[models]]

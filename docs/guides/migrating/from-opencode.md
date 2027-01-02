@@ -39,7 +39,7 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 - **Bounded delegation**: Cap subagents with `read_only`, `tools` allowlists, `max_turns`, and `max_depth`.
 - **OS-level sandboxing**: Isolates `bash` subprocesses and built-in file tools under `[sandbox]` in [Configuration] and [Permissions].
 
-Model catalog sync[^model-catalog] is planned per [Architectural Principles].
+Dynamic model catalog sync ships via [`ox-plugin-catalog`][Catalog Plugin] (`/models sync`) per [Architectural Principles].
 
 ## File and Concept Mapping
 
@@ -47,7 +47,7 @@ Each OpenCode and OMO concept projects onto `ox`'s orthogonal primitives or out-
 
 | OpenCode                    | `oxide-code` (`ox`)                                                                                     | Notes                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `opencode.json`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])                       | Strictly read-only TOML with per-kind drop-in directories and planned catalog sync[^model-catalog]                                    |
+| `opencode.json`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])                       | Strictly read-only TOML with per-kind drop-in directories and dynamic catalog sync via [`ox-plugin-catalog`][Catalog Plugin]          |
 | `AGENTS.md`                 | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                                     | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                                                         |
 | Skills (`SKILL.md`)         | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                             | Deterministic `on-files` / `on-tools` matchers and `load_skill`                                                                       |
 | Custom commands             | `SKILL.md` with `user-invocable: true` ([Skills]) or plugin `command/invoke`                            | Exposed as `/<name>` slash commands in the TUI                                                                                        |
@@ -78,15 +78,13 @@ In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugi
 
 - **Uniform host enforcement**: Plugin tools and hooks run under host-side `timeout_ms`, cancellation (`$/cancelRequest`), and permission gates.
 
-[^model-catalog]: Planned official model catalog and pricing sync plugin backed by `models.dev` and `/v1/models`, tracked in [#1478][Issue 1478].
-
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
+[Catalog Plugin]: ../../../plugins/ox-plugin-catalog/README.md
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
-[Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md

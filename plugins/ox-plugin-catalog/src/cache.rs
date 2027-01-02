@@ -11,7 +11,7 @@ use ox_sys::fs::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::config::CatalogPluginConfig;
+use crate::config::{CatalogPluginConfig, ProviderSourceConfig, default_cache_dir};
 use crate::discovery::{
     ProviderDiscoveryResult, discover_provider_models, enrich_catalog_with_discovered,
 };
@@ -78,10 +78,20 @@ pub(crate) fn is_cache_stale(
     config: &CatalogPluginConfig,
     now: Timestamp,
 ) -> bool {
-    if !models_cache_path(cache_dir).is_file() {
+    let meta = read_cache_meta(cache_dir);
+    is_meta_stale(meta.as_ref(), &models_cache_path(cache_dir), config, now)
+}
+
+fn is_meta_stale(
+    meta: Option<&CacheMeta>,
+    models_path: &Path,
+    config: &CatalogPluginConfig,
+    now: Timestamp,
+) -> bool {
+    if !models_path.is_file() {
         return true;
     }
-    let Some(meta) = read_cache_meta(cache_dir) else {
+    let Some(meta) = meta else {
         return true;
     };
     let Ok(last_synced) = meta.last_synced_at.parse::<Timestamp>() else {
@@ -100,14 +110,17 @@ pub(crate) fn build_http_client(config: &CatalogPluginConfig) -> Result<reqwest:
         .context("failed to build HTTP client")
 }
 
-/// Synchronizes the model catalog into `cache_dir` using `ETag` and TTL checks.
+/// Synchronizes the model catalog into `cache_dir_override` or `$XDG_CACHE_HOME/ox/catalog`
+/// using `ETag` and TTL checks.
 pub(crate) async fn sync_catalog(
     config: &CatalogPluginConfig,
     client: &reqwest::Client,
+    cache_dir_override: Option<&Path>,
     force: bool,
 ) -> Result<SyncOutcome> {
-    let cache_dir = config
-        .resolve_cache_dir()
+    let cache_dir = cache_dir_override
+        .map(Path::to_path_buf)
+        .or_else(default_cache_dir)
         .context("could not resolve catalog cache directory (XDG_CACHE_HOME / HOME unset)")?;
     sync_catalog_in_dir(config, client, &cache_dir, force, Timestamp::now()).await
 }
@@ -124,7 +137,7 @@ pub(crate) async fn sync_catalog_in_dir(
 
     if !force
         && let Some(meta) = &existing_meta
-        && !is_cache_stale(cache_dir, config, now)
+        && !is_meta_stale(Some(meta), &models_path, config, now)
     {
         return Ok(SyncOutcome::Fresh {
             cache_path: models_path,
@@ -143,12 +156,12 @@ pub(crate) async fn sync_catalog_in_dir(
     let mut warnings = Vec::new();
     let mut succeeded_sources = Vec::new();
     let mut models_dev_not_modified = false;
-    let mut next_etag = existing_meta.as_ref().and_then(|meta| meta.etag.clone());
+    let mut models_dev_failed = false;
+    let mut next_etag: Option<String> = None;
     let mut models_dev_url_used: Option<String> = None;
 
     if config.sources.models_dev.enabled {
         let url = &config.sources.models_dev.url;
-        models_dev_url_used = Some(url.clone());
         let send_etag = (!force && models_path.is_file())
             .then(|| {
                 existing_meta
@@ -161,6 +174,8 @@ pub(crate) async fn sync_catalog_in_dir(
         match fetch_models_dev(client, url, send_etag).await {
             Ok(ModelsDevFetchResult::NotModified) => {
                 models_dev_not_modified = true;
+                next_etag = send_etag.map(str::to_owned);
+                models_dev_url_used = Some(url.clone());
                 succeeded_sources.push("models.dev".to_owned());
             }
             Ok(ModelsDevFetchResult::Updated {
@@ -169,28 +184,76 @@ pub(crate) async fn sync_catalog_in_dir(
             }) => {
                 models = fetched;
                 next_etag = etag;
+                models_dev_url_used = Some(url.clone());
                 succeeded_sources.push("models.dev".to_owned());
             }
             Err(err) => {
+                models_dev_failed = true;
                 warnings.push(format!("models.dev sync failed: {err:#}"));
             }
         }
     }
 
-    if models_dev_not_modified
-        && !config.sources.providers.is_empty()
-        && let Some(raw) = read_optional(&models_path)?
-    {
-        apply_layer_toml(&mut models, &raw)?;
+    let seed_from_existing =
+        (models_dev_not_modified || models_dev_failed) && !config.sources.providers.is_empty();
+    if seed_from_existing && let Some(raw) = read_optional(&models_path)? {
+        _ = apply_layer_toml(&mut models, &raw)?;
     }
 
-    let mut providers_succeeded = false;
-    for provider in &config.sources.providers {
+    let providers_succeeded = sync_provider_sources(
+        client,
+        &config.sources.providers,
+        &mut models,
+        &mut succeeded_sources,
+        &mut warnings,
+    )
+    .await;
+
+    if succeeded_sources.is_empty() {
+        bail!(
+            "all enabled catalog sources failed: {}",
+            warnings.join(" | ")
+        );
+    }
+
+    let synced_at = now.to_string();
+    if models_dev_not_modified && !providers_succeeded {
+        return persist_not_modified_meta(
+            cache_dir,
+            synced_at,
+            existing_meta,
+            next_etag,
+            models_dev_url_used,
+            succeeded_sources,
+            warnings,
+        );
+    }
+
+    persist_updated_catalog(
+        cache_dir,
+        synced_at,
+        &models,
+        next_etag,
+        models_dev_url_used,
+        succeeded_sources,
+        warnings,
+    )
+}
+
+async fn sync_provider_sources(
+    client: &reqwest::Client,
+    providers: &[ProviderSourceConfig],
+    models: &mut BTreeMap<String, NormalizedModel>,
+    succeeded_sources: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let mut any_succeeded = false;
+    for provider in providers {
         match discover_provider_models(client, provider).await {
             Ok(ProviderDiscoveryResult::Models(discovered)) => {
-                enrich_catalog_with_discovered(&mut models, discovered);
+                enrich_catalog_with_discovered(models, discovered);
                 succeeded_sources.push(format!("provider:{}", provider.name));
-                providers_succeeded = true;
+                any_succeeded = true;
             }
             Ok(ProviderDiscoveryResult::Skipped(warning)) => {
                 warnings.push(warning);
@@ -200,90 +263,77 @@ pub(crate) async fn sync_catalog_in_dir(
             }
         }
     }
-
-    if succeeded_sources.is_empty() {
-        bail!(
-            "all enabled catalog sources failed: {}",
-            warnings.join(" | ")
-        );
-    }
-
-    persist_sync_result(PersistSyncInput {
-        cache_dir,
-        models_path,
-        synced_at: now.to_string(),
-        models,
-        existing_meta,
-        next_etag,
-        models_dev_url: models_dev_url_used,
-        succeeded_sources,
-        warnings,
-        not_modified_only: models_dev_not_modified && !providers_succeeded,
-    })
+    any_succeeded
 }
 
-struct PersistSyncInput<'a> {
-    cache_dir: &'a Path,
-    models_path: PathBuf,
+fn persist_not_modified_meta(
+    cache_dir: &Path,
     synced_at: String,
-    models: BTreeMap<String, NormalizedModel>,
     existing_meta: Option<CacheMeta>,
-    next_etag: Option<String>,
+    etag: Option<String>,
     models_dev_url: Option<String>,
-    succeeded_sources: Vec<String>,
+    fallback_sources: Vec<String>,
     warnings: Vec<String>,
-    not_modified_only: bool,
-}
-
-fn persist_sync_result(input: PersistSyncInput<'_>) -> Result<SyncOutcome> {
-    ensure_private_dir(input.cache_dir)?;
-    let lock_path = lock_path_for(&input.models_path);
+) -> Result<SyncOutcome> {
+    ensure_private_dir(cache_dir)?;
+    let models_path = models_cache_path(cache_dir);
+    let lock_path = lock_path_for(&models_path);
     let _lock = acquire_private_lock(&lock_path, LOCK_TIMEOUT)
         .with_context(|| format!("failed to acquire catalog lock {}", lock_path.display()))?;
 
-    if input.not_modified_only {
-        let count = input
-            .existing_meta
-            .as_ref()
-            .map_or(0, |meta| meta.model_count);
-        let updated_meta = CacheMeta {
-            schema_version: CACHE_SCHEMA_VERSION,
-            last_synced_at: input.synced_at,
-            etag: input.next_etag,
-            models_dev_url: input.models_dev_url,
-            model_count: count,
-            sources: input
-                .existing_meta
-                .map_or(input.succeeded_sources, |meta| meta.sources),
-        };
-        let meta_json = serde_json::to_string_pretty(&updated_meta)?;
-        atomic_write(&meta_cache_path(input.cache_dir), meta_json.as_bytes())?;
-        return Ok(SyncOutcome::NotModified {
-            cache_path: input.models_path,
-            model_count: count,
-            warnings: input.warnings,
-        });
-    }
+    let count = existing_meta.as_ref().map_or(0, |meta| meta.model_count);
+    let updated_meta = CacheMeta {
+        schema_version: CACHE_SCHEMA_VERSION,
+        last_synced_at: synced_at,
+        etag,
+        models_dev_url,
+        model_count: count,
+        sources: existing_meta.map_or(fallback_sources, |meta| meta.sources),
+    };
+    let meta_json = serde_json::to_string_pretty(&updated_meta)?;
+    atomic_write(&meta_cache_path(cache_dir), meta_json.as_bytes())?;
 
-    let rendered = render_catalog_toml(&input.models, &input.synced_at)?;
+    Ok(SyncOutcome::NotModified {
+        cache_path: models_path,
+        model_count: count,
+        warnings,
+    })
+}
+
+fn persist_updated_catalog(
+    cache_dir: &Path,
+    synced_at: String,
+    models: &BTreeMap<String, NormalizedModel>,
+    etag: Option<String>,
+    models_dev_url: Option<String>,
+    sources: Vec<String>,
+    warnings: Vec<String>,
+) -> Result<SyncOutcome> {
+    ensure_private_dir(cache_dir)?;
+    let models_path = models_cache_path(cache_dir);
+    let lock_path = lock_path_for(&models_path);
+    let _lock = acquire_private_lock(&lock_path, LOCK_TIMEOUT)
+        .with_context(|| format!("failed to acquire catalog lock {}", lock_path.display()))?;
+
+    let rendered = render_catalog_toml(models, &synced_at)?;
     let meta = CacheMeta {
         schema_version: CACHE_SCHEMA_VERSION,
-        last_synced_at: input.synced_at,
-        etag: input.next_etag,
-        models_dev_url: input.models_dev_url,
-        model_count: input.models.len(),
-        sources: input.succeeded_sources.clone(),
+        last_synced_at: synced_at,
+        etag,
+        models_dev_url,
+        model_count: models.len(),
+        sources: sources.clone(),
     };
     let meta_json = serde_json::to_string_pretty(&meta)?;
 
-    atomic_write(&input.models_path, rendered.as_bytes())?;
-    atomic_write(&meta_cache_path(input.cache_dir), meta_json.as_bytes())?;
+    atomic_write(&models_path, rendered.as_bytes())?;
+    atomic_write(&meta_cache_path(cache_dir), meta_json.as_bytes())?;
 
     Ok(SyncOutcome::Updated {
-        cache_path: input.models_path,
-        model_count: input.models.len(),
-        sources: input.succeeded_sources,
-        warnings: input.warnings,
+        cache_path: models_path,
+        model_count: models.len(),
+        sources,
+        warnings,
     })
 }
 
@@ -293,7 +343,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::config::{ModelsDevSourceConfig, SourcesConfig};
+    use crate::config::{ModelsDevSourceConfig, ProviderSourceConfig, SourcesConfig, WireKind};
 
     fn sample_models_dev_json() -> serde_json::Value {
         serde_json::json!({
@@ -312,24 +362,30 @@ mod tests {
         })
     }
 
+    fn base_config(
+        models_dev_url: String,
+        providers: Vec<ProviderSourceConfig>,
+    ) -> CatalogPluginConfig {
+        CatalogPluginConfig {
+            auto_sync: true,
+            ttl_hours: 24,
+            request_timeout_ms: 5_000,
+            sources: SourcesConfig {
+                models_dev: ModelsDevSourceConfig {
+                    enabled: true,
+                    url: models_dev_url,
+                },
+                providers,
+            },
+        }
+    }
+
     #[tokio::test]
     async fn sync_respects_ttl_etag_304_and_force_bypass() {
         let server = MockServer::start().await;
         let dir = tempfile::TempDir::new().unwrap();
         let client = reqwest::Client::new();
-        let config = CatalogPluginConfig {
-            auto_sync: true,
-            ttl_hours: 24,
-            cache_dir: Some(dir.path().to_path_buf()),
-            request_timeout_ms: 5_000,
-            sources: SourcesConfig {
-                models_dev: ModelsDevSourceConfig {
-                    enabled: true,
-                    url: format!("{}/api.json", server.uri()),
-                },
-                providers: Vec::new(),
-            },
-        };
+        let config = base_config(format!("{}/api.json", server.uri()), Vec::new());
 
         Mock::given(method("GET"))
             .and(path("/api.json"))
@@ -406,5 +462,171 @@ mod tests {
             read_cache_meta(dir.path()).unwrap().etag.as_deref(),
             Some(r#""v2""#)
         );
+    }
+
+    #[tokio::test]
+    async fn sync_handles_304_with_providers_and_partial_failure() {
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let client = reqwest::Client::new();
+        let provider = ProviderSourceConfig {
+            name: "local-openai".to_owned(),
+            wire: WireKind::OpenAi,
+            base_url: Some(format!("{}/v1", server.uri())),
+            api_key_env: None,
+            api_key_file: None,
+            extra_headers: BTreeMap::new(),
+        };
+        let config = base_config(format!("{}/api.json", server.uri()), vec![provider]);
+
+        Mock::given(method("GET"))
+            .and(path("/api.json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", r#""v1""#)
+                    .set_body_json(sample_models_dev_json()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{ "id": "local-extra-1" }]
+            })))
+            .mount(&server)
+            .await;
+
+        let t0: Timestamp = "2027-01-01T00:00:00Z".parse().unwrap();
+        let initial = sync_catalog_in_dir(&config, &client, dir.path(), false, t0)
+            .await
+            .unwrap();
+        assert!(matches!(
+            initial,
+            SyncOutcome::Updated { model_count: 2, .. }
+        ));
+
+        // 304 Not Modified with non-empty providers enriches over cached models.dev entries.
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api.json"))
+            .and(header("if-none-match", r#""v1""#))
+            .respond_with(ResponseTemplate::new(304))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{ "id": "local-extra-2" }]
+            })))
+            .mount(&server)
+            .await;
+
+        let t1: Timestamp = "2027-01-03T00:00:00Z".parse().unwrap();
+        let enriched = sync_catalog_in_dir(&config, &client, dir.path(), false, t1)
+            .await
+            .unwrap();
+        assert!(matches!(
+            enriched,
+            SyncOutcome::Updated { model_count: 3, .. }
+        ));
+        assert_eq!(
+            read_cache_meta(dir.path()).unwrap().etag.as_deref(),
+            Some(r#""v1""#)
+        );
+
+        // Partial failure (models.dev 500, provider 200) preserves cached entries and clears ETag.
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api.json"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{ "id": "local-extra-3" }]
+            })))
+            .mount(&server)
+            .await;
+
+        let t2: Timestamp = "2027-01-05T00:00:00Z".parse().unwrap();
+        let partial = sync_catalog_in_dir(&config, &client, dir.path(), false, t2)
+            .await
+            .unwrap();
+        assert!(matches!(
+            partial,
+            SyncOutcome::Updated { model_count: 4, .. }
+        ));
+        let partial_meta = read_cache_meta(dir.path()).unwrap();
+        assert_eq!(partial_meta.etag, None);
+        assert_eq!(partial_meta.models_dev_url, None);
+    }
+
+    #[tokio::test]
+    async fn sync_preserves_cache_on_all_fail_and_ignores_stale_etag_on_url_change() {
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let client = reqwest::Client::new();
+        let config = base_config(format!("{}/api.json", server.uri()), Vec::new());
+
+        Mock::given(method("GET"))
+            .and(path("/api.json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", r#""v1""#)
+                    .set_body_json(sample_models_dev_json()),
+            )
+            .mount(&server)
+            .await;
+
+        let t0: Timestamp = "2027-01-01T00:00:00Z".parse().unwrap();
+        let initial = sync_catalog_in_dir(&config, &client, dir.path(), false, t0)
+            .await
+            .unwrap();
+        assert!(matches!(
+            initial,
+            SyncOutcome::Updated { model_count: 1, .. }
+        ));
+
+        // All sources fail: returns Err and preserves existing cache on disk.
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api.json"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let t1: Timestamp = "2027-01-03T00:00:00Z".parse().unwrap();
+        assert!(
+            sync_catalog_in_dir(&config, &client, dir.path(), false, t1)
+                .await
+                .is_err()
+        );
+        assert_eq!(read_cache_meta(dir.path()).unwrap().model_count, 1);
+
+        // URL change omits stale If-None-Match even when an ETag was recorded for the old URL.
+        let alt_config = base_config(format!("{}/api-v2.json", server.uri()), Vec::new());
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api-v2.json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", r#""new-v1""#)
+                    .set_body_json(sample_models_dev_json()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let t2: Timestamp = "2027-01-05T00:00:00Z".parse().unwrap();
+        let migrated = sync_catalog_in_dir(&alt_config, &client, dir.path(), false, t2)
+            .await
+            .unwrap();
+        assert!(matches!(
+            migrated,
+            SyncOutcome::Updated { model_count: 1, .. }
+        ));
+        let requests = server.received_requests().await.unwrap();
+        assert!(!requests[0].headers.contains_key("if-none-match"));
     }
 }

@@ -51,7 +51,6 @@ impl WireKind {
 pub(crate) struct CatalogPluginConfig {
     pub(crate) auto_sync: bool,
     pub(crate) ttl_hours: u64,
-    pub(crate) cache_dir: Option<PathBuf>,
     pub(crate) request_timeout_ms: u64,
     pub(crate) sources: SourcesConfig,
 }
@@ -61,7 +60,6 @@ impl Default for CatalogPluginConfig {
         Self {
             auto_sync: true,
             ttl_hours: DEFAULT_TTL_HOURS,
-            cache_dir: None,
             request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             sources: SourcesConfig::default(),
         }
@@ -69,17 +67,6 @@ impl Default for CatalogPluginConfig {
 }
 
 impl CatalogPluginConfig {
-    pub(crate) fn resolve_cache_dir(&self) -> Option<PathBuf> {
-        if let Some(dir) = self
-            .cache_dir
-            .as_ref()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            return Some(dir.clone());
-        }
-        ox_sys::xdg::cache_home().map(|dir| dir.join("ox").join("catalog"))
-    }
-
     pub(crate) const fn request_timeout(&self) -> Duration {
         let ms = if self.request_timeout_ms == 0 {
             DEFAULT_REQUEST_TIMEOUT_MS
@@ -97,6 +84,11 @@ impl CatalogPluginConfig {
             secs.cast_signed()
         }
     }
+}
+
+/// Resolves the canonical XDG catalog cache directory (`$XDG_CACHE_HOME/ox/catalog`).
+pub(crate) fn default_cache_dir() -> Option<PathBuf> {
+    ox_sys::xdg::cache_home().map(|dir| dir.join("ox").join("catalog"))
 }
 
 /// Catalog sync sources configuration.
@@ -139,6 +131,8 @@ pub(crate) struct ProviderSourceConfig {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
+
     use super::*;
 
     #[test]
@@ -146,7 +140,6 @@ mod tests {
         let cfg: CatalogPluginConfig = serde_json::from_str("{}").unwrap();
         assert!(cfg.auto_sync);
         assert_eq!(cfg.ttl_hours, 24);
-        assert_eq!(cfg.cache_dir, None);
         assert_eq!(cfg.request_timeout_ms, 15_000);
         assert!(cfg.sources.models_dev.enabled);
         assert_eq!(cfg.sources.models_dev.url, DEFAULT_MODELS_DEV_URL);
@@ -161,8 +154,8 @@ mod tests {
 
     #[test]
     fn provider_source_parses_wire_and_optional_fields() {
-        let cfg: CatalogPluginConfig = serde_json::from_str(
-            r#"{
+        let cfg: CatalogPluginConfig = serde_json::from_str(indoc! {r#"
+            {
                 "auto_sync": false,
                 "ttl_hours": 12,
                 "sources": {
@@ -176,8 +169,8 @@ mod tests {
                         }
                     ]
                 }
-            }"#,
-        )
+            }
+        "#})
         .unwrap();
         assert!(!cfg.auto_sync);
         assert_eq!(cfg.ttl_hours, 12);

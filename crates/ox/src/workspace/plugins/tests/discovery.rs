@@ -622,6 +622,7 @@ fn resolve_effective_plugins_gates_auth_openai_on_provider_reference_and_explici
     assert_eq!(explicitly_enabled.len(), 1);
     assert_eq!(explicitly_enabled[0].name, "auth-openai");
 
+    assert!(is_daemon_global_plugin("catalog"));
     assert!(is_daemon_global_plugin("auth-openai"));
     assert!(is_daemon_global_plugin("auth-custom"));
 }

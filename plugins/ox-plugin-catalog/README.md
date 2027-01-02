@@ -47,15 +47,16 @@ base_url = "http://127.0.0.1:8000/v1"
 | ---------------------------- | --------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `auto_sync`                  | `boolean` | `true`                        | Refresh stale cache in the background on `SessionStart`                                                               |
 | `ttl_hours`                  | `integer` | `24`                          | Hours before the cached catalog is considered stale                                                                   |
-| `cache_dir`                  | `string`  | `$XDG_CACHE_HOME/ox/catalog`  | Directory storing `models.toml` and `meta.json`                                                                       |
 | `request_timeout_ms`         | `integer` | `15000`                       | Per-request HTTP timeout in milliseconds                                                                              |
 | `sources.models_dev.enabled` | `boolean` | `true`                        | Enable syncing from `models.dev`                                                                                      |
 | `sources.models_dev.url`     | `string`  | `https://models.dev/api.json` | Endpoint URL for `models.dev` JSON metadata                                                                           |
 | `sources.providers`          | `table[]` | `[]`                          | Optional provider `/v1/models` endpoints (`name`, `wire`, `base_url`, `api_key_env`, `api_key_file`, `extra_headers`) |
 
+See [Official Plugins] to disable auto-enablement or override binary discovery.
+
 ## Cache Layout
 
-All cache files live under `$XDG_CACHE_HOME/ox/catalog/` (or `cache_dir` when configured):
+All cache files live under `$XDG_CACHE_HOME/ox/catalog/`:
 
 - `models.toml`: Deterministic sorted catalog file read directly by `ox-core` as the synced cache layer.
 - `meta.json`: Schema-v1 metadata recording `last_synced_at`, `etag`, `models_dev_url`, `model_count`, and `sources`.
@@ -66,3 +67,5 @@ All cache files live under `$XDG_CACHE_HOME/ox/catalog/` (or `cache_dir` when co
 - Setting `auto_sync = false` disables background network requests on session startup.
 - Provider `/v1/models` discovery is opt-in and only queries endpoints explicitly listed under `sources.providers`.
 - `ox` always loads its bundled offline seed catalog first, so offline sessions continue working without a synced cache.
+
+[Official Plugins]: ../../docs/reference/plugins/index.md

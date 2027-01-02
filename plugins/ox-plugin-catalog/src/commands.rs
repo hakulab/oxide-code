@@ -1,17 +1,23 @@
 //! `/models` slash command parsing, catalog browsing, sync, and info rendering.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::result::Result;
+use std::sync::Arc;
 
 use ox_jsonrpc::RpcError;
 use ox_protocol::plugin::{
     CommandInvokeParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
     PluginCommandOutputMode,
 };
+use tokio::sync::Mutex;
 
 use crate::cache::{SyncOutcome, build_http_client, models_cache_path, sync_catalog};
-use crate::config::CatalogPluginConfig;
-use crate::normalize::{NormalizedModel, load_merged_layers, lookup_model};
+use crate::config::{CatalogPluginConfig, default_cache_dir};
+use crate::normalize::{
+    LoadedCatalogLayers, NormalizedModel, load_merged_layers, lookup_model, modality_label,
+};
 
 const MAX_LIST_ROWS: usize = 50;
 
@@ -35,7 +41,7 @@ pub(crate) fn models_command() -> PluginCommand {
     }
 }
 
-pub(crate) fn parse_models_args(raw: &str) -> std::result::Result<ModelsSubcommand, String> {
+pub(crate) fn parse_models_args(raw: &str) -> Result<ModelsSubcommand, String> {
     let mut tokens = raw.split_whitespace();
     let Some(first) = tokens.next() else {
         return Ok(ModelsSubcommand::List { filter: None });
@@ -83,7 +89,10 @@ pub(crate) fn parse_models_args(raw: &str) -> std::result::Result<ModelsSubcomma
 pub(crate) async fn handle_models_command(
     invoke: &CommandInvokeParams,
     config: &CatalogPluginConfig,
-) -> std::result::Result<PluginCommandOutput, RpcError> {
+    cache_dir_override: Option<&Path>,
+    user_catalog_override: Option<&Path>,
+    sync_lock: &Arc<Mutex<()>>,
+) -> Result<PluginCommandOutput, RpcError> {
     let subcommand = parse_models_args(&invoke.args).map_err(RpcError::invalid_params)?;
     let trusted_cwd = (invoke.trusted == Some(true))
         .then_some(invoke.context.cwd.as_deref())
@@ -91,8 +100,14 @@ pub(crate) async fn handle_models_command(
 
     match subcommand {
         ModelsSubcommand::List { filter } => {
-            let (models, cache_exists) = load_layers_for_context(config, trusted_cwd)?;
-            let content = render_models_list(&models, filter.as_deref(), cache_exists);
+            let (loaded, cache_exists) =
+                load_layers_for_context(cache_dir_override, user_catalog_override, trusted_cwd)?;
+            let content = render_models_list(
+                &loaded.models,
+                &loaded.skipped_overrides,
+                filter.as_deref(),
+                cache_exists,
+            );
             Ok(PluginCommandOutput {
                 content,
                 description: Some("Model catalog".to_owned()),
@@ -103,9 +118,10 @@ pub(crate) async fn handle_models_command(
         }
 
         ModelsSubcommand::Sync { force } => {
+            let _guard = sync_lock.lock().await;
             let client = build_http_client(config)
                 .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
-            let outcome = sync_catalog(config, &client, force)
+            let outcome = sync_catalog(config, &client, cache_dir_override, force)
                 .await
                 .map_err(|err| RpcError::internal_error(format!("catalog sync failed: {err:#}")))?;
             let content = render_sync_outcome(&outcome);
@@ -119,10 +135,11 @@ pub(crate) async fn handle_models_command(
         }
 
         ModelsSubcommand::Info { id } => {
-            let (models, cache_exists) = load_layers_for_context(config, trusted_cwd)?;
-            let content = match lookup_model(&models, &id) {
+            let (loaded, cache_exists) =
+                load_layers_for_context(cache_dir_override, user_catalog_override, trusted_cwd)?;
+            let content = match lookup_model(&loaded.models, &id) {
                 Some(model) => render_model_info(model),
-                None => render_model_not_found(&id, cache_exists),
+                None => render_model_not_found(&id, &loaded.skipped_overrides, cache_exists),
             };
             Ok(PluginCommandOutput {
                 content,
@@ -136,17 +153,21 @@ pub(crate) async fn handle_models_command(
 }
 
 fn load_layers_for_context(
-    config: &CatalogPluginConfig,
+    cache_dir_override: Option<&Path>,
+    user_catalog_override: Option<&Path>,
     trusted_cwd: Option<&Path>,
-) -> std::result::Result<(std::collections::BTreeMap<String, NormalizedModel>, bool), RpcError> {
-    let cache_path = config
-        .resolve_cache_dir()
-        .map(|dir| models_cache_path(&dir));
+) -> Result<(LoadedCatalogLayers, bool), RpcError> {
+    let cache_dir = cache_dir_override
+        .map(Path::to_path_buf)
+        .or_else(default_cache_dir);
+    let cache_path = cache_dir.as_deref().map(models_cache_path);
     let cache_exists = cache_path.as_deref().is_some_and(Path::is_file);
-    let user_path = user_catalog_path();
+    let user_path = user_catalog_override
+        .map(Path::to_path_buf)
+        .or_else(user_catalog_path);
     let project_path = trusted_cwd.map(|cwd| cwd.join(".ox").join("models.toml"));
 
-    let models = load_merged_layers(
+    let loaded = load_merged_layers(
         cache_path.as_deref(),
         user_path.as_deref(),
         project_path.as_deref(),
@@ -155,7 +176,7 @@ fn load_layers_for_context(
         RpcError::internal_error(format!("failed to load model catalog layers: {err:#}"))
     })?;
 
-    Ok((models, cache_exists))
+    Ok((loaded, cache_exists))
 }
 
 fn user_catalog_path() -> Option<PathBuf> {
@@ -163,7 +184,8 @@ fn user_catalog_path() -> Option<PathBuf> {
 }
 
 fn render_models_list(
-    models: &std::collections::BTreeMap<String, NormalizedModel>,
+    models: &BTreeMap<String, NormalizedModel>,
+    skipped_overrides: &[String],
     filter: Option<&str>,
     cache_exists: bool,
 ) -> String {
@@ -185,6 +207,7 @@ fn render_models_list(
             Some(q) => format!("No models matched `{q}`.\n"),
             None => "No models found in synced cache, user, or project catalogs.\n".to_owned(),
         };
+        append_skipped_overrides_note(&mut out, skipped_overrides);
         if !cache_exists {
             out.push_str("\nSynced catalog cache not found. Run `/models sync` to populate it.\n");
         }
@@ -196,6 +219,11 @@ fn render_models_list(
     out.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
 
     for model in matched.iter().take(MAX_LIST_ROWS) {
+        let id = &model.id;
+        let name = escape_md_cell(model.display_name());
+        let wire = model.wire.as_str();
+        let context = format_tokens(model.context_window);
+        let max_output = format_tokens(model.max_output_tokens);
         let reasoning = if model.supports_reasoning {
             "yes"
         } else {
@@ -207,14 +235,7 @@ fn render_models_list(
         );
         _ = writeln!(
             out,
-            "| `{}` | {} | {} | {} | {} | {} | {} |",
-            model.id,
-            escape_md_cell(model.display_name()),
-            model.wire.as_str(),
-            format_tokens(model.context_window),
-            format_tokens(model.max_output_tokens),
-            reasoning,
-            pricing
+            "| `{id}` | {name} | {wire} | {context} | {max_output} | {reasoning} | {pricing} |"
         );
     }
 
@@ -225,6 +246,7 @@ fn render_models_list(
             "\nShowing {MAX_LIST_ROWS} of {total} models. Pass a filter to narrow results, for example `/models list <query>`."
         );
     }
+    append_skipped_overrides_note(&mut out, skipped_overrides);
     if !cache_exists {
         out.push_str("\nSynced catalog cache not found. Run `/models sync` to populate it.\n");
     }
@@ -240,11 +262,12 @@ fn render_sync_outcome(outcome: &SyncOutcome) -> String {
             model_count,
             last_synced_at,
         } => {
+            let path = cache_path.display();
             _ = writeln!(
                 out,
                 "Model catalog cache is fresh ({model_count} models, last synced at `{last_synced_at}`)."
             );
-            _ = writeln!(out, "\nCache: `{}`", cache_path.display());
+            _ = writeln!(out, "\nCache: `{path}`");
             out.push_str("\nRun `/models sync --force` to bypass TTL and refresh now.\n");
         }
 
@@ -253,11 +276,12 @@ fn render_sync_outcome(outcome: &SyncOutcome) -> String {
             model_count,
             warnings,
         } => {
+            let path = cache_path.display();
             _ = writeln!(
                 out,
                 "Model catalog is up to date (HTTP 304 Not Modified, {model_count} models)."
             );
-            _ = writeln!(out, "\nCache: `{}`", cache_path.display());
+            _ = writeln!(out, "\nCache: `{path}`");
             append_warnings(&mut out, warnings);
         }
 
@@ -268,8 +292,9 @@ fn render_sync_outcome(outcome: &SyncOutcome) -> String {
             warnings,
         } => {
             let source_list = sources.join(", ");
+            let path = cache_path.display();
             _ = writeln!(out, "Synced {model_count} model(s) from {source_list}.");
-            _ = writeln!(out, "\nCache: `{}`", cache_path.display());
+            _ = writeln!(out, "\nCache: `{path}`");
             append_warnings(&mut out, warnings);
         }
     }
@@ -286,46 +311,65 @@ fn append_warnings(out: &mut String, warnings: &[String]) {
     }
 }
 
+fn append_skipped_overrides_note(out: &mut String, skipped_overrides: &[String]) {
+    if skipped_overrides.is_empty() {
+        return;
+    }
+    let count = skipped_overrides.len();
+    let sample = skipped_overrides
+        .iter()
+        .take(5)
+        .map(|id| format!("`{id}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    _ = writeln!(
+        out,
+        "\nNote: skipped {count} partial override(s) whose base model is not in the synced cache ({sample}). Run `/models sync` to resolve them."
+    );
+}
+
 fn render_model_info(model: &NormalizedModel) -> String {
     let mut out = String::new();
-    _ = writeln!(out, "### `{}`\n", model.id);
-    _ = writeln!(out, "- **Name**: {}", model.display_name());
-    _ = writeln!(out, "- **Provider wire**: `{}`", model.wire.as_str());
-    _ = writeln!(out, "- **Context window**: {} tokens", model.context_window);
-    _ = writeln!(
-        out,
-        "- **Max output tokens**: {} tokens",
-        model.max_output_tokens
-    );
-    _ = writeln!(
-        out,
-        "- **Supports reasoning**: {}",
-        if model.supports_reasoning {
-            "yes"
-        } else {
-            "no"
-        }
-    );
+    let id = &model.id;
+    let name = model.display_name();
+    let wire = model.wire.as_str();
+    let context_window = model.context_window;
+    let max_output_tokens = model.max_output_tokens;
+    let reasoning = if model.supports_reasoning {
+        "yes"
+    } else {
+        "no"
+    };
+    let modalities = model
+        .effective_modalities()
+        .iter()
+        .copied()
+        .map(modality_label)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    _ = writeln!(out, "### `{id}`\n");
+    _ = writeln!(out, "- **Name**: {name}");
+    _ = writeln!(out, "- **Provider wire**: `{wire}`");
+    _ = writeln!(out, "- **Context window**: {context_window} tokens");
+    _ = writeln!(out, "- **Max output tokens**: {max_output_tokens} tokens");
+    _ = writeln!(out, "- **Supports reasoning**: {reasoning}");
     if !model.supported_efforts.is_empty() {
-        _ = writeln!(
-            out,
-            "- **Supported efforts**: {}",
-            model.supported_efforts.join(", ")
-        );
+        let efforts = model.supported_efforts.join(", ");
+        _ = writeln!(out, "- **Supported efforts**: {efforts}");
     }
-    _ = writeln!(
-        out,
-        "- **Input modalities**: {}",
-        model.input_modalities.join(", ")
-    );
+    _ = writeln!(out, "- **Input modalities**: {modalities}");
     if let Some(bytes) = model.max_attachment_bytes {
         _ = writeln!(out, "- **Max attachment bytes**: {bytes}");
     }
     if let Some(pricing) = model.pricing {
+        let input = pricing.input;
+        let output = pricing.output;
+        let cache_read = pricing.cache_read;
+        let cache_write = pricing.cache_write;
         _ = writeln!(
             out,
-            "- **Pricing (USD per 1M tokens)**: input ${:.4}, output ${:.4}, cache read ${:.4}, cache write ${:.4}",
-            pricing.input, pricing.output, pricing.cache_read, pricing.cache_write
+            "- **Pricing (USD per 1M tokens)**: input ${input:.4}, output ${output:.4}, cache read ${cache_read:.4}, cache write ${cache_write:.4}"
         );
     } else {
         out.push_str("- **Pricing**: not configured\n");
@@ -333,8 +377,9 @@ fn render_model_info(model: &NormalizedModel) -> String {
     out
 }
 
-fn render_model_not_found(id: &str, cache_exists: bool) -> String {
+fn render_model_not_found(id: &str, skipped_overrides: &[String], cache_exists: bool) -> String {
     let mut out = format!("Model `{id}` was not found in synced, user, or project catalogs.\n");
+    append_skipped_overrides_note(&mut out, skipped_overrides);
     if !cache_exists {
         out.push_str("\nSynced catalog cache not found. Run `/models sync` to populate it.\n");
     }
@@ -357,7 +402,8 @@ fn escape_md_cell(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use indoc::indoc;
+    use ox_protocol::plugin::{CommandInvokeParams, InputModality, PluginCommandContext};
 
     use super::*;
     use crate::config::WireKind;
@@ -408,16 +454,109 @@ mod tests {
                     max_output_tokens: 16_384,
                     supports_reasoning: false,
                     supported_efforts: Vec::new(),
-                    input_modalities: vec!["text".to_owned()],
+                    input_modalities: vec![InputModality::Text],
                     max_attachment_bytes: None,
                     pricing: None,
                 },
             );
         }
 
-        let rendered = render_models_list(&models, None, true);
+        let rendered = render_models_list(&models, &[], None, true);
         assert!(rendered.contains("Showing 50 of 60 models"));
         assert!(rendered.contains("acme-model-49"));
         assert!(!rendered.contains("acme-model-50"));
+    }
+
+    #[tokio::test]
+    async fn models_list_and_info_gate_project_catalog_on_trust_and_note_skipped_overrides() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let user_path = dir.path().join("user-models.toml");
+        let project_dir = dir.path().join("project");
+        let ox_dir = project_dir.join(".ox");
+        std::fs::create_dir_all(&ox_dir).unwrap();
+
+        std::fs::write(
+            &user_path,
+            indoc! {r#"
+                [[models]]
+                id = "orphan-user-alias"
+                extends = "unsynced-base"
+                context_window = 64000
+            "#},
+        )
+        .unwrap();
+        std::fs::write(
+            ox_dir.join("models.toml"),
+            indoc! {r#"
+                [[models]]
+                id = "project-only-model"
+                name = "Project Only"
+                provider_wire = "openai"
+                context_window = 128000
+                max_output_tokens = 16384
+            "#},
+        )
+        .unwrap();
+
+        let cfg = CatalogPluginConfig::default();
+        let sync_lock = Arc::new(Mutex::new(()));
+
+        let untrusted_invoke = CommandInvokeParams {
+            name: "models".to_owned(),
+            args: "list".to_owned(),
+            context: PluginCommandContext {
+                cwd: Some(project_dir.clone()),
+                ..PluginCommandContext::default()
+            },
+            trusted: Some(false),
+        };
+        let untrusted_out = handle_models_command(
+            &untrusted_invoke,
+            &cfg,
+            Some(&cache_dir),
+            Some(&user_path),
+            &sync_lock,
+        )
+        .await
+        .unwrap();
+        assert!(!untrusted_out.content.contains("project-only-model"));
+        assert!(untrusted_out.content.contains("orphan-user-alias"));
+
+        let trusted_invoke = CommandInvokeParams {
+            trusted: Some(true),
+            ..untrusted_invoke
+        };
+        let trusted_out = handle_models_command(
+            &trusted_invoke,
+            &cfg,
+            Some(&cache_dir),
+            Some(&user_path),
+            &sync_lock,
+        )
+        .await
+        .unwrap();
+        assert!(trusted_out.content.contains("project-only-model"));
+        assert!(trusted_out.content.contains("orphan-user-alias"));
+
+        let info_invoke = CommandInvokeParams {
+            name: "models".to_owned(),
+            args: "info project-only-model".to_owned(),
+            context: PluginCommandContext {
+                cwd: Some(project_dir),
+                ..PluginCommandContext::default()
+            },
+            trusted: Some(true),
+        };
+        let info_out = handle_models_command(
+            &info_invoke,
+            &cfg,
+            Some(&cache_dir),
+            Some(&user_path),
+            &sync_lock,
+        )
+        .await
+        .unwrap();
+        assert!(info_out.content.contains("Project Only"));
     }
 }

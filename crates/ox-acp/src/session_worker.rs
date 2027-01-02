@@ -28,7 +28,7 @@ use ox_core::prompt::PromptSection;
 use ox_core::session::{
     SessionLease, SessionStore, derive_session_title_from_message, with_session_store,
 };
-use ox_core::subagent::{TeamEvent, TeamHandle};
+use ox_core::subagent::{ConfigModelResolver, TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
 use ox_protocol::plugin::EnqueueDelivery;
@@ -341,9 +341,14 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
                 .and_then(|team| team.mailbox().peer_notify(ROOT_PEER_ID))
         })
         .flatten();
+    let last_synced_catalog_gen = init
+        .session
+        .model_resolver()
+        .map_or(0, ConfigModelResolver::catalog_generation);
     let worker = SessionWorker {
         session_id: init.session_id,
         session: init.session,
+        last_synced_catalog_gen,
         messages: init.messages,
         permission_rx: init.permission_rx,
         team: init.team,
@@ -380,6 +385,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
 struct SessionWorker {
     session_id: String,
     session: AcpSession,
+    last_synced_catalog_gen: u64,
     messages: Vec<Message>,
     permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
     team: Option<Arc<TeamHandle>>,

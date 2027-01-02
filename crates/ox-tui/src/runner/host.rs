@@ -25,8 +25,8 @@ use ox_core::plugin::{AuthLoginResult, PluginClient};
 use ox_core::prompt::PromptSection;
 use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::{
-    AgentSpawner, ConfigModelResolver, ForkedSession, ModelResolver as _, ResolvedModelTarget,
-    SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
+    AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
+    SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
 };
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
 use ratatui::Terminal;
@@ -504,6 +504,7 @@ pub(super) struct AgentHost {
     pub(super) agent: Agent,
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(super) model_resolver: Option<Arc<ConfigModelResolver>>,
+    pub(super) last_synced_catalog_gen: u64,
     pub(super) plugin_reloader: Option<Arc<dyn PluginReloader>>,
     pub(super) doctor_runner: Option<Arc<dyn DoctorRunner>>,
     pub(super) cwd: PathBuf,
@@ -529,25 +530,6 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         detach: DetachHandle,
         prompt_origin: SteeringOrigin,
     ) -> AgentEventStream {
-        if let Some(resolver) = &self.model_resolver {
-            match resolver.reload_catalog_if_changed() {
-                Ok(true) => {
-                    let model_key = resolver
-                        .default_model_summary()
-                        .and_then(|summary| summary.model_key);
-                    let metadata = resolver.resolve_active_metadata(
-                        model_key.as_deref(),
-                        &self.agent.config().model,
-                        self.agent.config().reasoning_effort,
-                    );
-                    self.agent.refresh_catalog_metadata(&metadata);
-                }
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to reload model catalog");
-                }
-            }
-        }
         self.agent.run(
             messages,
             RunOptions::default()
@@ -840,14 +822,14 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         let Some(resolver) = &self.model_resolver else {
             return;
         };
-        match resolver.reload_catalog_if_changed() {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to reload model catalog");
-                return;
-            }
+        if let Err(err) = resolver.reload_catalog_if_changed() {
+            tracing::warn!(error = %err, "failed to reload model catalog");
         }
+        let current_gen = resolver.catalog_generation();
+        if current_gen == self.last_synced_catalog_gen {
+            return;
+        }
+        self.last_synced_catalog_gen = current_gen;
         let metadata = resolver.resolve_active_metadata(
             app.active_model_key(),
             &self.agent.config().model,

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS};
-use ox_core::catalog::{CatalogModel, CatalogSources, ModelCatalog, ModelPricing};
+use ox_core::catalog::{CatalogError, CatalogModel, CatalogSources, ModelCatalog, ModelPricing};
 use ox_core::client::{AuthPluginRegistry, ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
@@ -323,7 +323,9 @@ pub(crate) fn load_session_model_catalog(
     let user_path =
         ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
     let (catalog, sources) = load_model_catalog(user_path.as_deref(), project_root)?;
-    catalog.validate_model_configs(models)?;
+    catalog
+        .validate_model_configs(models)
+        .map_err(|err| anyhow!(format_catalog_error(&err, &sources)))?;
     Ok((catalog, sources))
 }
 
@@ -452,6 +454,7 @@ fn resolve_runtime_from_config(
 
     catalog
         .validate_model_configs(&cfg.models)
+        .map_err(|err| anyhow!(format_catalog_error(&err, &catalog_sources)))
         .with_context(|| format!("failed to validate model overrides from {}", path.display()))?;
 
     let base_profiles = cfg.profiles;
@@ -715,12 +718,24 @@ pub(crate) fn catalog_sources(
     }
 }
 
+pub(crate) fn format_catalog_error(err: &CatalogError, sources: &CatalogSources) -> String {
+    let mut message = err.to_string();
+    if matches!(err, CatalogError::UnknownBaseModel { .. })
+        && sources.cache_path.as_deref().is_some_and(|p| !p.is_file())
+    {
+        message
+            .push_str(". Synced model catalog cache not found. Run `/models sync` to populate it");
+    }
+    message
+}
+
 pub(crate) fn load_model_catalog(
     user_catalog_path: Option<&Path>,
     project_root: Option<&Path>,
 ) -> Result<(ModelCatalog, CatalogSources)> {
     let sources = catalog_sources(user_catalog_path, project_root);
-    let catalog = ModelCatalog::load_layers(&sources)?;
+    let catalog = ModelCatalog::load_layers(&sources)
+        .map_err(|err| anyhow!(format_catalog_error(&err, &sources)))?;
     Ok((catalog, sources))
 }
 

@@ -1155,19 +1155,26 @@ impl SessionWorker {
         self.write_status()
     }
 
+    pub(super) async fn refresh_commands(&mut self) -> WriteStatus {
+        let (catalog, update) = build_session_commands(&self.session).await;
+        self.command_catalog = catalog;
+        lock_unpoisoned(&self.runtime_meta).available_commands_update = update.clone();
+        self.send_session_update(update).await
+    }
+
     pub(super) async fn refresh_catalog_if_changed(&mut self) -> WriteStatus {
         let metadata = {
             let Some(resolver) = self.session.model_resolver() else {
                 return self.write_status();
             };
-            match resolver.reload_catalog_if_changed() {
-                Ok(true) => {}
-                Ok(false) => return self.write_status(),
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to reload model catalog");
-                    return self.write_status();
-                }
+            if let Err(err) = resolver.reload_catalog_if_changed() {
+                tracing::warn!(error = %err, "failed to reload model catalog");
             }
+            let current_gen = resolver.catalog_generation();
+            if current_gen == self.last_synced_catalog_gen {
+                return self.write_status();
+            }
+            self.last_synced_catalog_gen = current_gen;
             resolver.resolve_active_metadata(
                 self.session.active_model_key(),
                 &self.session.agent().config().model,
@@ -1178,13 +1185,6 @@ impl SessionWorker {
         self.sync_runtime_meta();
         let config_options = build_config_options(&self.session);
         self.write_config_option_update(&config_options).await
-    }
-
-    pub(super) async fn refresh_commands(&mut self) -> WriteStatus {
-        let (catalog, update) = build_session_commands(&self.session).await;
-        self.command_catalog = catalog;
-        lock_unpoisoned(&self.runtime_meta).available_commands_update = update.clone();
-        self.send_session_update(update).await
     }
 
     fn session_context_snapshot(&self) -> SessionContextSnapshot {

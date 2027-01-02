@@ -161,6 +161,7 @@ struct CatalogState {
     catalog: Arc<ModelCatalog>,
     sources: Option<CatalogSources>,
     stamps: [FileStamp; 3],
+    generation: u64,
 }
 
 /// Configuration-backed [`ModelResolver`] supporting cross-provider profiles and wire caching.
@@ -202,6 +203,7 @@ impl ConfigModelResolver {
                 catalog: Arc::new(catalog),
                 sources: None,
                 stamps: [FileStamp::default(); 3],
+                generation: 0,
             }),
             auth_registry: None,
             wire_cache: Mutex::new(BTreeMap::new()),
@@ -289,6 +291,13 @@ impl ConfigModelResolver {
         Arc::clone(&read_unpoisoned(&self.catalog_state).catalog)
     }
 
+    /// Returns the monotonic generation counter incremented each time [`Self::reload_catalog_if_changed`]
+    /// swaps in a newly loaded catalog snapshot.
+    #[must_use]
+    pub fn catalog_generation(&self) -> u64 {
+        read_unpoisoned(&self.catalog_state).generation
+    }
+
     /// Resolves the [`CatalogModel`] for an optional `[models.<key>]` entry, falling back to
     /// `wire_model` when `model_key` is absent or not configured.
     #[must_use]
@@ -344,22 +353,17 @@ impl ConfigModelResolver {
         let new_catalog = Arc::new(ModelCatalog::load_layers(&sources)?);
         {
             let mut state = write_unpoisoned(&self.catalog_state);
-            state.catalog = Arc::clone(&new_catalog);
+            state.catalog = new_catalog;
             state.stamps = new_stamps;
+            state.generation = state.generation.saturating_add(1);
         }
 
         let mut guard = write_unpoisoned(&self.default_target);
-        let metadata = match guard
-            .model_key
-            .as_deref()
-            .and_then(|key| self.models.get(key))
-        {
-            Some(cfg) => {
-                new_catalog.resolve_metadata_for_config(cfg, guard.target.reasoning_effort)
-            }
-            None => new_catalog
-                .resolve_metadata_for_id(&guard.target.model, guard.target.reasoning_effort),
-        };
+        let metadata = self.resolve_active_metadata(
+            guard.model_key.as_deref(),
+            &guard.target.model,
+            guard.target.reasoning_effort,
+        );
         guard.target.display_name = metadata.display_name;
         guard.target.pricing = metadata.pricing;
         guard.target.context_window = metadata.context_window;
@@ -692,7 +696,7 @@ mod tests {
         ConfigModelResolver, DefaultModelSummary, ModelResolution, ModelResolver as _,
         ResolvedModelTarget,
     };
-    use crate::catalog::{ModelCatalog, ModelPricing};
+    use crate::catalog::{CatalogSources, ModelCatalog, ModelPricing};
     use crate::client::{ReasoningEffort, Wire};
     use crate::config::{ModelConfig, ProviderWire};
     use crate::subagent::tests::{test_model, test_target};
@@ -1173,7 +1177,7 @@ mod tests {
     fn reload_catalog_if_changed_reloads_on_disk_changes_and_preserves_previous_on_error() {
         let dir = tempfile::TempDir::new().unwrap();
         let cache_path = dir.path().join("models.toml");
-        let sources = crate::catalog::CatalogSources {
+        let sources = CatalogSources {
             cache_path: Some(cache_path.clone()),
             user_path: None,
             project_path: None,
@@ -1192,19 +1196,38 @@ mod tests {
             catalog_model: None,
             resolution: ModelResolution::Inherited,
         };
+        let providers = BTreeMap::from([(
+            "primary".to_owned(),
+            test_provider_config(ProviderWire::OpenAi),
+        )]);
+        let models = BTreeMap::from([(
+            "acme".to_owned(),
+            ModelConfig {
+                provider: "primary".to_owned(),
+                model: "acme-pro-1".to_owned(),
+                extends: None,
+                context_window: None,
+                max_output_tokens: Some(4_096),
+                reasoning_effort: None,
+                pricing: None,
+            },
+        )]);
 
         let resolver = ConfigModelResolver::new(
             wire,
             Some("primary".to_owned()),
             default_target,
-            BTreeMap::new(),
-            BTreeMap::new(),
+            providers,
+            models,
             BTreeMap::new(),
             ModelCatalog::load_layers(&sources).unwrap(),
         )
+        .with_default_model_key(Some("acme".to_owned()))
         .with_catalog_sources(sources);
 
+        assert_eq!(resolver.catalog_generation(), 0);
         assert!(!resolver.reload_catalog_if_changed().unwrap());
+        assert_eq!(resolver.catalog_generation(), 0);
         assert!(resolver.catalog().get("acme-pro-1").is_none());
 
         std::fs::write(
@@ -1227,20 +1250,27 @@ mod tests {
         .unwrap();
 
         assert!(resolver.reload_catalog_if_changed().unwrap());
+        assert_eq!(resolver.catalog_generation(), 1);
         assert!(!resolver.reload_catalog_if_changed().unwrap());
+        assert_eq!(resolver.catalog_generation(), 1);
 
-        let loaded = resolver.catalog_model_for(None, "acme-pro-1").unwrap();
+        let loaded = resolver
+            .catalog_model_for(Some("acme"), "acme-pro-1")
+            .unwrap();
         assert_eq!(loaded.display_name(), "Acme Pro 1");
         assert_eq!(loaded.context_window, 256_000);
 
         let inherited = resolver.resolve(None, None, None).unwrap();
         assert_eq!(inherited.display_name.as_deref(), Some("Acme Pro 1"));
         assert_eq!(inherited.context_window, Some(256_000));
+        // Configured max_output_tokens override takes precedence over reloaded catalog.
+        assert_eq!(inherited.max_output_tokens, Some(4_096));
         assert_eq!(inherited.reasoning_effort, Some(ReasoningEffort::Medium));
 
-        // Corrupt cache file: reload returns Err and keeps previous catalog intact.
+        // Corrupt cache file: reload returns Err and keeps previous catalog and generation intact.
         std::fs::write(&cache_path, "not valid toml [[[").unwrap();
         assert!(resolver.reload_catalog_if_changed().is_err());
+        assert_eq!(resolver.catalog_generation(), 1);
         assert!(resolver.catalog().get("acme-pro-1").is_some());
     }
 }

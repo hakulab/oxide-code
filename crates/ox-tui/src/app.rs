@@ -31,7 +31,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use ox_core::agent::{DetachHandle, SteeringMessage, SteeringSender};
-use ox_core::catalog::{ModelCatalog, ModelPricing};
+use ox_core::catalog::{ModelCatalog, ModelPricing, ResolvedModelMetadata};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::context::AgentContextMetadata;
 use ox_core::doctor::DoctorRunner;
@@ -1176,7 +1176,7 @@ impl App {
             .map_or_else(|| Arc::clone(&BUILTIN_CATALOG), |slot| slot.0.catalog())
     }
 
-    pub fn apply_catalog_metadata(&mut self, metadata: &ox_core::catalog::ResolvedModelMetadata) {
+    pub fn apply_catalog_metadata(&mut self, metadata: &ResolvedModelMetadata) {
         let session = self.active_session_mut();
         session
             .meta

@@ -31,7 +31,7 @@ use self::tools::{
 };
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
-use crate::catalog::ModelPricing;
+use crate::catalog::{CatalogModel, ModelPricing, ResolvedModelMetadata};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
 use crate::config::{AttachmentsConfig, CompactionConfig};
@@ -1058,8 +1058,9 @@ impl Agent {
     }
 
     /// Updates active model metadata from a reloaded catalog without changing the wire or model
-    /// identifier, rebuilding any attached [`AttachmentResolver`] to match `metadata.catalog_model`.
-    pub fn refresh_catalog_metadata(&mut self, metadata: &crate::catalog::ResolvedModelMetadata) {
+    /// identifier, rebuilding any attached [`AttachmentResolver`] to match
+    /// `metadata.catalog_model`.
+    pub fn refresh_catalog_metadata(&mut self, metadata: &ResolvedModelMetadata) {
         self.config.pricing = metadata.pricing;
         self.config.context_window = metadata.context_window;
         self.config.max_output_tokens = metadata.max_output_tokens;
@@ -1070,7 +1071,7 @@ impl Agent {
 
     fn rebuild_attachment_resolver(
         &self,
-        catalog_model: Option<crate::catalog::CatalogModel>,
+        catalog_model: Option<CatalogModel>,
     ) -> Option<Arc<AttachmentResolver>> {
         self.runtime.attachments_config.as_ref().and_then(|config| {
             let plugins = self.runtime.plugins.clone().or_else(|| {

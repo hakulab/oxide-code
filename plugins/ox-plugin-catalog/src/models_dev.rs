@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail};
+use ox_protocol::plugin::InputModality;
 use reqwest::StatusCode;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::Deserialize;
@@ -149,7 +150,7 @@ pub(crate) fn parse_models_dev_json(body: &str) -> Result<BTreeMap<String, Norma
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             let input_modalities = raw.modalities.as_ref().map_or_else(
-                || vec!["text".to_owned()],
+                || vec![InputModality::Text],
                 |m| canonicalize_input_modalities(&m.input),
             );
             let pricing = raw.cost.as_ref().and_then(|cost| {
@@ -189,14 +190,6 @@ pub(crate) fn parse_models_dev_json(body: &str) -> Result<BTreeMap<String, Norma
         .collect())
 }
 
-fn candidate_wins(new: &Candidate, existing: &Candidate) -> bool {
-    match (new.is_first_party, existing.is_first_party) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => new.provider_id < existing.provider_id,
-    }
-}
-
 fn map_provider_wire(npm: Option<&str>, provider_id: &str) -> Option<WireKind> {
     if let Some(pkg) = npm.map(str::to_ascii_lowercase) {
         if pkg.contains("anthropic") {
@@ -218,80 +211,119 @@ fn map_provider_wire(npm: Option<&str>, provider_id: &str) -> Option<WireKind> {
     }
 }
 
+fn candidate_wins(new: &Candidate, existing: &Candidate) -> bool {
+    match (new.is_first_party, existing.is_first_party) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => new.provider_id < existing.provider_id,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
+
     use super::*;
 
     #[test]
     fn parse_models_dev_maps_wires_prefixes_and_resolves_collisions() {
-        let payload = r#"{
-            "openai": {
-                "npm": "@ai-sdk/openai",
-                "models": {
-                    "acme-pro-1": {
-                        "id": "acme-pro-1",
-                        "name": "Acme Pro 1",
-                        "reasoning": true,
-                        "limit": { "context": 200000, "output": 32768 },
-                        "cost": { "input": 2.5, "output": 10.0, "cache_read": 0.25 },
-                        "modalities": { "input": ["image", "text", "pdf"] }
-                    },
-                    "zero-limit": {
-                        "id": "zero-limit",
-                        "limit": { "context": 0, "output": 4096 }
+        let payload = indoc! {r#"
+            {
+                "aaa-gateway": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "models": {
+                        "vendor/acme-shared": {
+                            "id": "vendor/acme-shared",
+                            "name": "Third Party Earlier",
+                            "limit": { "context": 64000, "output": 8192 }
+                        }
                     }
-                }
-            },
-            "gateway-b": {
-                "npm": "@ai-sdk/openai-compatible",
-                "models": {
-                    "shared/model": {
-                        "id": "shared/model",
-                        "name": "From B",
-                        "limit": { "context": 64000, "output": 8192 }
-                    },
-                    "nova-mini-2": {
-                        "id": "nova-mini-2",
-                        "name": "Nova Mini 2",
-                        "limit": { "context": 128000, "output": 16384 }
+                },
+                "openai": {
+                    "npm": "@ai-sdk/openai",
+                    "models": {
+                        "acme-pro-1": {
+                            "id": "acme-pro-1",
+                            "name": "Acme Pro 1",
+                            "reasoning": true,
+                            "limit": { "context": 200000, "output": 32768 },
+                            "cost": { "input": 2.5, "output": 10.0, "cache_read": 0.25 },
+                            "modalities": { "input": ["image", "text", "pdf"] }
+                        },
+                        "vendor/acme-shared": {
+                            "id": "vendor/acme-shared",
+                            "name": "First Party Winner",
+                            "limit": { "context": 128000, "output": 16384 }
+                        },
+                        "zero-limit": {
+                            "id": "zero-limit",
+                            "limit": { "context": 0, "output": 4096 }
+                        }
                     }
-                }
-            },
-            "gateway-a": {
-                "npm": "@ai-sdk/openai-compatible",
-                "models": {
-                    "shared/model": {
-                        "id": "shared/model",
-                        "name": "From A",
-                        "limit": { "context": 128000, "output": 16384 }
+                },
+                "gateway-b": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "models": {
+                        "shared/model": {
+                            "id": "shared/model",
+                            "name": "From B",
+                            "limit": { "context": 64000, "output": 8192 }
+                        },
+                        "nova-mini-2": {
+                            "id": "nova-mini-2",
+                            "name": "Nova Mini 2",
+                            "limit": { "context": 128000, "output": 16384 }
+                        }
                     }
-                }
-            },
-            "unsupported-vendor": {
-                "npm": "@ai-sdk/cohere",
-                "models": {
-                    "ignored-1": {
-                        "id": "ignored-1",
-                        "limit": { "context": 128000, "output": 4096 }
+                },
+                "gateway-a": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "models": {
+                        "shared/model": {
+                            "id": "shared/model",
+                            "name": "From A",
+                            "limit": { "context": 128000, "output": 16384 }
+                        }
+                    }
+                },
+                "unsupported-vendor": {
+                    "npm": "@ai-sdk/cohere",
+                    "models": {
+                        "ignored-1": {
+                            "id": "ignored-1",
+                            "limit": { "context": 128000, "output": 4096 }
+                        }
                     }
                 }
             }
-        }"#;
+        "#};
 
         let models = parse_models_dev_json(payload).unwrap();
-        assert_eq!(models.len(), 3);
+        assert_eq!(models.len(), 4);
 
         let pro = &models["acme-pro-1"];
         assert_eq!(pro.wire, WireKind::OpenAi);
         assert_eq!(pro.display_name(), "Acme Pro 1");
         assert!(pro.supports_reasoning);
         assert_eq!(pro.supported_efforts, Vec::<String>::new());
-        assert_eq!(pro.input_modalities, vec!["text", "image", "pdf"]);
+        assert_eq!(
+            pro.input_modalities,
+            vec![
+                InputModality::Text,
+                InputModality::Image,
+                InputModality::Pdf,
+            ]
+        );
         let pricing = pro.pricing.unwrap();
         assert!((pricing.input - 2.5).abs() < f64::EPSILON);
         assert!((pricing.output - 10.0).abs() < f64::EPSILON);
         assert!((pricing.cache_read - 0.25).abs() < f64::EPSILON);
 
+        // First-party beats earlier-alphabetical third-party provider on identical ID.
+        assert_eq!(
+            models["vendor/acme-shared"].display_name(),
+            "First Party Winner"
+        );
         assert!(models.contains_key("gateway-b/nova-mini-2"));
         assert_eq!(models["shared/model"].display_name(), "From A");
         assert!(!models.contains_key("zero-limit"));

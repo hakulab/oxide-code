@@ -77,12 +77,21 @@ struct GoogleModelItem {
     output_token_limit: Option<u64>,
 }
 
-/// Probes a configured provider's model listing endpoint.
+/// Probes a configured provider's model listing endpoint using process environment variables.
 pub(crate) async fn discover_provider_models(
     client: &reqwest::Client,
     source: &ProviderSourceConfig,
 ) -> Result<ProviderDiscoveryResult> {
-    let api_key = resolve_api_key(source)?;
+    discover_provider_models_with_env(client, source, |key| std::env::var(key).ok()).await
+}
+
+/// Probes a configured provider's model listing endpoint with an explicit environment lookup.
+pub(crate) async fn discover_provider_models_with_env(
+    client: &reqwest::Client,
+    source: &ProviderSourceConfig,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> Result<ProviderDiscoveryResult> {
+    let api_key = resolve_api_key(source, &env_lookup)?;
     let allow_unauthenticated = source.wire == WireKind::OpenAi && source.base_url.is_some();
     if api_key.is_none() && !allow_unauthenticated {
         let env_name = source
@@ -144,7 +153,8 @@ pub(crate) fn enrich_catalog_with_discovered(
                 max_output_tokens,
                 supports_reasoning: false,
                 supported_efforts: Vec::new(),
-                input_modalities: vec!["text".to_owned()],
+                // Omit modalities so built-in capabilities are preserved when overlaying.
+                input_modalities: Vec::new(),
                 max_attachment_bytes: None,
                 pricing: None,
             },
@@ -152,7 +162,10 @@ pub(crate) fn enrich_catalog_with_discovered(
     }
 }
 
-fn resolve_api_key(source: &ProviderSourceConfig) -> Result<Option<String>> {
+fn resolve_api_key(
+    source: &ProviderSourceConfig,
+    env_lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>> {
     if let Some(path) = &source.api_key_file {
         let raw = fs::read_to_string(path).with_context(|| {
             format!(
@@ -162,25 +175,23 @@ fn resolve_api_key(source: &ProviderSourceConfig) -> Result<Option<String>> {
             )
         })?;
         let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some(trimmed.to_owned()));
-        }
+        return Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()));
     }
 
-    if let Some(env_var) = source.api_key_env.as_deref()
-        && let Ok(val) = std::env::var(env_var)
-    {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some(trimmed.to_owned()));
-        }
+    if let Some(env_var) = source.api_key_env.as_deref() {
+        return Ok(env_lookup(env_var)
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(str::to_owned));
     }
 
-    if let Ok(val) = std::env::var(source.wire.default_api_key_env()) {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some(trimmed.to_owned()));
-        }
+    if source.base_url.is_none() {
+        return Ok(env_lookup(source.wire.default_api_key_env())
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(str::to_owned));
     }
 
     Ok(None)
@@ -374,14 +385,11 @@ async fn discover_google(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let (context_window, max_output_tokens) =
-                match (item.input_token_limit, item.output_token_limit) {
-                    (Some(ctx), Some(out)) => match clamp_token_limits(ctx, out) {
-                        Some((c, o)) => (Some(c), Some(o)),
-                        None => (None, None),
-                    },
-                    _ => (None, None),
-                };
+            let (context_window, max_output_tokens) = item
+                .input_token_limit
+                .zip(item.output_token_limit)
+                .and_then(|(ctx, out)| clamp_token_limits(ctx, out))
+                .unzip();
             collected.push(DiscoveredModel {
                 id,
                 name,
@@ -402,6 +410,7 @@ async fn discover_google(
 
 #[cfg(test)]
 mod tests {
+    use ox_protocol::plugin::InputModality;
     use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -409,10 +418,11 @@ mod tests {
     use crate::normalize::PricingEntry;
 
     #[tokio::test]
-    async fn discover_openai_allows_unauthenticated_custom_base_url() {
+    async fn discover_openai_allows_unauthenticated_custom_base_url_without_leaking_default_key() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/models"))
+            .and(header("x-custom", "yes"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "data": [{ "id": "local-llama-8b" }]
             })))
@@ -423,18 +433,45 @@ mod tests {
             name: "local-openai".to_owned(),
             wire: WireKind::OpenAi,
             base_url: Some(format!("{}/v1", server.uri())),
-            api_key_env: Some("OX_TEST_UNSET_KEY_OPENAI".to_owned()),
+            api_key_env: None,
             api_key_file: None,
-            extra_headers: BTreeMap::new(),
+            extra_headers: BTreeMap::from([("X-Custom".to_owned(), "yes".to_owned())]),
         };
         let client = reqwest::Client::new();
         let ProviderDiscoveryResult::Models(models) =
-            discover_provider_models(&client, &source).await.unwrap()
+            discover_provider_models_with_env(&client, &source, |key| {
+                (key == "OPENAI_API_KEY").then(|| "host-secret-must-not-leak".to_owned())
+            })
+            .await
+            .unwrap()
         else {
             panic!("expected models");
         };
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "local-llama-8b");
+
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        assert!(!received[0].headers.contains_key("authorization"));
+    }
+
+    #[tokio::test]
+    async fn discover_skips_when_explicit_api_key_env_is_unset_without_falling_back() {
+        let source = ProviderSourceConfig {
+            name: "custom-anthropic".to_owned(),
+            wire: WireKind::Anthropic,
+            base_url: None,
+            api_key_env: Some("CUSTOM_ANTHROPIC_KEY".to_owned()),
+            api_key_file: None,
+            extra_headers: BTreeMap::new(),
+        };
+        let client = reqwest::Client::new();
+        let result = discover_provider_models_with_env(&client, &source, |key| {
+            (key == "ANTHROPIC_API_KEY").then(|| "default-key-must-not-be-used".to_owned())
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, ProviderDiscoveryResult::Skipped(_)));
     }
 
     #[tokio::test]
@@ -476,7 +513,9 @@ mod tests {
         };
         let client = reqwest::Client::new();
         let ProviderDiscoveryResult::Models(models) =
-            discover_provider_models(&client, &source).await.unwrap()
+            discover_provider_models_with_env(&client, &source, |_| None)
+                .await
+                .unwrap()
         else {
             panic!("expected models");
         };
@@ -532,7 +571,9 @@ mod tests {
         };
         let client = reqwest::Client::new();
         let ProviderDiscoveryResult::Models(models) =
-            discover_provider_models(&client, &source).await.unwrap()
+            discover_provider_models_with_env(&client, &source, |_| None)
+                .await
+                .unwrap()
         else {
             panic!("expected models");
         };
@@ -554,7 +595,7 @@ mod tests {
                 max_output_tokens: 32_768,
                 supports_reasoning: true,
                 supported_efforts: Vec::new(),
-                input_modalities: vec!["text".to_owned(), "image".to_owned()],
+                input_modalities: vec![InputModality::Text, InputModality::Image],
                 max_attachment_bytes: None,
                 pricing: Some(PricingEntry {
                     input: 3.0,
@@ -589,5 +630,6 @@ mod tests {
         assert_eq!(catalog["acme-pro-1"].context_window, 200_000);
         assert!(catalog["acme-pro-1"].pricing.is_some());
         assert_eq!(catalog["acme-new-2"].context_window, 64_000);
+        assert_eq!(catalog["acme-new-2"].input_modalities, Vec::new());
     }
 }

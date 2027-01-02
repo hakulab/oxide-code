@@ -63,6 +63,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | [Plugin Callbacks]                               | Plugin-to-host `host/*` callback request and response schemas                      |
 | [Plugin UI]                                      | Shared render context, ANSI statusline and views, and tool cards                   |
 | [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | OpenAI ChatGPT / Codex OAuth 2.0 + PKCE and headless device-code authentication    |
+| [`ox-plugin-catalog`][ox-plugin-catalog]         | Dynamic `models.dev` and `/v1/models` catalog sync and `/models` slash command     |
 | [`ox-plugin-compaction`][ox-plugin-compaction]   | Summarization, file tracking, and prompt config                                    |
 | [`ox-plugin-goal`][ox-plugin-goal]               | Per-session autonomous goal loops and single-turn completeness gates               |
 | [`ox-plugin-guard`][ox-plugin-guard]             | Declarative TOML prompt and agent lifecycle hooks                                  |
@@ -105,6 +106,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [Official Plugins]: reference/plugins/index.md
 [Overview]: architecture/overview.md
 [ox-plugin-auth-openai]: ../plugins/ox-plugin-auth-openai/README.md
+[ox-plugin-catalog]: ../plugins/ox-plugin-catalog/README.md
 [ox-plugin-compaction]: ../plugins/ox-plugin-compaction/README.md
 [ox-plugin-goal]: ../plugins/ox-plugin-goal/README.md
 [ox-plugin-guard]: ../plugins/ox-plugin-guard/README.md

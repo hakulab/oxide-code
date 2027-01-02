@@ -128,10 +128,14 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let model_resolver = app.model_resolver();
     let plugin_reloader = app.take_plugin_reloader();
     let doctor_runner = app.take_doctor_runner();
+    let last_synced_catalog_gen = model_resolver
+        .as_ref()
+        .map_or(0, |resolver| resolver.catalog_generation());
     let host = AgentHost {
         agent,
         session_store,
         model_resolver,
+        last_synced_catalog_gen,
         plugin_reloader,
         doctor_runner,
         cwd: prompt_wait_cwd(&app),
