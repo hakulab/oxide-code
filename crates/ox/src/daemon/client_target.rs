@@ -198,7 +198,10 @@ pub(super) async fn resolve_daemon_mismatch(
             }
             Ok(Err(err)) => {
                 drop(client);
-                if try_connect_daemon(socket_path).await?.is_none() {
+                if wait_for_daemon_pid_exit(socket_path, status.pid, deadline)
+                    .await
+                    .is_ok()
+                {
                     Some(Ok(()))
                 } else {
                     Some(Err(err))
@@ -206,10 +209,10 @@ pub(super) async fn resolve_daemon_mismatch(
             }
             Err(_) => {
                 drop(client);
+                let pid = status.pid;
+                let socket_display = socket_path.display();
                 Some(Err(anyhow!(
-                    "timed out waiting for ox daemon (pid {}) at {} to stop",
-                    status.pid,
-                    socket_path.display()
+                    "timed out waiting for ox daemon (pid {pid}) at {socket_display} to stop"
                 )))
             }
         };
@@ -311,24 +314,21 @@ async fn wait_for_daemon_pid_exit(
         }
         match DaemonClient::connect(socket_path).await {
             Err(_) => return Ok(()),
-            Ok(mut probe) => {
-                let probe_pid = tokio::time::timeout_at(deadline, probe.status())
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|status| status.pid);
-                _ = probe.close_connection().await;
-                if probe_pid != Some(target_pid) {
-                    return Ok(());
+            Ok(mut probe) => match tokio::time::timeout_at(deadline, probe.status()).await {
+                Ok(Ok(status)) => {
+                    _ = tokio::time::timeout_at(deadline, probe.close_connection()).await;
+                    if status.pid != target_pid {
+                        return Ok(());
+                    }
                 }
-            }
+                Ok(Err(_)) => {}
+                Err(_) => break,
+            },
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    bail!(
-        "timed out waiting for ox daemon (pid {target_pid}) at {} to stop",
-        socket_path.display()
-    );
+    let socket_display = socket_path.display();
+    bail!("timed out waiting for ox daemon (pid {target_pid}) at {socket_display} to stop");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,7 +404,10 @@ impl DaemonMismatch {
         match self {
             Self::Config {
                 requested_config, ..
-            } => format!("ox daemon restart --config {}", requested_config.display()),
+            } => {
+                let path = requested_config.display();
+                format!("ox daemon restart --config {path}")
+            }
             Self::Version { .. } | Self::Executable { .. } => "ox daemon restart".to_owned(),
         }
     }

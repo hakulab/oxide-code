@@ -210,28 +210,6 @@ mod tests {
     use super::{DaemonShutdownResult, DaemonStatusResult};
 
     #[test]
-    fn daemon_status_deserializes_legacy_payload_without_version_or_exe_path() {
-        let legacy = json!({
-            "pid": 4242,
-            "socketPath": "/tmp/ox/daemon.sock",
-            "startedAt": "2026-01-01T00:00:00Z",
-            "uptimeSecs": 12,
-            "autoStarted": true,
-            "attachedClients": 0,
-            "liveSessions": 0,
-            "activeStandingHooks": 0,
-        });
-
-        let status: DaemonStatusResult =
-            serde_json::from_value(legacy).expect("legacy status payload deserializes");
-
-        assert_eq!(status.pid, 4242);
-        assert_eq!(status.version, "");
-        assert_eq!(status.exe_path, None);
-        assert_eq!(status.config_path, None);
-    }
-
-    #[test]
     fn daemon_status_roundtrips_exe_path() {
         let status = DaemonStatusResult {
             pid: 99,
@@ -256,6 +234,28 @@ mod tests {
             json!("/nix/store/aaa-oxide-code-0.2.0/bin/ox")
         );
         assert_eq!(decoded, status);
+    }
+
+    #[test]
+    fn daemon_status_deserializes_legacy_payload_without_version_or_exe_path() {
+        let legacy = json!({
+            "pid": 4242,
+            "socketPath": "/tmp/ox/daemon.sock",
+            "startedAt": "2026-01-01T00:00:00Z",
+            "uptimeSecs": 12,
+            "autoStarted": true,
+            "attachedClients": 0,
+            "liveSessions": 0,
+            "activeStandingHooks": 0,
+        });
+
+        let status: DaemonStatusResult =
+            serde_json::from_value(legacy).expect("legacy status payload deserializes");
+
+        assert_eq!(status.pid, 4242);
+        assert_eq!(status.version, "");
+        assert_eq!(status.exe_path, None);
+        assert_eq!(status.config_path, None);
     }
 
     #[test]

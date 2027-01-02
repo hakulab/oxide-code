@@ -550,86 +550,6 @@ fn validate_daemon_client_overrides_enforces_run_and_acp_bridge_rules() {
     assert!(run_msg.contains("--max-turns"));
 }
 
-#[test]
-fn detect_daemon_mismatch_handles_version_exe_config_and_legacy_status() {
-    let base_exe = PathBuf::from("/nix/store/aaa-oxide-code-0.2.0/bin/ox");
-    let upgraded_exe = PathBuf::from("/nix/store/bbb-oxide-code-0.2.0/bin/ox");
-    let base_status = DaemonStatusResult {
-        pid: 1000,
-        version: "0.2.0".to_owned(),
-        exe_path: Some(base_exe.display().to_string()),
-        socket_path: "/tmp/ox/daemon.sock".to_owned(),
-        started_at: "2026-01-01T00:00:00Z".to_owned(),
-        uptime_secs: 10,
-        auto_started: true,
-        attached_clients: 0,
-        live_sessions: 0,
-        active_standing_hooks: 0,
-        config_path: Some("/tmp/ox/config-a.toml".to_owned()),
-    };
-
-    assert_eq!(
-        detect_daemon_mismatch(&base_status, None, "0.2.0", Some(&base_exe)),
-        None,
-        "matching version and binary path must not mismatch"
-    );
-
-    let legacy_status = DaemonStatusResult {
-        exe_path: None,
-        ..base_status.clone()
-    };
-    assert_eq!(
-        detect_daemon_mismatch(&legacy_status, None, "0.2.0", Some(&upgraded_exe)),
-        None,
-        "older daemon without exe_path must not mismatch when version matches"
-    );
-
-    let version_mismatch = detect_daemon_mismatch(&base_status, None, "0.3.0", Some(&upgraded_exe));
-    assert_eq!(
-        version_mismatch,
-        Some(DaemonMismatch::Version {
-            daemon_version: "0.2.0".to_owned(),
-            client_version: "0.3.0".to_owned(),
-        })
-    );
-
-    let legacy_empty_version = DaemonStatusResult {
-        version: String::new(),
-        exe_path: None,
-        ..base_status.clone()
-    };
-    assert_eq!(
-        detect_daemon_mismatch(&legacy_empty_version, None, "0.3.0", Some(&upgraded_exe)),
-        Some(DaemonMismatch::Version {
-            daemon_version: String::new(),
-            client_version: "0.3.0".to_owned(),
-        })
-    );
-
-    let exe_mismatch = detect_daemon_mismatch(&base_status, None, "0.2.0", Some(&upgraded_exe));
-    assert_eq!(
-        exe_mismatch,
-        Some(DaemonMismatch::Executable {
-            daemon_exe: base_exe.clone(),
-            client_exe: upgraded_exe.clone(),
-        })
-    );
-
-    let cfg_mismatch = detect_daemon_mismatch(
-        &base_status,
-        Some(Path::new("/tmp/ox/config-b.toml")),
-        "0.2.0",
-        Some(&base_exe),
-    );
-    assert_eq!(
-        cfg_mismatch,
-        Some(DaemonMismatch::Config {
-            daemon_config: Some(PathBuf::from("/tmp/ox/config-a.toml")),
-            requested_config: PathBuf::from("/tmp/ox/config-b.toml"),
-        })
-    );
-}
-
 #[tokio::test]
 async fn resolve_daemon_mismatch_restarts_idle_daemon_on_version_or_exe_mismatch() {
     let cases = [
@@ -946,6 +866,86 @@ async fn resolve_daemon_mismatch_treats_transient_status_eof_on_stopped_daemon_a
     assert!(keep_daemon);
     assert_eq!(String::from_utf8(stderr).expect("utf8 stderr"), "");
     _ = server.await;
+}
+
+#[test]
+fn detect_daemon_mismatch_handles_version_exe_config_and_legacy_status() {
+    let base_exe = PathBuf::from("/nix/store/aaa-oxide-code-0.2.0/bin/ox");
+    let upgraded_exe = PathBuf::from("/nix/store/bbb-oxide-code-0.2.0/bin/ox");
+    let base_status = DaemonStatusResult {
+        pid: 1000,
+        version: "0.2.0".to_owned(),
+        exe_path: Some(base_exe.display().to_string()),
+        socket_path: "/tmp/ox/daemon.sock".to_owned(),
+        started_at: "2026-01-01T00:00:00Z".to_owned(),
+        uptime_secs: 10,
+        auto_started: true,
+        attached_clients: 0,
+        live_sessions: 0,
+        active_standing_hooks: 0,
+        config_path: Some("/tmp/ox/config-a.toml".to_owned()),
+    };
+
+    assert_eq!(
+        detect_daemon_mismatch(&base_status, None, "0.2.0", Some(&base_exe)),
+        None,
+        "matching version and binary path must not mismatch"
+    );
+
+    let legacy_status = DaemonStatusResult {
+        exe_path: None,
+        ..base_status.clone()
+    };
+    assert_eq!(
+        detect_daemon_mismatch(&legacy_status, None, "0.2.0", Some(&upgraded_exe)),
+        None,
+        "older daemon without exe_path must not mismatch when version matches"
+    );
+
+    let version_mismatch = detect_daemon_mismatch(&base_status, None, "0.3.0", Some(&upgraded_exe));
+    assert_eq!(
+        version_mismatch,
+        Some(DaemonMismatch::Version {
+            daemon_version: "0.2.0".to_owned(),
+            client_version: "0.3.0".to_owned(),
+        })
+    );
+
+    let legacy_empty_version = DaemonStatusResult {
+        version: String::new(),
+        exe_path: None,
+        ..base_status.clone()
+    };
+    assert_eq!(
+        detect_daemon_mismatch(&legacy_empty_version, None, "0.3.0", Some(&upgraded_exe)),
+        Some(DaemonMismatch::Version {
+            daemon_version: String::new(),
+            client_version: "0.3.0".to_owned(),
+        })
+    );
+
+    let exe_mismatch = detect_daemon_mismatch(&base_status, None, "0.2.0", Some(&upgraded_exe));
+    assert_eq!(
+        exe_mismatch,
+        Some(DaemonMismatch::Executable {
+            daemon_exe: base_exe.clone(),
+            client_exe: upgraded_exe.clone(),
+        })
+    );
+
+    let cfg_mismatch = detect_daemon_mismatch(
+        &base_status,
+        Some(Path::new("/tmp/ox/config-b.toml")),
+        "0.2.0",
+        Some(&base_exe),
+    );
+    assert_eq!(
+        cfg_mismatch,
+        Some(DaemonMismatch::Config {
+            daemon_config: Some(PathBuf::from("/tmp/ox/config-a.toml")),
+            requested_config: PathBuf::from("/tmp/ox/config-b.toml"),
+        })
+    );
 }
 
 #[tokio::test]
@@ -1287,6 +1287,56 @@ fn spawn_mock_stop_daemon(
     })
 }
 
+async fn mock_daemon_with_sessions(
+    sessions: serde_json::Value,
+) -> (TempDir, DaemonClient, tokio::task::JoinHandle<()>) {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("attach-mock.sock");
+    let (listener, guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
+    let server = tokio::spawn(async move {
+        let _socket_guard = guard;
+        if let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = LineReader::new(read_half);
+            while let Ok(Some(line)) = reader.read_line().await {
+                if let Ok(req) = ox_jsonrpc::parse_request(&line)
+                    && let Some(id) = req.id
+                {
+                    let reply = Response::ok(id, json!({ "sessions": sessions }));
+                    _ = write_message(&mut write_half, &reply).await;
+                }
+            }
+        }
+    });
+    let client = DaemonClient::connect(&sock_path)
+        .await
+        .expect("connect mock daemon");
+    (dir, client, server)
+}
+
+fn resolve_target(
+    flags: &DaemonFlags,
+    detach: bool,
+    workspace: &WorkspaceArgs,
+    mode: DaemonOverrideMode,
+    default_config_path: Option<PathBuf>,
+    env_pair: Option<(&str, &str)>,
+) -> Result<Option<DaemonClientTarget>> {
+    let storage = SessionStorageArgs::default();
+    resolve_daemon_client_target_with(
+        DaemonClientTargetRequest {
+            flags,
+            detach,
+            workspace,
+            storage: &storage,
+            config_from_cli: false,
+            mode,
+        },
+        default_config_path,
+        |var| env_pair.and_then(|(k, v)| (k == var).then(|| v.to_owned())),
+    )
+}
+
 #[derive(Clone, Copy)]
 enum MockShutdownBehavior {
     AcceptAndStop,
@@ -1347,56 +1397,6 @@ fn spawn_mock_mismatch_daemon(
         }
     });
     (shutdown_called, task)
-}
-
-async fn mock_daemon_with_sessions(
-    sessions: serde_json::Value,
-) -> (TempDir, DaemonClient, tokio::task::JoinHandle<()>) {
-    let dir = TempDir::new().expect("tempdir");
-    let sock_path = dir.path().join("attach-mock.sock");
-    let (listener, guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
-    let server = tokio::spawn(async move {
-        let _socket_guard = guard;
-        if let Ok((stream, _)) = listener.accept().await {
-            let (read_half, mut write_half) = stream.into_split();
-            let mut reader = LineReader::new(read_half);
-            while let Ok(Some(line)) = reader.read_line().await {
-                if let Ok(req) = ox_jsonrpc::parse_request(&line)
-                    && let Some(id) = req.id
-                {
-                    let reply = Response::ok(id, json!({ "sessions": sessions }));
-                    _ = write_message(&mut write_half, &reply).await;
-                }
-            }
-        }
-    });
-    let client = DaemonClient::connect(&sock_path)
-        .await
-        .expect("connect mock daemon");
-    (dir, client, server)
-}
-
-fn resolve_target(
-    flags: &DaemonFlags,
-    detach: bool,
-    workspace: &WorkspaceArgs,
-    mode: DaemonOverrideMode,
-    default_config_path: Option<PathBuf>,
-    env_pair: Option<(&str, &str)>,
-) -> Result<Option<DaemonClientTarget>> {
-    let storage = SessionStorageArgs::default();
-    resolve_daemon_client_target_with(
-        DaemonClientTargetRequest {
-            flags,
-            detach,
-            workspace,
-            storage: &storage,
-            config_from_cli: false,
-            mode,
-        },
-        default_config_path,
-        |var| env_pair.and_then(|(k, v)| (k == var).then(|| v.to_owned())),
-    )
 }
 
 fn spawn_mock_headless_daemon(
