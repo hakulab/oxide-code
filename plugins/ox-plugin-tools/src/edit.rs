@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use ox_protocol::plugin::ToolDefinition;
+use ox_protocol::text_edit::{TextEdit, TextEditError, apply_atomic_edits, validate_edits};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,22 +18,7 @@ use crate::{
 #[serde(deny_unknown_fields)]
 struct EditArgs {
     path: String,
-    edits: Vec<EditOp>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EditOp {
-    old_text: String,
-    new_text: String,
-    #[serde(default)]
-    replace_all: bool,
-}
-
-struct ResolvedSpan {
-    start: usize,
-    end: usize,
-    new_text: String,
+    edits: Vec<TextEdit>,
 }
 
 /// Returns the manifest definition for the `edit` tool.
@@ -90,7 +76,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let args: EditArgs = parse_args(args)?;
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
-    validate_edits(&args.edits)?;
+    validate_edits(&args.edits).map_err(|err| map_text_edit_error(&err))?;
     ctx.check_write(&resolved, &args.path)?;
 
     let mutation = ctx.file_tracker.lock_mutations().await;
@@ -102,45 +88,11 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let raw_content = tokio::fs::read_to_string(&write_path)
         .await
         .map_err(|err| ToolError::path_io(&args.path, err))?;
-    let (has_bom, body) = match raw_content.strip_prefix('\u{FEFF}') {
-        Some(rest) => (true, rest),
-        None => (false, raw_content.as_str()),
-    };
-    let eol = detect_line_ending(body);
-    let lf_body = body.replace("\r\n", "\n");
+    let updated = apply_atomic_edits(&raw_content, &args.edits, &args.path)
+        .map_err(|err| map_text_edit_error(&err))?;
 
-    let mut spans = Vec::with_capacity(args.edits.len());
-    for (idx, op) in args.edits.iter().enumerate() {
-        let matched = match_edit_op(&lf_body, op, &args.path, idx)?;
-        spans.extend(matched);
-    }
     let count = args.edits.len();
     let summary = format!("Applied {count} edit(s) in {}", args.path);
-
-    spans.sort_unstable_by_key(|span| (span.start, span.end));
-    for pair in spans.windows(2) {
-        if pair[1].start < pair[0].end {
-            return Err(ToolError::PreconditionFailed(format!(
-                "edits overlap in '{}'",
-                args.path
-            )));
-        }
-    }
-
-    let mut updated_lf = lf_body.clone();
-    for span in spans.iter().rev() {
-        updated_lf.replace_range(span.start..span.end, &span.new_text);
-    }
-
-    let mut updated = if eol == "\r\n" {
-        updated_lf.replace('\n', "\r\n")
-    } else {
-        updated_lf
-    };
-    if has_bom {
-        updated.insert(0, '\u{FEFF}');
-    }
-
     let display = build_diff_display(&args.path, Some(&raw_content), &updated);
 
     let pre_mode = tokio::fs::metadata(&write_path)
@@ -166,74 +118,12 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         .with_file_change(snapshot))
 }
 
-fn validate_edits(edits: &[EditOp]) -> Result<(), ToolError> {
-    if edits.is_empty() {
-        return Err(ToolError::InvalidArgs("edits must not be empty".into()));
+fn map_text_edit_error(err: &TextEditError) -> ToolError {
+    if err.is_invalid_args() {
+        ToolError::InvalidArgs(err.to_string())
+    } else {
+        ToolError::PreconditionFailed(err.to_string())
     }
-    for (idx, op) in edits.iter().enumerate() {
-        if op.old_text.is_empty() {
-            return Err(ToolError::InvalidArgs(format!(
-                "edits[{idx}].old_text must not be empty"
-            )));
-        }
-        if op.old_text == op.new_text {
-            return Err(ToolError::InvalidArgs(format!(
-                "edits[{idx}].new_text must differ from old_text"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn detect_line_ending(body: &str) -> &'static str {
-    match body.find('\n') {
-        Some(idx) if idx > 0 && body.as_bytes()[idx - 1] == b'\r' => "\r\n",
-        _ => "\n",
-    }
-}
-
-fn match_edit_op(
-    lf_body: &str,
-    op: &EditOp,
-    display_path: &str,
-    idx: usize,
-) -> Result<Vec<ResolvedSpan>, ToolError> {
-    let lf_old = op.old_text.replace("\r\n", "\n");
-    let matches: Vec<(usize, usize)> = lf_body
-        .match_indices(&lf_old)
-        .map(|(start, matched)| (start, start + matched.len()))
-        .collect();
-
-    let count = matches.len();
-    let label = format!("edits[{idx}].old_text");
-
-    if count == 0 {
-        return Err(ToolError::PreconditionFailed(format!(
-            "{label} not found in '{display_path}'"
-        )));
-    }
-    if !op.replace_all {
-        if count > 1 {
-            return Err(ToolError::PreconditionFailed(format!(
-                "{label} matched {count} times in '{display_path}'. Provide more context or set replace_all to true"
-            )));
-        }
-        if lf_body.rfind(&lf_old) != Some(matches[0].0) {
-            return Err(ToolError::PreconditionFailed(format!(
-                "{label} matched multiple overlapping occurrences in '{display_path}'. Provide more context or set replace_all to true"
-            )));
-        }
-    }
-
-    let lf_new = op.new_text.replace("\r\n", "\n");
-    Ok(matches
-        .into_iter()
-        .map(|(start, end)| ResolvedSpan {
-            start,
-            end,
-            new_text: lf_new.clone(),
-        })
-        .collect())
 }
 
 #[cfg(test)]

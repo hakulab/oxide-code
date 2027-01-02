@@ -8,6 +8,7 @@ pub mod prompt;
 pub mod sandbox;
 mod serde_util;
 pub mod session;
+pub mod text_edit;
 pub mod tui;
 
 #[cfg(test)]

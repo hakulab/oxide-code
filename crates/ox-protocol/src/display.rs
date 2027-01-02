@@ -7,6 +7,7 @@ use std::path::Path;
 use anstyle_parse::{Parser, Perform, Utf8Parser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use similar::{ChangeTag, DiffTag, TextDiff};
 
 /// Maximum number of blocks retained in a [`ToolDisplay`] after clamping.
 pub const MAX_DISPLAY_BLOCKS: usize = 64;
@@ -29,6 +30,8 @@ pub const MAX_DIFF_TEXT_BYTES: usize = 1024 * 1024;
 
 /// Maximum Unicode scalar values retained in single-line display summaries and previews.
 pub const MAX_SUMMARY_CHARS: usize = 120;
+
+const DIFF_CONTEXT_LINES: usize = 3;
 
 /// Structured presentation metadata returned alongside a tool's model-facing text output.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -479,6 +482,90 @@ pub fn lang_from_path(path: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
+/// Builds a [`ToolDisplay`] for a file diff with structured text, counts, and clamped unified diff.
+pub fn build_diff_display(path: &str, old_text: Option<&str>, new_text: &str) -> ToolDisplay {
+    let (block, additions, deletions) = compute_diff_block(path, old_text, new_text);
+    ToolDisplay::default()
+        .with_summary(path.to_owned())
+        .with_preview(format!("+{additions} -{deletions}"))
+        .with_block(block)
+}
+
+/// Builds a [`DisplayBlock::Diff`] with structured `old_text` / `new_text`, 1-indexed `start_line`,
+/// line counts, and clamped unified diff text.
+///
+/// Omits both `old_text` and `new_text` when their combined byte length exceeds
+/// [`MAX_DIFF_TEXT_BYTES`], preserving the lossless contract without truncating file snapshots.
+pub fn build_diff_block(path: &str, old_text: Option<&str>, new_text: &str) -> DisplayBlock {
+    compute_diff_block(path, old_text, new_text).0
+}
+
+fn compute_diff_block(
+    path: &str,
+    old_text: Option<&str>,
+    new_text: &str,
+) -> (DisplayBlock, usize, usize) {
+    let diff_old = normalize_for_diff(old_text.unwrap_or_default());
+    let diff_new = normalize_for_diff(new_text);
+    let diff = TextDiff::from_lines(diff_old.as_ref(), diff_new.as_ref());
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            ChangeTag::Insert => additions += 1,
+            ChangeTag::Delete => deletions += 1,
+            ChangeTag::Equal => {}
+        }
+    }
+
+    let max_line = diff.new_len().max(1);
+    let start_line = diff
+        .ops()
+        .iter()
+        .find(|op| op.tag() != DiffTag::Equal)
+        .map(|op| (op.new_range().start + 1).min(max_line));
+
+    let raw_diff = diff
+        .unified_diff()
+        .context_radius(DIFF_CONTEXT_LINES)
+        .to_string();
+    let (content, truncated, omitted_lines) = truncate_display_text(
+        raw_diff.trim_end_matches('\n'),
+        MAX_DISPLAY_LINES,
+        MAX_DISPLAY_BYTES,
+    );
+
+    let total_text_bytes = old_text.map_or(0, str::len).saturating_add(new_text.len());
+    let (stored_old, stored_new) = if total_text_bytes > MAX_DIFF_TEXT_BYTES {
+        (None, None)
+    } else {
+        (old_text.map(str::to_owned), Some(new_text.to_owned()))
+    };
+
+    let block = DisplayBlock::Diff {
+        path: Some(path.to_owned()),
+        lang: lang_from_path(path),
+        start_line,
+        additions: Some(additions),
+        deletions: Some(deletions),
+        old_text: stored_old,
+        new_text: stored_new,
+        content,
+        truncated,
+        omitted_lines,
+    };
+    (block, additions, deletions)
+}
+
+fn normalize_for_diff(text: &str) -> Cow<'_, str> {
+    let stripped = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    if stripped.contains("\r\n") {
+        Cow::Owned(stripped.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(stripped)
+    }
+}
+
 fn clamp_block(block: DisplayBlock) -> DisplayBlock {
     match block {
         DisplayBlock::Code {
@@ -624,8 +711,8 @@ mod tests {
 
     use super::{
         DisplayBlock, DisplayField, MAX_DIFF_TEXT_BYTES, MAX_DISPLAY_BLOCKS, MAX_DISPLAY_BYTES,
-        MAX_DISPLAY_FIELDS, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS, ToolDisplay,
-        extract_display_summary, lang_from_path, sanitize_single_line,
+        MAX_DISPLAY_FIELDS, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS, ToolDisplay, build_diff_block,
+        build_diff_display, extract_display_summary, lang_from_path, sanitize_single_line,
         sanitize_single_line_checked, strip_ansi_and_controls_with, truncate_display_text,
     };
 
@@ -890,6 +977,140 @@ mod tests {
         assert_eq!(lang_from_path("archive.tar.GZ"), Some("gz".into()));
         assert_eq!(lang_from_path("Makefile"), None);
         assert_eq!(lang_from_path(".gitignore"), None);
+    }
+
+    #[test]
+    fn build_diff_block_populates_structured_fields_for_edit_create_and_delete() {
+        let edit_block = build_diff_block(
+            "src/lib.rs",
+            Some("line1\nold\nline3\n"),
+            "line1\nnew\nline3\n",
+        );
+        assert!(matches!(
+            edit_block,
+            DisplayBlock::Diff {
+                path: Some(ref p),
+                lang: Some(ref l),
+                start_line: Some(2),
+                additions: Some(1),
+                deletions: Some(1),
+                old_text: Some(ref old),
+                new_text: Some(ref new),
+                ..
+            } if p == "src/lib.rs"
+                && l == "rs"
+                && old == "line1\nold\nline3\n"
+                && new == "line1\nnew\nline3\n"
+        ));
+
+        let create_block = build_diff_block("new.txt", None, "alpha\nbeta\n");
+        assert!(matches!(
+            create_block,
+            DisplayBlock::Diff {
+                start_line: Some(1),
+                additions: Some(2),
+                deletions: Some(0),
+                old_text: None,
+                new_text: Some(ref new),
+                ..
+            } if new == "alpha\nbeta\n"
+        ));
+
+        let delete_block = build_diff_block("gone.txt", Some("a\nb\n"), "");
+        assert!(matches!(
+            delete_block,
+            DisplayBlock::Diff {
+                start_line: Some(1),
+                additions: Some(0),
+                deletions: Some(2),
+                old_text: Some(ref old),
+                new_text: Some(ref new),
+                ..
+            } if old == "a\nb\n" && new.is_empty()
+        ));
+
+        let trailing_delete = build_diff_block("trim.txt", Some("a\nb\nc\n"), "a\nb\n");
+        assert!(matches!(
+            trailing_delete,
+            DisplayBlock::Diff {
+                start_line: Some(2),
+                additions: Some(0),
+                deletions: Some(1),
+                ..
+            }
+        ));
+
+        let noop_block = build_diff_block("same.txt", Some("a\nb\n"), "a\nb\n");
+        assert!(matches!(
+            noop_block,
+            DisplayBlock::Diff {
+                start_line: None,
+                additions: Some(0),
+                deletions: Some(0),
+                ref content,
+                ..
+            } if content.is_empty()
+        ));
+    }
+
+    #[test]
+    fn build_diff_block_normalizes_bom_crlf_caps_snapshots_and_builds_display() {
+        let bom_crlf = build_diff_block(
+            "win.txt",
+            Some("\u{FEFF}hello\r\nworld\r\n"),
+            "\u{FEFF}hi\r\nworld\r\n",
+        );
+        assert!(matches!(
+            bom_crlf,
+            DisplayBlock::Diff {
+                start_line: Some(1),
+                additions: Some(1),
+                deletions: Some(1),
+                old_text: Some(ref old),
+                new_text: Some(ref new),
+                ref content,
+                ..
+            } if old == "\u{FEFF}hello\r\nworld\r\n"
+                && new == "\u{FEFF}hi\r\nworld\r\n"
+                && content.contains("-hello")
+                && content.contains("+hi")
+                && !content.contains('\u{FEFF}')
+                && !content.contains('\r')
+        ));
+
+        let huge = "x".repeat(MAX_DIFF_TEXT_BYTES + 1);
+        let capped_block = build_diff_block("huge.txt", None, &huge);
+        assert!(matches!(
+            capped_block,
+            DisplayBlock::Diff {
+                start_line: Some(1),
+                old_text: None,
+                new_text: None,
+                ..
+            }
+        ));
+
+        let half_over = "a".repeat(MAX_DIFF_TEXT_BYTES / 2 + 1);
+        let half_over_new = "b".repeat(MAX_DIFF_TEXT_BYTES / 2 + 1);
+        let split_capped = build_diff_block("split.txt", Some(&half_over), &half_over_new);
+        assert!(matches!(
+            split_capped,
+            DisplayBlock::Diff {
+                start_line: Some(1),
+                old_text: None,
+                new_text: None,
+                ..
+            }
+        ));
+
+        let display = build_diff_display(
+            "src/lib.rs",
+            Some("line1\nold\nline3\n"),
+            "line1\nnew\nline3\n",
+        );
+        assert_eq!(display.summary.as_deref(), Some("src/lib.rs"));
+        assert_eq!(display.preview.as_deref(), Some("+1 -1"));
+        assert_eq!(display.blocks.len(), 1);
     }
 
     #[test]
