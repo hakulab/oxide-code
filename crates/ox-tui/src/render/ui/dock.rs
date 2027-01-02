@@ -727,7 +727,8 @@ pub(super) fn begin_dock_pane_header(
     };
     let mut spans = Vec::new();
     let prefix_w = if busy {
-        let prefix = format!("{} ", config.glyphs.spinner_frame(app.spinner_tick()));
+        let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+        let prefix = format!("{spinner} ");
         let w = prefix.width();
         spans.push(Span::styled(prefix, ctx.theme.tool.running));
         w

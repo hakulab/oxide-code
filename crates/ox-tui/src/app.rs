@@ -1500,6 +1500,19 @@ impl App {
         self.flush_ui_state();
     }
 
+    pub(crate) fn ensure_pane_loaded(&mut self, pane: PaneKind) -> Option<AppAction> {
+        match pane {
+            PaneKind::Diff if self.diff_pane.snapshot.is_none() => {
+                Some(self.request_diff_refresh(false))
+            }
+            PaneKind::SideChat if self.side_chat.is_none() => Some(AppAction::OpenSideChat {
+                topic: None,
+                session_id: None,
+            }),
+            PaneKind::Agents | PaneKind::Diff | PaneKind::SideChat => None,
+        }
+    }
+
     /// Scroll offset in lines from the bottom (`0` = bottom).
     pub fn scroll(&self) -> u16 {
         self.active_session().transcript.scroll.offset()

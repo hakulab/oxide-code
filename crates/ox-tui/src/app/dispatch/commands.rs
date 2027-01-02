@@ -536,18 +536,7 @@ impl App {
                 self.dock.move_pane(pane, slot);
                 self.set_normal_focus(NormalFocus::Dock(slot));
                 self.flush_ui_state();
-                match pane {
-                    PaneKind::Diff if self.diff_pane.snapshot.is_none() => {
-                        Some(self.request_diff_refresh(false))
-                    }
-                    PaneKind::SideChat if self.side_chat.is_none() => {
-                        Some(AppAction::OpenSideChat {
-                            topic: None,
-                            session_id: None,
-                        })
-                    }
-                    PaneKind::Agents | PaneKind::Diff | PaneKind::SideChat => None,
-                }
+                self.ensure_pane_loaded(pane)
             }
             LayoutCmd::Toggle(LayoutToggleTarget::Slot(slot)) => {
                 let fallback = [PaneKind::Agents, PaneKind::Diff]
@@ -559,18 +548,10 @@ impl App {
                 }
                 self.flush_ui_state();
                 if opened {
-                    match self.dock.slot(slot).active {
-                        Some(PaneKind::Diff) if self.diff_pane.snapshot.is_none() => {
-                            Some(self.request_diff_refresh(false))
-                        }
-                        Some(PaneKind::SideChat) if self.side_chat.is_none() => {
-                            Some(AppAction::OpenSideChat {
-                                topic: None,
-                                session_id: None,
-                            })
-                        }
-                        _ => None,
-                    }
+                    self.dock
+                        .slot(slot)
+                        .active
+                        .and_then(|pane| self.ensure_pane_loaded(pane))
                 } else {
                     None
                 }

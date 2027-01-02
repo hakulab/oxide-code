@@ -991,19 +991,7 @@ impl App {
             if self.dock.activate_tab(slot, pane) {
                 self.set_normal_focus(NormalFocus::Dock(slot));
                 self.flush_ui_state();
-                let action = match pane {
-                    PaneKind::SideChat if self.side_chat.is_none() => {
-                        Some(AppAction::OpenSideChat {
-                            topic: None,
-                            session_id: None,
-                        })
-                    }
-                    PaneKind::Diff if self.diff_pane.snapshot.is_none() => {
-                        Some(self.request_diff_refresh(false))
-                    }
-                    PaneKind::Agents | PaneKind::SideChat | PaneKind::Diff => None,
-                };
-                return DockClickOutcome::Handled(action);
+                return DockClickOutcome::Handled(self.ensure_pane_loaded(pane));
             }
             return DockClickOutcome::Handled(None);
         }

@@ -657,6 +657,7 @@ mod tests {
                 (bottom_div.x + 2, bottom_div.y - 20),
             ),
         ] {
+            let before = app.dock().slot(slot).ratio;
             let down = MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: start.0,
@@ -684,6 +685,7 @@ mod tests {
                 app.handle_mouse_at(up, t0 + Duration::from_millis(20)),
                 None
             );
+            assert!(app.dock().slot(slot).ratio > before);
             assert!(app.dock().slot(slot).ratio <= slot.max_ratio() + 1e-4);
         }
 
