@@ -5,7 +5,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -970,4 +970,67 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
 #[cfg(test)]
 pub(crate) fn test_manifest(name: &str) -> PluginManifest {
     PluginManifest::new(name, "0.1.0")
+}
+
+/// Installs a process-wide no-op `tracing` subscriber that reports all callsites enabled.
+///
+/// Without a global subscriber, attaching a single scoped subscriber sets `EXISTS = true` while
+/// leaving `tracing-core`'s `has_just_one` cache shortcut active, allowing a parallel test's
+/// `&NONE` dispatcher to cache `INTEREST_NEVER` globally and silence scoped subscribers.
+pub fn ensure_global_tracing_enabled() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        _ = tracing::subscriber::set_global_default(RecordingSubscriber(None));
+    });
+}
+
+/// Scoped `tracing` subscriber that records formatted event `message` fields.
+pub struct RecordingSubscriber(Option<Arc<Mutex<Vec<String>>>>);
+
+impl RecordingSubscriber {
+    /// Creates a recording subscriber and its shared message buffer, installing a global no-op
+    /// subscriber first so parallel tests cannot poison callsite interest caches.
+    #[must_use]
+    pub fn new() -> (Self, Arc<Mutex<Vec<String>>>) {
+        ensure_global_tracing_enabled();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        (Self(Some(Arc::clone(&events))), events)
+    }
+}
+
+impl tracing::Subscriber for RecordingSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct MessageVisitor(String);
+        impl tracing::field::Visit for MessageVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let Some(events) = &self.0 else {
+            return;
+        };
+        let mut visitor = MessageVisitor(String::new());
+        event.record(&mut visitor);
+        if !visitor.0.is_empty() {
+            events.lock().expect("lock events").push(visitor.0);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
 }

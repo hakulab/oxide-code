@@ -877,6 +877,7 @@ mod tests {
         PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, anchor_relative_program,
         forward_stderr_lines,
     };
+    use crate::test_support::ensure_global_tracing_enabled;
 
     #[tokio::test]
     async fn forward_stderr_lines_logs_info_skips_blank_lines_and_bounds_tail() {
@@ -1361,6 +1362,7 @@ mod tests {
 
     impl CaptureSubscriber {
         fn new() -> (Self, Arc<Mutex<Vec<RecordedEvent>>>, Arc<Notify>) {
+            ensure_global_tracing_enabled();
             let events = Arc::new(Mutex::new(Vec::new()));
             let notify = Arc::new(Notify::new());
             (
