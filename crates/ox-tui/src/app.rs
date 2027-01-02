@@ -129,10 +129,11 @@ pub(crate) const BUSY_COMMAND_NOTICE_KEY: &str = "command.busy";
 const COMPACT_QUEUED_NOTICE_KEY: &str = "compact.queued";
 const MAX_RECENT_SESSIONS: usize = 3;
 
-static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);
+static BUILTIN_CATALOG: LazyLock<Arc<ModelCatalog>> =
+    LazyLock::new(|| Arc::new(ModelCatalog::builtin()));
 
 pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
-    &BUILTIN_CATALOG
+    BUILTIN_CATALOG.as_ref()
 }
 
 #[derive(Debug)]
@@ -1169,10 +1170,22 @@ impl App {
 
     /// Returns the attached resolver's [`ModelCatalog`], falling back to the built-in catalog.
     #[must_use]
-    pub fn model_catalog(&self) -> &ModelCatalog {
+    pub fn model_catalog(&self) -> Arc<ModelCatalog> {
         self.model_resolver
             .as_ref()
-            .map_or(&*BUILTIN_CATALOG, |slot| slot.0.catalog())
+            .map_or_else(|| Arc::clone(&BUILTIN_CATALOG), |slot| slot.0.catalog())
+    }
+
+    pub fn apply_catalog_metadata(&mut self, metadata: &ox_core::catalog::ResolvedModelMetadata) {
+        let session = self.active_session_mut();
+        session
+            .meta
+            .model_display_name
+            .clone_from(&metadata.display_name);
+        session.meta.reasoning_effort = metadata.reasoning_effort;
+        session.usage.context_window = metadata.context_window;
+        session.usage.model_pricing = metadata.pricing;
+        self.sync_live_overlay();
     }
 
     pub fn apply_model_switch(

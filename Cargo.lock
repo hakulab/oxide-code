@@ -2166,6 +2166,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-catalog"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "indoc",
+ "jiff",
+ "ox-jsonrpc",
+ "ox-protocol",
+ "ox-sys",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.31",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "wiremock",
+]
+
+[[package]]
 name = "ox-plugin-compaction"
 version = "0.4.2"
 dependencies = [

@@ -34,7 +34,7 @@ pub enum CatalogError {
         source: toml::de::Error,
     },
     /// A catalog entry or model config referenced an unknown `extends` base model.
-    #[error("{}", format_unknown_base_error(.path.as_deref(), .id, .extends))]
+    #[error("{}", format_unknown_base_error(.path.as_deref(), .id, .extends, *.cache_missing))]
     UnknownBaseModel {
         /// Path to the catalog file, when loaded from disk.
         path: Option<PathBuf>,
@@ -42,6 +42,8 @@ pub enum CatalogError {
         id: String,
         /// Unresolved base model identifier.
         extends: String,
+        /// Whether the synced catalog cache path was configured but missing on disk.
+        cache_missing: bool,
     },
     /// A standalone catalog entry omitted required fields and had no base model to inherit from.
     #[error("{}", format_incomplete_model_error(.path.as_deref(), .id, .missing))]
@@ -62,14 +64,24 @@ fn format_toml_error(path: Option<&Path>, source: &toml::de::Error) -> String {
     }
 }
 
-fn format_unknown_base_error(path: Option<&Path>, id: &str, extends: &str) -> String {
-    match path {
+fn format_unknown_base_error(
+    path: Option<&Path>,
+    id: &str,
+    extends: &str,
+    cache_missing: bool,
+) -> String {
+    let mut message = match path {
         Some(path) => {
             let path = path.display();
             format!("model `{id}` in {path} extends unknown base model `{extends}`")
         }
         None => format!("model `{id}` extends unknown base model `{extends}`"),
+    };
+    if cache_missing {
+        message
+            .push_str(". Synced model catalog cache not found. Run `/models sync` to populate it");
     }
+    message
 }
 
 fn format_incomplete_model_error(
@@ -330,10 +342,22 @@ struct RawCatalog {
     models: Vec<RawCatalogModel>,
 }
 
+/// Optional filesystem paths for layered [`ModelCatalog`] loading.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CatalogSources {
+    /// Synced catalog cache file (`$XDG_CACHE_HOME/ox/catalog/models.toml`).
+    pub cache_path: Option<PathBuf>,
+    /// User override catalog file (`$XDG_CONFIG_HOME/ox/models.toml`).
+    pub user_path: Option<PathBuf>,
+    /// Trusted project override catalog file (`.ox/models.toml`).
+    pub project_path: Option<PathBuf>,
+}
+
 /// Collection of [`CatalogModel`] entries keyed by model identifier.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ModelCatalog {
     models: BTreeMap<String, CatalogModel>,
+    cache_missing: bool,
 }
 
 impl ModelCatalog {
@@ -407,6 +431,7 @@ impl ModelCatalog {
                     path: source_path.map(Path::to_path_buf),
                     id: overlay.id.clone(),
                     extends: extends.to_owned(),
+                    cache_missing: self.cache_missing,
                 });
         }
 
@@ -450,6 +475,39 @@ impl ModelCatalog {
         })
     }
 
+    /// Loads the built-in catalog merged with optional cache, user, and project override files in
+    /// ascending precedence: built-in -> cache -> user -> project.
+    ///
+    /// Missing files are ignored. When `sources.cache_path` is set and missing on disk, subsequent
+    /// [`CatalogError::UnknownBaseModel`] errors include a hint to run `/models sync`.
+    pub fn load_layers(sources: &CatalogSources) -> Result<Self, CatalogError> {
+        let mut catalog = Self::builtin();
+        if let Some(cache_path) = sources.cache_path.as_deref() {
+            match read_optional(cache_path).map_err(|source| CatalogError::Io {
+                path: cache_path.to_path_buf(),
+                source,
+            })? {
+                Some(raw) => catalog.apply_toml_with_path(&raw, Some(cache_path))?,
+                None => catalog.cache_missing = true,
+            }
+        }
+        for path in [
+            sources.user_path.as_deref(),
+            sources.project_path.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(raw) = read_optional(path).map_err(|source| CatalogError::Io {
+                path: path.to_path_buf(),
+                source,
+            })? {
+                catalog.apply_toml_with_path(&raw, Some(path))?;
+            }
+        }
+        Ok(catalog)
+    }
+
     /// Loads the built-in catalog merged with explicit optional user and project override files.
     ///
     /// Missing files are ignored. Project entries take precedence over user entries, which take
@@ -459,16 +517,11 @@ impl ModelCatalog {
         user_path: Option<&Path>,
         project_path: Option<&Path>,
     ) -> Result<Self, CatalogError> {
-        let mut catalog = Self::builtin();
-        for path in [user_path, project_path].into_iter().flatten() {
-            if let Some(raw) = read_optional(path).map_err(|source| CatalogError::Io {
-                path: path.to_path_buf(),
-                source,
-            })? {
-                catalog.apply_toml_with_path(&raw, Some(path))?;
-            }
-        }
-        Ok(catalog)
+        Self::load_layers(&CatalogSources {
+            cache_path: None,
+            user_path: user_path.map(Path::to_path_buf),
+            project_path: project_path.map(Path::to_path_buf),
+        })
     }
 
     /// Validates that every explicit `extends` target declared in `[models.<key>]` resolves in
@@ -485,6 +538,7 @@ impl ModelCatalog {
                     path: None,
                     id: model_cfg.model.clone(),
                     extends: extends.to_owned(),
+                    cache_missing: self.cache_missing,
                 });
             }
         }
@@ -1020,8 +1074,10 @@ mod tests {
                 path: Some(path),
                 id,
                 extends,
+                cache_missing: false,
             } if path == &unknown_base_path && id == "custom-alias" && extends == "nonexistent-base"
         ));
+        assert!(!unknown_err.to_string().contains("/models sync"));
 
         std::fs::write(
             &incomplete_path,
@@ -1137,8 +1193,134 @@ mod tests {
                 path: None,
                 id,
                 extends,
+                cache_missing: false,
             } if id == "broken-wire" && extends == "missing-base"
         ));
+    }
+
+    #[test]
+    fn load_layers_applies_four_layer_precedence() {
+        let dir = TempDir::new().unwrap();
+        let cache_path = dir.path().join("cache.toml");
+        let user_path = dir.path().join("user.toml");
+        let project_path = dir.path().join("project.toml");
+
+        std::fs::write(
+            &cache_path,
+            indoc! {r#"
+                [[models]]
+                id = "acme-pro-1"
+                name = "Acme Pro (cache)"
+                provider_wire = "openai"
+                context_window = 100000
+                max_output_tokens = 8192
+            "#},
+        )
+        .unwrap();
+        std::fs::write(
+            &user_path,
+            indoc! {r#"
+                [[models]]
+                id = "acme-pro-1"
+                context_window = 200000
+
+                [[models]]
+                id = "acme-user-alias"
+                extends = "acme-pro-1"
+                max_output_tokens = 16384
+            "#},
+        )
+        .unwrap();
+        std::fs::write(
+            &project_path,
+            indoc! {r#"
+                [[models]]
+                id = "acme-pro-1"
+                name = "Acme Pro (project)"
+            "#},
+        )
+        .unwrap();
+
+        let catalog = ModelCatalog::load_layers(&CatalogSources {
+            cache_path: Some(cache_path),
+            user_path: Some(user_path),
+            project_path: Some(project_path),
+        })
+        .unwrap();
+
+        let pro = catalog.get("acme-pro-1").unwrap();
+        assert_eq!(pro.display_name(), "Acme Pro (project)");
+        assert_eq!(pro.context_window, 200_000);
+        assert_eq!(pro.max_output_tokens, 8_192);
+
+        let alias = catalog.get("acme-user-alias").unwrap();
+        assert_eq!(alias.context_window, 200_000);
+        assert_eq!(alias.max_output_tokens, 16_384);
+    }
+
+    #[test]
+    fn load_layers_adds_sync_hint_when_cache_is_missing() {
+        let dir = TempDir::new().unwrap();
+        let missing_cache = dir.path().join("missing-cache.toml");
+        let user_extends_path = dir.path().join("user-extends.toml");
+        std::fs::write(
+            &user_extends_path,
+            indoc! {r#"
+                [[models]]
+                id = "acme-user-alias"
+                extends = "acme-pro-1"
+                max_output_tokens = 16384
+            "#},
+        )
+        .unwrap();
+        let err = ModelCatalog::load_layers(&CatalogSources {
+            cache_path: Some(missing_cache.clone()),
+            user_path: Some(user_extends_path),
+            project_path: None,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            &err,
+            CatalogError::UnknownBaseModel {
+                cache_missing: true,
+                ..
+            }
+        ));
+        assert!(
+            err.to_string().contains(
+                "Synced model catalog cache not found. Run `/models sync` to populate it"
+            )
+        );
+
+        let missing_catalog = ModelCatalog::load_layers(&CatalogSources {
+            cache_path: Some(missing_cache),
+            user_path: None,
+            project_path: None,
+        })
+        .unwrap();
+        let bad_models = BTreeMap::from([(
+            "broken".to_owned(),
+            ModelConfig {
+                provider: "primary".to_owned(),
+                model: "acme-derived".to_owned(),
+                extends: Some("acme-pro-1".to_owned()),
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                pricing: None,
+            },
+        )]);
+        let validate_err = missing_catalog
+            .validate_model_configs(&bad_models)
+            .unwrap_err();
+        assert!(matches!(
+            &validate_err,
+            CatalogError::UnknownBaseModel {
+                cache_missing: true,
+                ..
+            }
+        ));
+        assert!(validate_err.to_string().contains("/models sync"));
     }
 
     #[test]

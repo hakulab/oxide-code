@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS};
-use ox_core::catalog::{CatalogModel, ModelCatalog, ModelPricing};
+use ox_core::catalog::{CatalogModel, CatalogSources, ModelCatalog, ModelPricing};
 use ox_core::client::{AuthPluginRegistry, ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
@@ -21,6 +21,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
+const CATALOG_DIR_NAME: &str = "catalog";
 const MODELS_FILENAME: &str = "models.toml";
 
 #[derive(Debug)]
@@ -110,6 +111,7 @@ pub(crate) struct SubagentRuntimeConfig {
     pub(crate) profiles: BTreeMap<String, AgentProfile>,
     pub(crate) active_provider: Option<String>,
     pub(crate) catalog: ModelCatalog,
+    pub(crate) catalog_sources: CatalogSources,
 }
 
 impl SubagentRuntimeConfig {
@@ -228,6 +230,7 @@ impl ResolvedRuntime {
                 self.subagent.profiles.clone(),
                 self.subagent.catalog.clone(),
             )
+            .with_catalog_sources(self.subagent.catalog_sources.clone())
             .with_auth_registry(self.auth_registry.clone()),
         )
     }
@@ -254,6 +257,7 @@ impl ResolvedRuntime {
             default_target,
             self.subagent.profiles.clone(),
             self.subagent.catalog.clone(),
+            self.subagent.catalog_sources.clone(),
         )
     }
 
@@ -263,6 +267,7 @@ impl ResolvedRuntime {
         default_target: ResolvedModelTarget,
         profiles: BTreeMap<String, AgentProfile>,
         catalog: ModelCatalog,
+        catalog_sources: CatalogSources,
     ) -> Arc<ConfigModelResolver> {
         Arc::new(
             ConfigModelResolver::new(
@@ -274,6 +279,7 @@ impl ResolvedRuntime {
                 profiles,
                 catalog,
             )
+            .with_catalog_sources(catalog_sources)
             .with_default_model_key(self.model.config_key.clone())
             .with_auth_registry(self.auth_registry.clone()),
         )
@@ -313,12 +319,12 @@ pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
 pub(crate) fn load_session_model_catalog(
     project_root: Option<&Path>,
     models: &BTreeMap<String, ModelConfig>,
-) -> Result<ModelCatalog> {
+) -> Result<(ModelCatalog, CatalogSources)> {
     let user_path =
         ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
-    let catalog = load_model_catalog(user_path.as_deref(), project_root)?;
+    let (catalog, sources) = load_model_catalog(user_path.as_deref(), project_root)?;
     catalog.validate_model_configs(models)?;
-    Ok(catalog)
+    Ok((catalog, sources))
 }
 
 pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
@@ -327,7 +333,7 @@ pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
 
 pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
     let user_catalog_path = user_catalog_path_from_config(lookup.default_config_path.as_deref());
-    let catalog = load_model_catalog(user_catalog_path.as_deref(), lookup.project_root)?;
+    let (catalog, sources) = load_model_catalog(user_catalog_path.as_deref(), lookup.project_root)?;
     let bundled_dirs = lookup
         .bundled_package_dirs
         .take()
@@ -340,7 +346,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     )
     .await?;
     if let Some(path) = path {
-        return resolve_runtime_from_config(fallback_loaded, &path, lookup, catalog);
+        return resolve_runtime_from_config(fallback_loaded, &path, lookup, catalog, sources);
     }
 
     let tui = resolve_tui_from_loaded(&mut fallback_loaded, None);
@@ -400,6 +406,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             base_profiles,
             profiles,
             catalog,
+            catalog_sources: sources,
             ..SubagentRuntimeConfig::default()
         },
         auth_registry: AuthPluginRegistry::new(),
@@ -437,6 +444,7 @@ fn resolve_runtime_from_config(
     path: &Path,
     lookup: ProviderLookup<'_>,
     catalog: ModelCatalog,
+    catalog_sources: CatalogSources,
 ) -> Result<ResolvedRuntime> {
     let tui = resolve_tui_from_loaded(&mut loaded, Some(path));
     let extensions = WorkspaceExtensions::take_from(&mut loaded, Some(path))?;
@@ -516,6 +524,7 @@ fn resolve_runtime_from_config(
             profiles,
             active_provider: Some(active_provider),
             catalog,
+            catalog_sources,
         },
         auth_registry: AuthPluginRegistry::new(),
     })
@@ -687,15 +696,32 @@ pub(crate) fn resolve_config_source(
     }
 }
 
+pub(crate) fn cache_catalog_path() -> Option<PathBuf> {
+    ox_sys::xdg::cache_home().map(|dir| {
+        dir.join(CONFIG_DIR_NAME)
+            .join(CATALOG_DIR_NAME)
+            .join(MODELS_FILENAME)
+    })
+}
+
+pub(crate) fn catalog_sources(
+    user_catalog_path: Option<&Path>,
+    project_root: Option<&Path>,
+) -> CatalogSources {
+    CatalogSources {
+        cache_path: cache_catalog_path(),
+        user_path: user_catalog_path.map(Path::to_path_buf),
+        project_path: project_catalog_path(project_root),
+    }
+}
+
 pub(crate) fn load_model_catalog(
     user_catalog_path: Option<&Path>,
     project_root: Option<&Path>,
-) -> Result<ModelCatalog> {
-    let project_path = project_catalog_path(project_root);
-    Ok(ModelCatalog::load_from(
-        user_catalog_path,
-        project_path.as_deref(),
-    )?)
+) -> Result<(ModelCatalog, CatalogSources)> {
+    let sources = catalog_sources(user_catalog_path, project_root);
+    let catalog = ModelCatalog::load_layers(&sources)?;
+    Ok((catalog, sources))
 }
 
 pub(crate) fn user_catalog_path_from_config(config_path: Option<&Path>) -> Option<PathBuf> {

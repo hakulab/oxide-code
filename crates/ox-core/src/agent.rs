@@ -1053,17 +1053,35 @@ impl Agent {
     /// clearing any attached [`AttachmentResolver`] to match `target.catalog_model` and refreshing
     /// the system prompt when the wire model identifier changes.
     pub fn apply_model_target(&mut self, target: &ResolvedModelTarget) {
-        let resolver = self.runtime.attachments_config.as_ref().and_then(|config| {
+        let resolver = self.rebuild_attachment_resolver(target.catalog_model.clone());
+        self.apply_model_target_with_resolver(target, resolver);
+    }
+
+    /// Updates active model metadata from a reloaded catalog without changing the wire or model
+    /// identifier, rebuilding any attached [`AttachmentResolver`] to match `metadata.catalog_model`.
+    pub fn refresh_catalog_metadata(&mut self, metadata: &crate::catalog::ResolvedModelMetadata) {
+        self.config.pricing = metadata.pricing;
+        self.config.context_window = metadata.context_window;
+        self.config.max_output_tokens = metadata.max_output_tokens;
+        self.config.reasoning_effort = metadata.reasoning_effort;
+        self.runtime.attachment_resolver =
+            self.rebuild_attachment_resolver(metadata.catalog_model.clone());
+    }
+
+    fn rebuild_attachment_resolver(
+        &self,
+        catalog_model: Option<crate::catalog::CatalogModel>,
+    ) -> Option<Arc<AttachmentResolver>> {
+        self.runtime.attachments_config.as_ref().and_then(|config| {
             let plugins = self.runtime.plugins.clone().or_else(|| {
                 self.runtime
                     .attachment_resolver
                     .as_ref()
                     .and_then(|resolver| resolver.plugins().cloned())
             });
-            AttachmentResolver::from_optional_model(config.clone(), target.catalog_model.clone())
+            AttachmentResolver::from_optional_model(config.clone(), catalog_model)
                 .map(|resolver| Arc::new(resolver.with_optional_plugins(plugins)))
-        });
-        self.apply_model_target_with_resolver(target, resolver);
+        })
     }
 
     pub(crate) fn apply_model_target_with_resolver(

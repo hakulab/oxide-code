@@ -25,8 +25,8 @@ use ox_core::plugin::{AuthLoginResult, PluginClient};
 use ox_core::prompt::PromptSection;
 use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::{
-    AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
-    SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
+    AgentSpawner, ConfigModelResolver, ForkedSession, ModelResolver as _, ResolvedModelTarget,
+    SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
 };
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
 use ratatui::Terminal;
@@ -477,6 +477,8 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn sync_context_metadata(&self, _app: &mut App) {}
 
+    fn refresh_catalog_if_changed(&mut self, _app: &mut App) {}
+
     fn has_permission_classifier(&self) -> bool {
         false
     }
@@ -527,6 +529,25 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         detach: DetachHandle,
         prompt_origin: SteeringOrigin,
     ) -> AgentEventStream {
+        if let Some(resolver) = &self.model_resolver {
+            match resolver.reload_catalog_if_changed() {
+                Ok(true) => {
+                    let model_key = resolver
+                        .default_model_summary()
+                        .and_then(|summary| summary.model_key);
+                    let metadata = resolver.resolve_active_metadata(
+                        model_key.as_deref(),
+                        &self.agent.config().model,
+                        self.agent.config().reasoning_effort,
+                    );
+                    self.agent.refresh_catalog_metadata(&metadata);
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to reload model catalog");
+                }
+            }
+        }
         self.agent.run(
             messages,
             RunOptions::default()
@@ -813,6 +834,28 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn sync_context_metadata(&self, app: &mut App) {
         sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn refresh_catalog_if_changed(&mut self, app: &mut App) {
+        let Some(resolver) = &self.model_resolver else {
+            return;
+        };
+        match resolver.reload_catalog_if_changed() {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to reload model catalog");
+                return;
+            }
+        }
+        let metadata = resolver.resolve_active_metadata(
+            app.active_model_key(),
+            &self.agent.config().model,
+            self.agent.config().reasoning_effort,
+        );
+        self.agent.refresh_catalog_metadata(&metadata);
+        app.apply_catalog_metadata(&metadata);
+        self.sync_context_metadata(app);
     }
 
     fn has_permission_classifier(&self) -> bool {

@@ -165,7 +165,9 @@ pub(in crate::runner) fn set_agent_reasoning_effort(
 ) -> Option<ReasoningEffort> {
     let entry = match resolver {
         Some(resolver) => resolver.catalog_model_for(active_model_key, &agent.config().model),
-        None => crate::app::builtin_catalog().get(&agent.config().model),
+        None => crate::app::builtin_catalog()
+            .get(&agent.config().model)
+            .cloned(),
     };
     let clamped = entry.map_or(Some(requested), |model| {
         model.clamp_reasoning_effort(requested)

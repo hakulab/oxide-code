@@ -1,12 +1,16 @@
 //! Cross-provider model and profile resolution for spawned subagents.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::SystemTime;
 
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 
 use super::SpawnError;
-use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing};
+use crate::catalog::{
+    CatalogError, CatalogModel, CatalogSources, ModelCatalog, ModelPricing, ResolvedModelMetadata,
+};
 use crate::client::{AuthPluginRegistry, ReasoningEffort, Wire, build_wire_with_auth};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
 
@@ -122,6 +126,43 @@ struct DefaultTargetState {
     provider_alias: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    exists: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: Option<&Path>) -> Self {
+        let Some(path) = path else {
+            return Self::default();
+        };
+        match std::fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            },
+            Err(_) => Self::default(),
+        }
+    }
+}
+
+fn stat_sources(sources: &CatalogSources) -> [FileStamp; 3] {
+    [
+        FileStamp::of(sources.cache_path.as_deref()),
+        FileStamp::of(sources.user_path.as_deref()),
+        FileStamp::of(sources.project_path.as_deref()),
+    ]
+}
+
+struct CatalogState {
+    catalog: Arc<ModelCatalog>,
+    sources: Option<CatalogSources>,
+    stamps: [FileStamp; 3],
+}
+
 /// Configuration-backed [`ModelResolver`] supporting cross-provider profiles and wire caching.
 pub struct ConfigModelResolver {
     parent_wire: Arc<dyn Wire>,
@@ -130,7 +171,7 @@ pub struct ConfigModelResolver {
     providers: BTreeMap<String, ProviderConfig>,
     models: BTreeMap<String, ModelConfig>,
     profiles: BTreeMap<String, AgentProfile>,
-    catalog: ModelCatalog,
+    catalog_state: RwLock<CatalogState>,
     auth_registry: Option<AuthPluginRegistry>,
     wire_cache: Mutex<BTreeMap<String, Arc<dyn Wire>>>,
 }
@@ -157,10 +198,26 @@ impl ConfigModelResolver {
             providers,
             models,
             profiles,
-            catalog,
+            catalog_state: RwLock::new(CatalogState {
+                catalog: Arc::new(catalog),
+                sources: None,
+                stamps: [FileStamp::default(); 3],
+            }),
             auth_registry: None,
             wire_cache: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Attaches [`CatalogSources`] enabling live catalog reload when any layer file changes on
+    /// disk.
+    #[must_use]
+    pub fn with_catalog_sources(self, sources: CatalogSources) -> Self {
+        let stamps = stat_sources(&sources);
+        let mut state = write_unpoisoned(&self.catalog_state);
+        state.sources = Some(sources);
+        state.stamps = stamps;
+        drop(state);
+        self
     }
 
     /// Attaches an [`AuthPluginRegistry`] used when building wires for configured providers.
@@ -228,8 +285,8 @@ impl ConfigModelResolver {
 
     /// Returns the model catalog used for metadata lookup and reasoning effort clamping.
     #[must_use]
-    pub const fn catalog(&self) -> &ModelCatalog {
-        &self.catalog
+    pub fn catalog(&self) -> Arc<ModelCatalog> {
+        Arc::clone(&read_unpoisoned(&self.catalog_state).catalog)
     }
 
     /// Resolves the [`CatalogModel`] for an optional `[models.<key>]` entry, falling back to
@@ -239,11 +296,79 @@ impl ConfigModelResolver {
         &self,
         model_key: Option<&str>,
         wire_model: &str,
-    ) -> Option<&CatalogModel> {
+    ) -> Option<CatalogModel> {
+        let catalog = self.catalog();
         model_key
             .and_then(|key| self.models.get(key))
-            .and_then(|cfg| self.catalog.resolve_for_config(cfg))
-            .or_else(|| self.catalog.get(wire_model))
+            .and_then(|cfg| catalog.resolve_for_config(cfg))
+            .or_else(|| catalog.get(wire_model))
+            .cloned()
+    }
+
+    /// Resolves merged [`ResolvedModelMetadata`] for the active session model against the current
+    /// catalog snapshot.
+    #[must_use]
+    pub fn resolve_active_metadata(
+        &self,
+        model_key: Option<&str>,
+        wire_model: &str,
+        requested_effort: Option<ReasoningEffort>,
+    ) -> ResolvedModelMetadata {
+        let catalog = self.catalog();
+        match model_key.and_then(|key| self.models.get(key)) {
+            Some(cfg) => catalog.resolve_metadata_for_config(cfg, requested_effort),
+            None => catalog.resolve_metadata_for_id(wire_model, requested_effort),
+        }
+    }
+
+    /// Checks whether any configured catalog layer file changed on disk and reloads the catalog
+    /// when needed.
+    ///
+    /// Returns `Ok(true)` when a new catalog snapshot was loaded and swapped in, or `Ok(false)`
+    /// when no sources are configured or file stamps are unchanged. On error, leaves the previous
+    /// catalog intact.
+    pub fn reload_catalog_if_changed(&self) -> Result<bool, CatalogError> {
+        let (sources, prev_stamps) = {
+            let state = read_unpoisoned(&self.catalog_state);
+            let Some(sources) = state.sources.clone() else {
+                return Ok(false);
+            };
+            (sources, state.stamps)
+        };
+
+        let new_stamps = stat_sources(&sources);
+        if new_stamps == prev_stamps {
+            return Ok(false);
+        }
+
+        let new_catalog = Arc::new(ModelCatalog::load_layers(&sources)?);
+        {
+            let mut state = write_unpoisoned(&self.catalog_state);
+            state.catalog = Arc::clone(&new_catalog);
+            state.stamps = new_stamps;
+        }
+
+        let mut guard = write_unpoisoned(&self.default_target);
+        let metadata = match guard
+            .model_key
+            .as_deref()
+            .and_then(|key| self.models.get(key))
+        {
+            Some(cfg) => {
+                new_catalog.resolve_metadata_for_config(cfg, guard.target.reasoning_effort)
+            }
+            None => new_catalog
+                .resolve_metadata_for_id(&guard.target.model, guard.target.reasoning_effort),
+        };
+        guard.target.display_name = metadata.display_name;
+        guard.target.pricing = metadata.pricing;
+        guard.target.context_window = metadata.context_window;
+        guard.target.max_output_tokens = metadata.max_output_tokens;
+        guard.target.reasoning_effort = metadata.reasoning_effort;
+        guard.target.catalog_model = metadata.catalog_model;
+        drop(guard);
+
+        Ok(true)
     }
 
     /// Returns configured `[models.<name>]` entries in deterministic alphabetical order.
@@ -287,9 +412,7 @@ impl ConfigModelResolver {
             (guard.target.clone(), guard.model_key.clone())
         };
         if target.catalog_model.is_none() {
-            target.catalog_model = self
-                .catalog_model_for(model_key.as_deref(), &target.model)
-                .cloned();
+            target.catalog_model = self.catalog_model_for(model_key.as_deref(), &target.model);
         }
         if target.display_name.is_none() {
             target.display_name = target
@@ -338,7 +461,7 @@ impl ConfigModelResolver {
 
         let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
         let metadata = self
-            .catalog
+            .catalog()
             .resolve_metadata_for_config(model_cfg, reasoning_effort);
 
         Ok(ResolvedModelTarget {
@@ -390,7 +513,7 @@ impl ConfigModelResolver {
         reasoning_effort: Option<ReasoningEffort>,
     ) -> ResolvedModelTarget {
         let metadata = self
-            .catalog
+            .catalog()
             .resolve_metadata_for_id(wire_model, reasoning_effort);
         let (wire, provider, session_provider_alias) = {
             let guard = read_unpoisoned(&self.default_target);
@@ -433,6 +556,9 @@ impl ModelResolver for ConfigModelResolver {
         model: Option<&str>,
         reasoning_effort: Option<ReasoningEffort>,
     ) -> Result<ResolvedModelTarget, SpawnError> {
+        if let Err(err) = self.reload_catalog_if_changed() {
+            tracing::warn!(error = %err, "failed to reload model catalog");
+        }
         match (profile, model) {
             (None, None) => Ok(self.resolve_inherited_target(reasoning_effort)),
 
@@ -1041,5 +1167,80 @@ mod tests {
                 matching_configured_keys: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn reload_catalog_if_changed_reloads_on_disk_changes_and_preserves_previous_on_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cache_path = dir.path().join("models.toml");
+        let sources = crate::catalog::CatalogSources {
+            cache_path: Some(cache_path.clone()),
+            user_path: None,
+            project_path: None,
+        };
+
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: "acme-pro-1".to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: Some(ReasoningEffort::High),
+            catalog_model: None,
+            resolution: ModelResolution::Inherited,
+        };
+
+        let resolver = ConfigModelResolver::new(
+            wire,
+            Some("primary".to_owned()),
+            default_target,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ModelCatalog::load_layers(&sources).unwrap(),
+        )
+        .with_catalog_sources(sources);
+
+        assert!(!resolver.reload_catalog_if_changed().unwrap());
+        assert!(resolver.catalog().get("acme-pro-1").is_none());
+
+        std::fs::write(
+            &cache_path,
+            indoc! {r#"
+                [[models]]
+                id = "acme-pro-1"
+                name = "Acme Pro 1"
+                provider_wire = "openai"
+                context_window = 256000
+                max_output_tokens = 32768
+                supports_reasoning = true
+                supported_efforts = ["low", "medium"]
+
+                [models.pricing]
+                input = 2.0
+                output = 8.0
+            "#},
+        )
+        .unwrap();
+
+        assert!(resolver.reload_catalog_if_changed().unwrap());
+        assert!(!resolver.reload_catalog_if_changed().unwrap());
+
+        let loaded = resolver.catalog_model_for(None, "acme-pro-1").unwrap();
+        assert_eq!(loaded.display_name(), "Acme Pro 1");
+        assert_eq!(loaded.context_window, 256_000);
+
+        let inherited = resolver.resolve(None, None, None).unwrap();
+        assert_eq!(inherited.display_name.as_deref(), Some("Acme Pro 1"));
+        assert_eq!(inherited.context_window, Some(256_000));
+        assert_eq!(inherited.reasoning_effort, Some(ReasoningEffort::Medium));
+
+        // Corrupt cache file: reload returns Err and keeps previous catalog intact.
+        std::fs::write(&cache_path, "not valid toml [[[").unwrap();
+        assert!(resolver.reload_catalog_if_changed().is_err());
+        assert!(resolver.catalog().get("acme-pro-1").is_some());
     }
 }

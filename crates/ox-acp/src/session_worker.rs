@@ -260,6 +260,7 @@ pub(crate) enum SessionCommand {
         value: String,
     },
     RefreshCommands,
+    RefreshCatalog,
     RefreshPluginManifest {
         plugin_name: String,
         refreshed_prompt_sections: Option<Vec<PromptSection>>,
@@ -757,6 +758,8 @@ impl SessionWorker {
 
             SessionCommand::RefreshCommands => self.refresh_commands().await,
 
+            SessionCommand::RefreshCatalog => self.refresh_catalog_if_changed().await,
+
             SessionCommand::RefreshPluginManifest {
                 plugin_name,
                 refreshed_prompt_sections,
@@ -814,6 +817,10 @@ impl SessionWorker {
             .await
                 == WriteStatus::Closed
         {
+            return self.finalize_prompt_turn(true).await;
+        }
+
+        if self.refresh_catalog_if_changed().await == WriteStatus::Closed {
             return self.finalize_prompt_turn(true).await;
         }
 
@@ -1645,6 +1652,7 @@ impl SessionWorker {
         match cmd {
             SessionCommand::EnqueuePrompt { .. }
             | SessionCommand::RefreshCommands
+            | SessionCommand::RefreshCatalog
             | SessionCommand::RefreshPluginManifest { .. }
             | SessionCommand::PluginUnavailable { .. }
             | SessionCommand::PublishPluginNotice(_)

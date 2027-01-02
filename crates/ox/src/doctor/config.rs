@@ -8,8 +8,8 @@ use ox_core::config::{
 
 use super::{CheckStatus, DiagnosticCheck};
 use crate::runtime::{
-    ConfigSource, is_empty_dir_fallback, load_model_catalog, project_catalog_path,
-    resolve_config_source, user_catalog_path_from_config,
+    ConfigSource, is_empty_dir_fallback, load_model_catalog, resolve_config_source,
+    user_catalog_path_from_config,
 };
 
 pub(super) fn check_config_with_bundled(
@@ -189,7 +189,7 @@ pub(super) fn check_models_catalog(
 ) -> DiagnosticCheck {
     let user_path = user_catalog_path_from_config(config_path);
     match load_model_catalog(user_path.as_deref(), project_root) {
-        Ok(catalog) => {
+        Ok((catalog, sources)) => {
             if let Some(loaded) = loaded_config
                 && let Err(err) = catalog.validate_model_configs(&loaded.config.models)
             {
@@ -201,10 +201,20 @@ pub(super) fn check_models_catalog(
                 };
             }
             let mut details = Vec::new();
-            if let Some(path) = user_path.filter(|p| p.is_file()) {
+            if let Some(cache_path) = &sources.cache_path {
+                if cache_path.is_file() {
+                    details.push(format!("synced catalog cache: {}", cache_path.display()));
+                } else {
+                    details.push(format!(
+                        "synced catalog cache: not found ({}, run `/models sync` to populate)",
+                        cache_path.display()
+                    ));
+                }
+            }
+            if let Some(path) = sources.user_path.filter(|p| p.is_file()) {
                 details.push(format!("user catalog: {}", path.display()));
             }
-            if let Some(project_path) = project_catalog_path(project_root).filter(|p| p.is_file()) {
+            if let Some(project_path) = sources.project_path.filter(|p| p.is_file()) {
                 details.push(format!("project catalog: {}", project_path.display()));
             }
             DiagnosticCheck {
