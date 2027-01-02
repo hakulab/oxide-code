@@ -931,43 +931,38 @@ mod tests {
             supports_reasoning = false
         "#})
         .expect("parse catalog");
-        let model = |provider: &str, wire_model: &str| ModelConfig {
-            provider: provider.to_owned(),
-            model: wire_model.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        };
         let models = BTreeMap::from([
-            ("Primary Test".to_owned(), model("openai", TEST_MODEL)),
-            ("alias".to_owned(), model("openai", TEST_MODEL)),
-            ("openai".to_owned(), model("openai", "openai")),
-            ("openai/custom".to_owned(), model("openai", "raw-wire")),
-            ("openai/fast".to_owned(), model("openai", TEST_MODEL)),
-            ("openai:fast".to_owned(), model("openai", TEST_MODEL)),
+            (
+                "Primary Test".to_owned(),
+                test_model_cfg("openai", TEST_MODEL),
+            ),
+            ("alias".to_owned(), test_model_cfg("openai", TEST_MODEL)),
+            ("openai".to_owned(), test_model_cfg("openai", "openai")),
+            (
+                "openai/custom".to_owned(),
+                test_model_cfg("openai", "raw-wire"),
+            ),
+            (
+                "openai/fast".to_owned(),
+                test_model_cfg("openai", TEST_MODEL),
+            ),
+            (
+                "openai:fast".to_owned(),
+                test_model_cfg("openai", TEST_MODEL),
+            ),
             (
                 "openai/uncataloged".to_owned(),
-                model("openai", "openai/uncataloged"),
+                test_model_cfg("openai", "openai/uncataloged"),
             ),
-            ("openai-extra/fast".to_owned(), model("openai", TEST_MODEL)),
+            (
+                "openai-extra/fast".to_owned(),
+                test_model_cfg("openai", TEST_MODEL),
+            ),
         ]);
         let resolver = Arc::new(ConfigModelResolver::new(
             Arc::clone(&wire),
             Some("openai".to_owned()),
-            ResolvedModelTarget {
-                wire: Arc::clone(&wire),
-                model: TEST_MODEL.to_owned(),
-                provider: Some("openai".to_owned()),
-                pricing: None,
-                display_name: Some("Primary Test".to_owned()),
-                context_window: Some(128_000),
-                max_output_tokens: Some(16_384),
-                reasoning_effort: None,
-                catalog_model: None,
-                resolution: ox_core::subagent::ModelResolution::Inherited,
-            },
+            test_default_target(&wire),
             BTreeMap::new(),
             models,
             BTreeMap::new(),
@@ -1023,6 +1018,37 @@ mod tests {
         }
     }
 
+    fn test_default_target(wire: &Arc<dyn Wire>) -> ResolvedModelTarget {
+        ResolvedModelTarget {
+            wire: Arc::clone(wire),
+            model: TEST_MODEL.to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: Some("Primary Test".to_owned()),
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
+            catalog_model: None,
+            resolution: ox_core::subagent::ModelResolution::Inherited,
+        }
+    }
+
+    fn test_model_cfg(provider: &str, wire_model: &str) -> ModelConfig {
+        ModelConfig {
+            provider: provider.to_owned(),
+            model: wire_model.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
+        }
+    }
+
     fn test_model_resolver(
         wire: Arc<dyn Wire>,
         primary_default_effort: Option<ReasoningEffort>,
@@ -1060,6 +1086,8 @@ mod tests {
                 auth_command: None,
                 extra_headers: BTreeMap::new(),
                 wire_hints: ox_core::config::ProviderWireHints::default(),
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
                 timeout_ms: None,
@@ -1079,6 +1107,8 @@ mod tests {
                 max_output_tokens: None,
                 reasoning_effort: primary_default_effort,
                 pricing: None,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
             },
         );
         models.insert(
@@ -1091,6 +1121,8 @@ mod tests {
                 max_output_tokens: None,
                 reasoning_effort: None,
                 pricing: None,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
             },
         );
 
@@ -1103,6 +1135,8 @@ mod tests {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         };

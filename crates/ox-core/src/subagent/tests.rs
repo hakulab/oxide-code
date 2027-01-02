@@ -2355,6 +2355,8 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
         context_window: Some(64_000),
         max_output_tokens: Some(4_096),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: Some(text_only_model),
         resolution: ModelResolution::Inherited,
     });
@@ -2380,6 +2382,8 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ModelResolution::Inherited,
     });
@@ -3533,6 +3537,8 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
         context_window: Some(128_000),
         max_output_tokens: Some(8192),
         reasoning_effort: Some(ReasoningEffort::Low),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ModelResolution::Inherited,
     };
@@ -3773,6 +3779,8 @@ fn vision_and_text_only_spawner(
         context_window: Some(128_000),
         max_output_tokens: Some(8_192),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: Some(vision_model.clone()),
         resolution: ModelResolution::Inherited,
     };
@@ -3831,6 +3839,8 @@ fn test_model_cfg(
         max_output_tokens,
         reasoning_effort,
         pricing: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
     }
 }
 
@@ -3849,6 +3859,8 @@ pub(super) fn test_target(
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution,
     }
@@ -3883,6 +3895,8 @@ impl ModelResolver for MapResolver {
                 context_window: Some(64_000),
                 max_output_tokens: Some(2048),
                 reasoning_effort,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 catalog_model: None,
                 resolution: ModelResolution::ConfiguredKey {
                     key: "fast".to_owned(),
@@ -3898,6 +3912,8 @@ impl ModelResolver for MapResolver {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 catalog_model: None,
                 resolution: ModelResolution::RawFallback {
                     requested: explicit.to_owned(),
@@ -3915,6 +3931,8 @@ impl ModelResolver for MapResolver {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 catalog_model: None,
                 resolution: ModelResolution::Inherited,
             }),
@@ -4004,6 +4022,8 @@ fn raw_fallback_model(provider: &str, wire_model: &str) -> ModelConfig {
         max_output_tokens: None,
         reasoning_effort: None,
         pricing: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
     }
 }
 
@@ -4023,6 +4043,8 @@ fn raw_fallback_spawner(
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ModelResolution::Inherited,
     };
@@ -4206,6 +4228,8 @@ fn build_cross_model_cost_spawner(
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ModelResolution::Inherited,
     };

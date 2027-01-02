@@ -954,7 +954,7 @@ fn message_text(msg: &Message) -> String {
     msg.content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -989,6 +989,8 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ModelResolution::Inherited,
         },
@@ -1289,7 +1291,7 @@ async fn cancelled_background_subagent_flushes_partial_progress_to_session_store
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -1690,7 +1692,7 @@ async fn assert_forked_persistent_compacted_followup_persists(
     assert!(
         msgs.iter().any(|m| {
             m.content.iter().any(|b| {
-                matches!(b, ContentBlock::Text { text } if text.contains("Compacted fork summary"))
+                matches!(b, ContentBlock::Text { text, .. } if text.contains("Compacted fork summary"))
             })
         }),
         "expected compaction summary in active history: {msgs:?}"

@@ -223,7 +223,7 @@ impl App {
             .take_composer_submission()
             .into_iter()
             .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text),
+                ContentBlock::Text { text, .. } => Some(text),
                 _ => None,
             })
             .collect::<Vec<_>>()

@@ -208,7 +208,7 @@ pub(super) fn collect_message_text(messages: &[Message]) -> String {
         .iter()
         .flat_map(|m| m.content.iter())
         .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -412,6 +412,8 @@ pub(super) fn make_two_provider_model_resolver(wire: Arc<dyn Wire>) -> Arc<Confi
                 auth_command: None,
                 extra_headers: BTreeMap::new(),
                 wire_hints: ox_core::config::ProviderWireHints::default(),
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
                 timeout_ms: None,
@@ -431,6 +433,8 @@ pub(super) fn make_two_provider_model_resolver(wire: Arc<dyn Wire>) -> Arc<Confi
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     );
     models.insert(
@@ -443,6 +447,8 @@ pub(super) fn make_two_provider_model_resolver(wire: Arc<dyn Wire>) -> Arc<Confi
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     );
     let default_target = ResolvedModelTarget {
@@ -454,6 +460,8 @@ pub(super) fn make_two_provider_model_resolver(wire: Arc<dyn Wire>) -> Arc<Confi
         max_output_tokens: None,
         reasoning_effort: None,
         pricing: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -841,6 +849,8 @@ pub(super) fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelRe
             auth_command: None,
             extra_headers: BTreeMap::new(),
             wire_hints: ox_core::config::ProviderWireHints::default(),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,
@@ -860,6 +870,8 @@ pub(super) fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelRe
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     );
     models.insert(
@@ -872,6 +884,8 @@ pub(super) fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelRe
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     );
 
@@ -884,6 +898,8 @@ pub(super) fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelRe
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };

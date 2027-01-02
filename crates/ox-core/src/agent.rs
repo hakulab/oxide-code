@@ -27,7 +27,7 @@ use self::hooks::{
     run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
 use self::tools::{ToolBatchParams, ToolBatchResult, execute_tools};
-use self::turn::{TurnResult, run_turn};
+use self::turn::{TurnResult, run_turn, strip_unfinished_server_tool_uses};
 use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
 use crate::catalog::ModelPricing;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
@@ -85,6 +85,9 @@ const PLAN_MODE_SUBAGENT_GUIDANCE: &str = indoc! {"
 /// [`HookEvent::Stop`]: crate::hooks::HookEvent::Stop
 pub const DEFAULT_MAX_STOP_BLOCKS: usize = 3;
 
+/// Safety cap on consecutive [`StopReason::PauseTurn`] continuations within a single agent run.
+pub const DEFAULT_MAX_PAUSE_TURNS: usize = 10;
+
 /// Default agent identifier assigned to top-level [`Agent`] instances.
 pub const ROOT_AGENT_ID: &str = "root";
 
@@ -109,6 +112,10 @@ pub struct AgentConfig {
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level per turn.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Provider-native server-side tool JSON objects appended verbatim to the wire `tools` array.
+    pub server_tools: Vec<Value>,
+    /// Additional top-level JSON fields merged into the outbound wire request body.
+    pub extra_body: BTreeMap<String, Value>,
     /// Optional system instruction sent with each turn.
     pub system: Option<String>,
     /// Optional per-source estimated token breakdown for [`Self::system`].
@@ -144,6 +151,8 @@ impl AgentConfig {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             system: None,
             system_breakdown: None,
             pinned_context: Vec::new(),
@@ -206,6 +215,26 @@ pub enum AgentEvent {
         /// Optional opaque structured presentation payload produced by the tool.
         display: Option<Value>,
     },
+    /// A provider-native server-side tool invocation was emitted by the model.
+    ServerToolUse {
+        /// Call identifier.
+        id: String,
+        /// Server tool name.
+        name: String,
+        /// JSON input arguments.
+        input: Value,
+    },
+    /// A provider-native server-side tool finished on the provider side.
+    ServerToolResult {
+        /// Call identifier matching [`AgentEvent::ServerToolUse::id`].
+        tool_use_id: String,
+        /// Provider-native JSON result payload.
+        content: Value,
+        /// Whether the server tool invocation reported an error.
+        is_error: bool,
+    },
+    /// Citation or grounding metadata attached to the active assistant text block.
+    Citation(Value),
     /// Token usage reported for a turn.
     TurnUsage(Usage),
     /// A mid-stream steering message was injected into the conversation.
@@ -1065,6 +1094,8 @@ impl Agent {
         self.config.context_window = target.context_window;
         self.config.max_output_tokens = target.max_output_tokens;
         self.config.reasoning_effort = target.reasoning_effort;
+        self.config.server_tools.clone_from(&target.server_tools);
+        self.config.extra_body.clone_from(&target.extra_body);
         self.runtime.attachment_resolver = resolver;
         if model_changed {
             self.refresh_system_prompt();
@@ -1190,6 +1221,7 @@ impl Agent {
                 cancelled_messages,
                 turns: 0,
                 stop_block_count: 0,
+                consecutive_pause_turns: 0,
                 active_context_tags: HashSet::new(),
                 session_start_context: None,
             }
@@ -1260,6 +1292,7 @@ struct LoopState {
     cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
     turns: usize,
     stop_block_count: usize,
+    consecutive_pause_turns: usize,
     active_context_tags: HashSet<String>,
     session_start_context: Option<String>,
 }
@@ -1310,6 +1343,7 @@ impl LoopState {
                 StepOutcome::Continue => {}
                 StepOutcome::Finished => return,
                 StepOutcome::Aborted => {
+                    strip_unfinished_server_tool_uses(&mut self.messages);
                     if let Some(sink) = &self.cancelled_messages {
                         *lock_unpoisoned(sink) = Some(std::mem::take(&mut self.messages));
                     }
@@ -1319,6 +1353,7 @@ impl LoopState {
             }
         }
 
+        strip_unfinished_server_tool_uses(&mut self.messages);
         _ = run_stop_hook(&self.ctx, &self.messages, self.stop_block_count).await;
         run_session_end_hook(&self.ctx).await;
         _ = self.ctx.tx.send(AgentEvent::Done {
@@ -1501,11 +1536,33 @@ impl LoopState {
     async fn finish_no_tools(&mut self, stop_reason: StopReason) -> StepOutcome {
         if self.has_remaining_turns() {
             match self.inject_steering().await {
-                Ok(injected) if injected > 0 => return StepOutcome::Continue,
+                Ok(injected) if injected > 0 => {
+                    self.consecutive_pause_turns = 0;
+                    return StepOutcome::Continue;
+                }
                 Ok(_) => {}
                 Err(()) => return StepOutcome::Aborted,
             }
         }
+
+        if stop_reason == StopReason::PauseTurn {
+            if self.consecutive_pause_turns < DEFAULT_MAX_PAUSE_TURNS && self.has_remaining_turns()
+            {
+                self.consecutive_pause_turns += 1;
+                return StepOutcome::Continue;
+            }
+            tracing::warn!(
+                consecutive_pause_turns = self.consecutive_pause_turns,
+                max_pause_turns = DEFAULT_MAX_PAUSE_TURNS,
+                turns = self.turns,
+                max_turns = self.config.max_turns,
+                "pause_turn continuation limit reached, stopping turn"
+            );
+        } else {
+            self.consecutive_pause_turns = 0;
+        }
+
+        strip_unfinished_server_tool_uses(&mut self.messages);
 
         if let HookOutcome::Block { reason } =
             run_stop_hook(&self.ctx, &self.messages, self.stop_block_count).await
@@ -1540,6 +1597,7 @@ impl LoopState {
         tool_calls: Vec<(String, String, Value)>,
         cancel: Option<&CancellationToken>,
     ) -> StepOutcome {
+        self.consecutive_pause_turns = 0;
         let call_ids: Vec<String> = tool_calls.iter().map(|(id, _, _)| id.clone()).collect();
         let last_assistant_message = last_role_text(&self.messages, Role::Assistant);
         let ToolBatchResult {
@@ -1647,6 +1705,8 @@ fn build_turn_request(
         system,
         messages,
         tools: tools.specs,
+        server_tools: config.server_tools.clone(),
+        extra_body: config.extra_body.clone(),
         max_output_tokens: config.max_output_tokens,
         reasoning_effort: config.reasoning_effort,
         prompt_cache_key: Some(prompt_cache_key),

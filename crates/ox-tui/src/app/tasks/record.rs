@@ -711,6 +711,7 @@ mod tests {
             img.clone(),
             ContentBlock::Text {
                 text: "aé🦀z".into(),
+                citations: Vec::new(),
             },
         ]));
         assert!(transcript_entry_bytes(&user) > 5);
@@ -719,8 +720,13 @@ mod tests {
         assert_eq!(user, TranscriptEntry::User("🦀z".into()));
 
         // Partial-excess attachment drop preserves trailing text intact.
-        let mut att_drop =
-            UserMessage::from_blocks(&[img.clone(), ContentBlock::Text { text: " ok".into() }]);
+        let mut att_drop = UserMessage::from_blocks(&[
+            img.clone(),
+            ContentBlock::Text {
+                text: " ok".into(),
+                citations: Vec::new(),
+            },
+        ]);
         assert_eq!(att_drop.byte_len(), 17);
         att_drop.truncate_to_bytes(10);
         assert_eq!(att_drop, UserMessage::from_text(" ok".into()));
@@ -736,6 +742,7 @@ mod tests {
         let mut keep_att = UserMessage::from_blocks(&[
             ContentBlock::Text {
                 text: "prefix ".into(),
+                citations: Vec::new(),
             },
             img,
         ]);

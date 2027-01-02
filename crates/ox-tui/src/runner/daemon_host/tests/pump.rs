@@ -416,6 +416,7 @@ async fn runner_host_commands_compact_rewind_fork_switch_side_btw_and_clear() {
         vec![Message::user_blocks(vec![
             ContentBlock::Text {
                 text: "hi".to_owned(),
+                citations: Vec::new(),
             },
             ContentBlock::Attachment {
                 media_type: "text/plain".to_owned(),
@@ -2043,6 +2044,7 @@ async fn clear_action_under_no_session_detaches_daemon_session() {
     app.append_replayed_user_chunk(
         ContentBlock::Text {
             text: "hello".to_owned(),
+            citations: Vec::new(),
         },
         None,
         false,
@@ -2818,6 +2820,7 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
     let submit = AppAction::Submit {
         content: vec![ContentBlock::Text {
             text: "go".to_owned(),
+            citations: Vec::new(),
         }],
         context_tags: Vec::new(),
         display_content: None,
@@ -2847,6 +2850,7 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
             },
             ContentBlock::Text {
                 text: "recalled".to_owned(),
+                citations: Vec::new(),
             },
         ]
     );

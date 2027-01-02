@@ -989,6 +989,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
             turn_index: Some(0),
             prefill: Some(vec![ContentBlock::Text {
                 text: "user turn 1".into(),
+                citations: Vec::new(),
             }]),
         })
     );

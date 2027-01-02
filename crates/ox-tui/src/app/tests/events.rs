@@ -6,7 +6,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::plugin::{
     HostNoticeParams, PluginLifecycleEvent, PluginNoticeEvent, PluginNoticeSeverity,
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
@@ -17,6 +17,7 @@ use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use serde_json::json;
 
 use super::super::tasks::{MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES};
 use super::super::{
@@ -1126,6 +1127,7 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
     app.queue_pending_submit(
         vec![ContentBlock::Text {
             text: "after both".into(),
+            citations: Vec::new(),
         }],
         Vec::new(),
         None,
@@ -1143,6 +1145,7 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
         drained.content,
         vec![ContentBlock::Text {
             text: "after both".into(),
+            citations: Vec::new(),
         }]
     );
 }
@@ -1169,6 +1172,7 @@ fn pending_submit_operates_on_root_when_subagent_focused() {
     app.queue_pending_submit(
         vec![ContentBlock::Text {
             text: "queued for root".into(),
+            citations: Vec::new(),
         }],
         Vec::new(),
         None,
@@ -1199,6 +1203,7 @@ fn pending_submit_operates_on_root_when_subagent_focused() {
     app.queue_pending_submit(
         vec![ContentBlock::Text {
             text: "second queued".into(),
+            citations: Vec::new(),
         }],
         Vec::new(),
         None,
@@ -1220,6 +1225,7 @@ fn pending_submit_operates_on_root_when_subagent_focused() {
         drained.content,
         vec![ContentBlock::Text {
             text: "second queued".into(),
+            citations: Vec::new(),
         }]
     );
 }
@@ -1246,6 +1252,7 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
     text_merge.queue_pending_submit(
         vec![ContentBlock::Text {
             text: "first".into(),
+            citations: Vec::new(),
         }],
         vec!["review".into()],
         None,
@@ -1254,6 +1261,7 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
         vec![
             ContentBlock::Text {
                 text: "second".into(),
+                citations: Vec::new(),
             },
             img.clone(),
         ],
@@ -1266,6 +1274,7 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
         vec![
             ContentBlock::Text {
                 text: "first\n\nsecond".into(),
+                citations: Vec::new(),
             },
             img.clone(),
         ]
@@ -1864,14 +1873,17 @@ fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spaci
     app.submit_user_blocks(vec![
         ContentBlock::Text {
             text: "Compare ".into(),
+            citations: Vec::new(),
         },
         img_a.clone(),
         ContentBlock::Text {
             text: " with ".into(),
+            citations: Vec::new(),
         },
         img_b.clone(),
         ContentBlock::Text {
             text: "please".into(),
+            citations: Vec::new(),
         },
     ]);
     match app.entries().last() {
@@ -1897,9 +1909,11 @@ fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spaci
     app.submit_user_blocks(vec![
         ContentBlock::Text {
             text: "line one".into(),
+            citations: Vec::new(),
         },
         ContentBlock::Text {
             text: "line two".into(),
+            citations: Vec::new(),
         },
     ]);
     assert_eq!(
@@ -2372,4 +2386,89 @@ fn reset_transcript_for_snapshot_reseeds_attachment_counter_when_replay_shrinks_
 
     app.attach_bytes(b"\x89PNG\r\n\x1a\nfake", "image/png", Some("d.png".into()));
     assert_eq!(app.input(), "[◫ Image #2: d.png]");
+}
+
+#[test]
+fn buffered_citations_flush_at_turn_end_without_corrupting_midstream_text_and_match_replay() {
+    let mut app = test_app();
+    let cite_a = json!({
+        "type": "web_search_result_location",
+        "url": "https://example.test/a",
+        "title": "Doc A",
+    });
+    let cite_b = json!({
+        "type": "web_search_result_location",
+        "url": "https://example.test/b",
+        "title": "Doc B",
+    });
+
+    app.apply_agent_event(AgentEvent::ServerToolUse {
+        id: "srv_1".into(),
+        name: "web_search".into(),
+        input: json!({ "query": "rust" }),
+    });
+    app.apply_agent_event(AgentEvent::ServerToolResult {
+        tool_use_id: "srv_1".into(),
+        content: json!([{ "url": "https://example.test/a", "title": "Doc A" }]),
+        is_error: false,
+    });
+    app.apply_agent_event(AgentEvent::TextDelta("First part. ".into()));
+    app.apply_agent_event(AgentEvent::Citation(cite_a.clone()));
+    app.apply_agent_event(AgentEvent::Citation(cite_a.clone()));
+    app.apply_agent_event(AgentEvent::TextDelta("Second part.".into()));
+    app.apply_agent_event(AgentEvent::Citation(cite_b.clone()));
+
+    // Mid-stream, citations are buffered so subsequent TextDelta never appends onto "Sources:".
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::Assistant(
+            "First part. Second part.".into()
+        ))
+    );
+
+    let final_messages = vec![
+        Message::user("search"),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::ServerToolUse {
+                    id: "srv_1".into(),
+                    name: "web_search".into(),
+                    input: json!({ "query": "rust" }),
+                    wire: None,
+                    extra: serde_json::Map::new(),
+                },
+                ContentBlock::ServerToolResult {
+                    tool_use_id: "srv_1".into(),
+                    content: json!([{ "url": "https://example.test/a", "title": "Doc A" }]),
+                    is_error: false,
+                    wire: None,
+                    extra: serde_json::Map::new(),
+                },
+                ContentBlock::Text {
+                    text: "First part. Second part.".into(),
+                    citations: vec![cite_a.clone(), cite_a, cite_b],
+                },
+            ],
+        ),
+    ];
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: final_messages.clone(),
+    });
+
+    let expected_assistant = "First part. Second part.\n\nSources:\n- [Doc A](https://example.test/a)\n- [Doc B](https://example.test/b)";
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::Assistant(expected_assistant.into()))
+    );
+
+    // Replaying the persisted messages produces the exact same assistant entry.
+    let mut replayed = test_app();
+    replayed.replace_transcript_from_messages(final_messages);
+    assert_eq!(
+        replayed.entries().last(),
+        Some(&TranscriptEntry::Assistant(expected_assistant.into()))
+    );
 }

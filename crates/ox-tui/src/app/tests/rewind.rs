@@ -269,6 +269,7 @@ fn fullscreen_rewind_f_forks_selected_turn_and_defers_composer_prefill() {
             turn_index: Some(1),
             prefill: Some(vec![ContentBlock::Text {
                 text: "second turn".into(),
+                citations: Vec::new(),
             }]),
         })
     );
@@ -288,10 +289,12 @@ fn apply_rewind_and_fork_rewind_restore_interleaved_inline_attachments() {
     let blocks = vec![
         ContentBlock::Text {
             text: "Compare ".into(),
+            citations: Vec::new(),
         },
         attachment.clone(),
         ContentBlock::Text {
             text: " with logs".into(),
+            citations: Vec::new(),
         },
     ];
     let history = vec![
@@ -345,6 +348,7 @@ fn apply_rewind_with_prefill_reseeds_attachment_numbering_to_remaining_history()
         Message::user_blocks(vec![
             ContentBlock::Text {
                 text: "turn one ".into(),
+                citations: Vec::new(),
             },
             img("a.png"),
         ]),
@@ -352,6 +356,7 @@ fn apply_rewind_with_prefill_reseeds_attachment_numbering_to_remaining_history()
         Message::user_blocks(vec![
             ContentBlock::Text {
                 text: "turn two ".into(),
+                citations: Vec::new(),
             },
             img("b.png"),
             img("c.png"),

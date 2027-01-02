@@ -1,5 +1,6 @@
 //! Opt-in live integration tests against a real LLM provider endpoint.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,8 @@ async fn live_text_completion() {
         tools: Vec::new(),
         max_output_tokens: Some(512),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -67,6 +70,8 @@ async fn live_tool_call_roundtrip() {
         tools: vec![tool.clone()],
         max_output_tokens: Some(512),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -101,6 +106,8 @@ async fn live_tool_call_roundtrip() {
         tools: vec![tool],
         max_output_tokens: Some(512),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -124,9 +131,7 @@ async fn live_multimodal_image_attachment() {
         messages: vec![Message::new(
             Role::User,
             vec![
-                ContentBlock::Text {
-                    text: "Confirm you received this image in one short sentence.".to_owned(),
-                },
+                ContentBlock::text("Confirm you received this image in one short sentence."),
                 ContentBlock::Attachment {
                     media_type: "image/png".to_owned(),
                     filename: Some("pixel.png".to_owned()),
@@ -139,6 +144,8 @@ async fn live_multimodal_image_attachment() {
         tools: Vec::new(),
         max_output_tokens: Some(256),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -164,6 +171,8 @@ async fn live_streaming_cancellation() {
         tools: Vec::new(),
         max_output_tokens: Some(1024),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -179,7 +188,10 @@ async fn live_streaming_cancellation() {
             ResponseEvent::Done(_) => break,
             ResponseEvent::RedactedReasoning(_)
             | ResponseEvent::ToolCall { .. }
-            | ResponseEvent::Usage(_) => {}
+            | ResponseEvent::Usage(_)
+            | ResponseEvent::Citation(_)
+            | ResponseEvent::ServerToolUse { .. }
+            | ResponseEvent::ServerToolResult { .. } => {}
         }
     }
 
@@ -203,6 +215,8 @@ async fn live_usage_and_prompt_cache() {
         tools: Vec::new(),
         max_output_tokens: Some(128),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
     let stream1 = target.wire.stream(turn1).await.expect("turn 1 should open");
@@ -225,12 +239,14 @@ async fn live_usage_and_prompt_cache() {
         system: Some(system_prompt),
         messages: vec![
             Message::user("Reply with exactly: one"),
-            Message::new(Role::Assistant, vec![ContentBlock::Text { text: reply1 }]),
+            Message::new(Role::Assistant, vec![ContentBlock::text(reply1)]),
             Message::user("Reply with exactly: two"),
         ],
         tools: Vec::new(),
         max_output_tokens: Some(128),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
     let stream2 = target.wire.stream(turn2).await.expect("turn 2 should open");
@@ -303,7 +319,10 @@ async fn collect_response_with_usage(mut stream: EventStream, label: &str) -> (S
             ResponseEvent::Done(_) => done = true,
             ResponseEvent::ReasoningDelta { .. }
             | ResponseEvent::RedactedReasoning(_)
-            | ResponseEvent::ToolCall { .. } => {}
+            | ResponseEvent::ToolCall { .. }
+            | ResponseEvent::Citation(_)
+            | ResponseEvent::ServerToolUse { .. }
+            | ResponseEvent::ServerToolResult { .. } => {}
         }
     }
 
@@ -339,11 +358,15 @@ fn push_coalesced_event(
         ResponseEvent::TextDelta(text) => {
             if let Some(ContentBlock::Text {
                 text: existing_text,
+                ..
             }) = assistant_blocks.last_mut()
             {
                 existing_text.push_str(&text);
             } else {
-                assistant_blocks.push(ContentBlock::Text { text });
+                assistant_blocks.push(ContentBlock::Text {
+                    text,
+                    citations: Vec::new(),
+                });
             }
         }
 
@@ -363,7 +386,11 @@ fn push_coalesced_event(
             });
         }
 
-        ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
+        ResponseEvent::Usage(_)
+        | ResponseEvent::Done(_)
+        | ResponseEvent::Citation(_)
+        | ResponseEvent::ServerToolUse { .. }
+        | ResponseEvent::ServerToolResult { .. } => {}
     }
 }
 

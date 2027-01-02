@@ -80,7 +80,7 @@ fn format_message_for_recap(message: &Message) -> Option<String> {
     let mut parts = Vec::new();
     for block in &message.content {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text, .. } => {
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     parts.push(truncate_chars_with_marker(
@@ -114,6 +114,18 @@ fn format_message_for_recap(message: &Message) -> Option<String> {
             ContentBlock::Reasoning { .. } | ContentBlock::RedactedReasoning { .. } => {}
             ContentBlock::Attachment { media_type, .. } => {
                 parts.push(format!("[attachment: {media_type}]"));
+            }
+            ContentBlock::ServerToolUse { name, .. } => {
+                parts.push(format!("[server tool: {name}]"));
+            }
+            ContentBlock::ServerToolResult {
+                content, is_error, ..
+            } => {
+                let summary = ox_core::message::format_server_tool_result(content, *is_error);
+                parts.push(format!(
+                    "[server tool result: {}]",
+                    truncate_chars_with_marker(&summary, MAX_RECAP_BLOCK_CHARS / 2, "...")
+                ));
             }
         }
     }
@@ -162,12 +174,13 @@ mod tests {
                 Role::User,
                 vec![ContentBlock::Text {
                     text: "   \n\t  ".into(),
+                    citations: Vec::new(),
                 }],
             ),
             Message::new(
                 Role::User,
                 vec![
-                    ContentBlock::Text { text: long_utf8 },
+                    ContentBlock::text(long_utf8),
                     ContentBlock::Attachment {
                         media_type: "image/png".into(),
                         filename: Some("diagram.png".into()),
@@ -296,6 +309,8 @@ mod tests {
             context_window: Some(200_000),
             max_output_tokens: Some(32_768),
             reasoning_effort: Some(ReasoningEffort::High),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             catalog_model: None,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         };

@@ -1122,6 +1122,8 @@ mod tests {
                 cache_read: 0.0,
                 cache_write: 0.0,
             }),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         };
         let alias_b = ModelConfig {
             provider: "relay".to_owned(),
@@ -1131,6 +1133,8 @@ mod tests {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         };
         let alias_unknown = ModelConfig {
             provider: "local".to_owned(),
@@ -1140,6 +1144,8 @@ mod tests {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         };
         let models = BTreeMap::from([
             ("a".to_owned(), alias_a.clone()),
@@ -1170,6 +1176,8 @@ mod tests {
                 max_output_tokens: None,
                 reasoning_effort: None,
                 pricing: None,
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
             },
         )]);
         assert!(matches!(
@@ -1635,6 +1643,8 @@ mod tests {
             max_output_tokens: None,
             reasoning_effort: Some(ReasoningEffort::Xhigh),
             pricing: Some(override_pricing),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         };
 
         let overridden = catalog.resolve_metadata_for_config(&cfg, Some(ReasoningEffort::Low));
@@ -1662,6 +1672,8 @@ mod tests {
             max_output_tokens: Some(4_096),
             reasoning_effort: Some(ReasoningEffort::High),
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         };
         let uncataloged = catalog.resolve_metadata_for_config(&uncataloged_cfg, None);
         assert_eq!(

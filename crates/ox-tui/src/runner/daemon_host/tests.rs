@@ -56,6 +56,7 @@ fn translate_session_update_handles_chunks_and_tools() {
                 session_id: "s1".to_owned(),
                 block: ContentBlock::Text {
                     text: "hi there".to_owned(),
+                    citations: Vec::new(),
                 },
                 display: None,
                 append: false,
@@ -869,6 +870,7 @@ fn snapshot_reset_clears_transcript_before_replay_while_delta_preserves_existing
     app.append_replayed_user_chunk(
         ContentBlock::Text {
             text: "first".to_owned(),
+            citations: Vec::new(),
         },
         None,
         false,
@@ -889,6 +891,7 @@ fn snapshot_reset_clears_transcript_before_replay_while_delta_preserves_existing
         DaemonHostEvent::UserMessageChunk {
             block: ContentBlock::Text {
                 text: "first".to_owned(),
+                citations: Vec::new(),
             },
             display: None,
             append: false,
@@ -989,6 +992,7 @@ fn observer_read_only_mode_blocks_mutations_rewind_and_mode_cycle_but_allows_det
     app.append_replayed_user_chunk(
         ContentBlock::Text {
             text: "prior turn".to_owned(),
+            citations: Vec::new(),
         },
         None,
         false,
@@ -1059,6 +1063,7 @@ fn daemon_done_preserves_transcript_messages_for_rewind() {
     let mut app = App::new("test-model").with_daemon_mode(true);
     _ = app.submit_user_blocks(vec![ox_core::message::ContentBlock::Text {
         text: "turn one".to_owned(),
+        citations: Vec::new(),
     }]);
     assert_eq!(app.messages().len(), 1);
     app.apply_agent_event(AgentEvent::Done {
@@ -1122,6 +1127,7 @@ fn apply_daemon_host_event_covers_all_variants() {
     app.append_replayed_user_chunk(
         ContentBlock::Text {
             text: "first".to_owned(),
+            citations: Vec::new(),
         },
         None,
         false,
@@ -1387,6 +1393,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text {
                 text: text.to_owned(),
+                citations: Vec::new(),
             }],
             context_tags: Vec::new(),
             display_content: None,
@@ -1768,6 +1775,7 @@ fn translate_steering_injected_preserves_background_notification_and_attachment_
             },
             ContentBlock::Text {
                 text: "look at this".to_owned(),
+                citations: Vec::new(),
             },
         ]
     );
@@ -1862,6 +1870,7 @@ fn replayed_user_chunks_coalesce_attachments_and_background_notifications() {
     app.append_replayed_user_chunk(
         ContentBlock::Text {
             text: "detached chunk".to_owned(),
+            citations: Vec::new(),
         },
         None,
         true,
@@ -1910,6 +1919,7 @@ fn daemon_pending_steering_strip_recall_promote_restore_and_clear() {
                 },
                 ContentBlock::Text {
                     text: "follow up".to_owned(),
+                    citations: Vec::new(),
                 },
             ]),
         },

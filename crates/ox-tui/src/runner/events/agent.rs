@@ -203,7 +203,10 @@ pub(in crate::runner) async fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
         | AgentEvent::SteeringRejected { .. }
         | AgentEvent::Compacting { .. }
         | AgentEvent::CompactionFailed { .. }
-        | AgentEvent::CompactionWarning(_) => {}
+        | AgentEvent::CompactionWarning(_)
+        | AgentEvent::ServerToolUse { .. }
+        | AgentEvent::ServerToolResult { .. }
+        | AgentEvent::Citation(_) => {}
 
         AgentEvent::SessionModeChanged(_) => sync_context = true,
 

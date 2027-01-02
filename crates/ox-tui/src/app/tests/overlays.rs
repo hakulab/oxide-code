@@ -176,6 +176,7 @@ fn completion_popup_navigates_inserts_and_submits_inline_skill_token() {
         content,
         vec![ox_core::message::ContentBlock::Text {
             text: "please $review $HOME".to_owned(),
+            citations: Vec::new(),
         }]
     );
 }
@@ -200,6 +201,7 @@ fn completion_popup_completes_inline_skill_after_cjk_text() {
         content,
         vec![ox_core::message::ContentBlock::Text {
             text: "用$review 检查".to_owned(),
+            citations: Vec::new(),
         }]
     );
 
@@ -235,6 +237,7 @@ fn completion_popup_completes_inline_skill_after_cjk_text() {
         content,
         vec![ox_core::message::ContentBlock::Text {
             text: "用$review".to_owned(),
+            citations: Vec::new(),
         }]
     );
 
@@ -247,6 +250,7 @@ fn completion_popup_completes_inline_skill_after_cjk_text() {
         content,
         vec![ox_core::message::ContentBlock::Text {
             text: "用$review检查".to_owned(),
+            citations: Vec::new(),
         }]
     );
 }

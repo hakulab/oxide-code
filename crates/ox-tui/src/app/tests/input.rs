@@ -69,6 +69,7 @@ fn handle_key_edits_input_and_submits() {
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text {
                 text: "é\n2".into(),
+                citations: Vec::new(),
             }],
             context_tags: Vec::new(),
             display_content: None,
@@ -217,6 +218,7 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
             Some(AppAction::Submit {
                 content: vec![ContentBlock::Text {
                     text: prompt.into(),
+                    citations: Vec::new(),
                 }],
                 context_tags: Vec::new(),
                 display_content: None,
@@ -257,6 +259,7 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
             Some(AppAction::Submit {
                 content: vec![ContentBlock::Text {
                     text: prompt.into(),
+                    citations: Vec::new(),
                 }],
                 context_tags: Vec::new(),
                 display_content: None,
@@ -322,6 +325,7 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
             Some(AppAction::Submit {
                 content: vec![ContentBlock::Text {
                     text: prompt.into(),
+                    citations: Vec::new(),
                 }],
                 context_tags: Vec::new(),
                 display_content: None,
@@ -485,6 +489,7 @@ fn busy_steering_supports_text_and_attachment_submissions() {
         msg1.content[0],
         ContentBlock::Text {
             text: "check image ".into(),
+            citations: Vec::new(),
         }
     );
     assert!(matches!(
@@ -752,6 +757,7 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
         vec![
             ContentBlock::Text {
                 text: "see: ".into(),
+                citations: Vec::new(),
             },
             ox_core::attachments::attachment_from_bytes(
                 expected_expanded.as_bytes(),
@@ -795,6 +801,7 @@ fn folded_paste_survives_clear_and_undo_on_submit() {
             content: vec![
                 ContentBlock::Text {
                     text: "prefix ".into(),
+                    citations: Vec::new(),
                 },
                 ox_core::attachments::attachment_from_bytes(
                     long_paste.as_bytes(),
@@ -831,6 +838,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text {
                 text: "other message".into(),
+                citations: Vec::new(),
             }],
             context_tags: Vec::new(),
             display_content: None,
@@ -2026,6 +2034,7 @@ fn inline_attachment_inserts_at_cursor_and_submits_interleaved_blocks() {
         content[0],
         ContentBlock::Text {
             text: "Compare ".into(),
+            citations: Vec::new(),
         }
     );
     assert!(matches!(
@@ -2040,6 +2049,7 @@ fn inline_attachment_inserts_at_cursor_and_submits_interleaved_blocks() {
         content[2],
         ContentBlock::Text {
             text: " with the logs".into(),
+            citations: Vec::new(),
         }
     );
 }
@@ -2079,6 +2089,7 @@ fn multi_file_paste_inserts_inline_in_single_undo_step() {
         content[0],
         ContentBlock::Text {
             text: "see ".into(),
+            citations: Vec::new(),
         }
     );
     assert!(matches!(
@@ -2186,6 +2197,7 @@ fn killed_attachment_token_survives_other_submit_and_resolves_after_yank() {
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text {
                 text: "unrelated prompt".into(),
+                citations: Vec::new(),
             }],
             context_tags: Vec::new(),
             display_content: None,
@@ -2234,6 +2246,7 @@ fn history_browsing_preserves_draft_attachments_across_up_and_down() {
         content[0],
         ContentBlock::Text {
             text: "check ".into(),
+            citations: Vec::new(),
         }
     );
     assert!(matches!(
@@ -2274,9 +2287,7 @@ fn editor_round_trip_keeps_moved_attachments_prunes_removed_and_expands_pastes()
     assert_eq!(content.len(), 2);
     assert_eq!(
         content[0],
-        ContentBlock::Text {
-            text: format!("{long_paste} after "),
-        }
+        ContentBlock::text(format!("{long_paste} after "))
     );
     assert!(matches!(
         content[1],
@@ -2292,6 +2303,7 @@ fn editor_round_trip_keeps_moved_attachments_prunes_removed_and_expands_pastes()
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text {
                 text: "[◫ Image #2: drop.png]".into(),
+                citations: Vec::new(),
             }],
             context_tags: Vec::new(),
             display_content: None,
@@ -2362,6 +2374,7 @@ fn steering_queue_recall_and_restore_preserve_interleaved_inline_attachments() {
         content[0],
         ContentBlock::Text {
             text: "compare ".into(),
+            citations: Vec::new(),
         }
     );
     assert!(matches!(
@@ -2375,6 +2388,7 @@ fn steering_queue_recall_and_restore_preserve_interleaved_inline_attachments() {
         content[2],
         ContentBlock::Text {
             text: " with ".into(),
+            citations: Vec::new(),
         }
     );
     assert!(matches!(
@@ -2388,6 +2402,7 @@ fn steering_queue_recall_and_restore_preserve_interleaved_inline_attachments() {
         content[4],
         ContentBlock::Text {
             text: "\nlocal draft".into(),
+            citations: Vec::new(),
         }
     );
 }
@@ -2946,6 +2961,7 @@ fn clear_input_clears_attachments_and_folded_paste_with_undo() {
         content[0],
         ContentBlock::Text {
             text: "see ".into(),
+            citations: Vec::new(),
         }
     );
     assert!(matches!(
@@ -3039,6 +3055,7 @@ fn unfinished_work_summary_covers_all_active_work_categories_and_list_joins() {
     app.queue_pending_submit(
         vec![ContentBlock::Text {
             text: "queued".to_owned(),
+            citations: Vec::new(),
         }],
         Vec::new(),
         None,
@@ -3136,6 +3153,7 @@ fn exit_guard_protects_unfinished_work_across_quit_ctrl_d_fullscreen_and_active_
     eof_app.queue_pending_submit(
         vec![ContentBlock::Text {
             text: "queued".to_owned(),
+            citations: Vec::new(),
         }],
         Vec::new(),
         None,

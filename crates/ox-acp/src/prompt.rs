@@ -22,7 +22,7 @@ impl PromptInput {
         attachment_max_bytes: usize,
     ) -> Result<Vec<ContentBlock>, String> {
         match self {
-            Self::Text(text) => Ok(vec![ContentBlock::Text { text }]),
+            Self::Text(text) => Ok(vec![ContentBlock::text(text)]),
 
             Self::Blocks(blocks) => blocks
                 .into_iter()
@@ -83,7 +83,10 @@ pub(crate) struct EmbeddedResource {
 impl PromptBlock {
     fn into_content_block(self, attachment_max_bytes: usize) -> Result<ContentBlock, String> {
         match self {
-            Self::Text { text } => Ok(ContentBlock::Text { text }),
+            Self::Text { text } => Ok(ContentBlock::Text {
+                text,
+                citations: Vec::new(),
+            }),
 
             Self::Image { data, mime_type } | Self::Audio { data, mime_type } => {
                 validate_inline_base64_size(&data, attachment_max_bytes)?;
@@ -95,7 +98,10 @@ impl PromptBlock {
             }
 
             Self::Resource { resource } => match (resource.text, resource.blob) {
-                (Some(text), None) => Ok(ContentBlock::Text { text }),
+                (Some(text), None) => Ok(ContentBlock::Text {
+                    text,
+                    citations: Vec::new(),
+                }),
 
                 (None, Some(blob)) => {
                     validate_inline_base64_size(&blob, attachment_max_bytes)?;
@@ -459,12 +465,7 @@ mod tests {
     fn into_steering_message_preserves_block_order_and_rejects_empty() {
         let plain: PromptInput = serde_json::from_value(json!("switch to plan B")).expect("valid");
         let msg = plain.into_steering_message(1024).expect("steering message");
-        assert_eq!(
-            msg.content,
-            vec![ContentBlock::Text {
-                text: "switch to plan B".to_owned(),
-            }]
-        );
+        assert_eq!(msg.content, vec![ContentBlock::text("switch to plan B")]);
 
         let mixed: PromptInput = serde_json::from_value(json!([
             { "type": "text", "text": "line 1" },
@@ -476,9 +477,7 @@ mod tests {
         assert_eq!(
             msg.content,
             vec![
-                ContentBlock::Text {
-                    text: "line 1".to_owned(),
-                },
+                ContentBlock::text("line 1"),
                 ContentBlock::Attachment {
                     media_type: "image/png".to_owned(),
                     filename: None,
@@ -486,9 +485,7 @@ mod tests {
                         data: "aGVsbG8=".to_owned(),
                     },
                 },
-                ContentBlock::Text {
-                    text: "line 2".to_owned(),
-                },
+                ContentBlock::text("line 2"),
             ]
         );
 

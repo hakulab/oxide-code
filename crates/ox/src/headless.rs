@@ -12,9 +12,12 @@ use ox_core::agent::{
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::{
+    ContentBlock, Message, format_server_tool_result, format_server_tool_summary,
+};
 use ox_core::session::{SessionLease, SessionStore, generate_session_id, with_session_store};
 use ox_core::subagent::{TeamEvent, TeamHandle};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::RunArgs;
@@ -485,6 +488,17 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                 }
             }
 
+            AgentEvent::ServerToolUse { name, input, .. } => {
+                self.write_server_tool_use(&name, &input)?;
+            }
+
+            AgentEvent::ServerToolResult {
+                content, is_error, ..
+            } if is_error => {
+                let rendered = format_server_tool_result(&content, true);
+                writeln!(self.stderr, "[server-tool:error] {rendered}")?;
+            }
+
             AgentEvent::Compacted {
                 before_messages,
                 after_messages,
@@ -492,13 +506,7 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                 trigger,
                 ..
             } => {
-                self.compacted = true;
-                self.ensure_newline()?;
-                let trigger_label = trigger.as_str();
-                writeln!(
-                    self.stderr,
-                    "[compacted] ({trigger_label}) {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
-                )?;
+                self.write_compacted(before_messages, after_messages, summary_chars, trigger)?;
             }
 
             AgentEvent::CompactionFailed { error, attempts } => {
@@ -548,7 +556,7 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        ContentBlock::Text { text } => Some(text.as_str()),
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
@@ -558,10 +566,38 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolProgress { .. }
+            | AgentEvent::ServerToolResult { .. }
+            | AgentEvent::Citation(_)
             | AgentEvent::TurnUsage(_)
             | AgentEvent::Compacting { .. }
             | AgentEvent::SessionModeChanged(_) => {}
         }
+        Ok(())
+    }
+
+    fn write_server_tool_use(&mut self, name: &str, input: &Value) -> Result<()> {
+        self.ensure_newline()?;
+        match format_server_tool_summary(input) {
+            Some(summary) => writeln!(self.stderr, "[server-tool] {name}: {summary}")?,
+            None => writeln!(self.stderr, "[server-tool] {name}")?,
+        }
+        Ok(())
+    }
+
+    fn write_compacted(
+        &mut self,
+        before_messages: usize,
+        after_messages: usize,
+        summary_chars: usize,
+        trigger: ox_core::compaction::CompactionTrigger,
+    ) -> Result<()> {
+        self.compacted = true;
+        self.ensure_newline()?;
+        let trigger_label = trigger.as_str();
+        writeln!(
+            self.stderr,
+            "[compacted] ({trigger_label}) {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
+        )?;
         Ok(())
     }
 
@@ -628,6 +664,8 @@ mod tests {
                 system: None,
                 messages: vec![Message::user("hi")],
                 tools: Vec::new(),
+                server_tools: Vec::new(),
+                extra_body: BTreeMap::new(),
                 max_output_tokens: None,
                 reasoning_effort: None,
                 prompt_cache_key: None,
@@ -918,6 +956,7 @@ mod tests {
             vec![
                 ContentBlock::Text {
                     text: "describe this image".into(),
+                    citations: Vec::new(),
                 },
                 attachment,
             ]
@@ -1262,6 +1301,7 @@ mod tests {
             vec![
                 ContentBlock::Text {
                     text: "[Message from session:peer-1]: rebase now".into(),
+                    citations: Vec::new(),
                 },
                 ContentBlock::Attachment {
                     media_type: "image/png".into(),
@@ -1306,7 +1346,7 @@ mod tests {
             async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
                 let is_background = req.messages.iter().any(|msg| {
                     msg.content.iter().any(|block| {
-                        matches!(block, ContentBlock::Text { text } if text == "background job")
+                        matches!(block, ContentBlock::Text { text, .. } if text == "background job")
                     })
                 });
                 if is_background {
@@ -1403,7 +1443,7 @@ mod tests {
             async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
                 let is_background = req.messages.iter().any(|msg| {
                     msg.content.iter().any(|block| {
-                        matches!(block, ContentBlock::Text { text } if text == "child task")
+                        matches!(block, ContentBlock::Text { text, .. } if text == "child task")
                     })
                 });
                 if is_background {
@@ -1555,6 +1595,36 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn render_agent_stream_formats_server_tool_use_and_error_on_stderr() {
+        let (result, stdout, stderr) = render_events(vec![
+            AgentEvent::TextDelta("Checking".into()),
+            AgentEvent::ServerToolUse {
+                id: "srv_1".into(),
+                name: "web_search".into(),
+                input: json!({ "query": "oxide code" }),
+            },
+            AgentEvent::ServerToolResult {
+                tool_use_id: "srv_1".into(),
+                content: json!({ "type": "web_search_tool_result_error", "error_code": "unavailable" }),
+                is_error: true,
+            },
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            },
+        ])
+        .await;
+        result.expect("stream succeeds");
+        assert_eq!(stdout, "Checking\n");
+        assert!(
+            stderr.contains("[server-tool] web_search: oxide code"),
+            "stderr: {stderr}"
+        );
+        assert!(stderr.contains("[server-tool:error]"), "stderr: {stderr}");
+    }
+
     fn test_workspace(wire: &Arc<ScriptedWire>, workdir: &Path) -> WorkspaceRuntime {
         test_workspace_with_wire(Arc::clone(wire) as Arc<dyn Wire>, workdir)
     }
@@ -1590,6 +1660,8 @@ mod tests {
                         auth_command: None,
                         extra_headers: BTreeMap::new(),
                         wire_hints: ox_core::config::ProviderWireHints::default(),
+                        server_tools: Vec::new(),
+                        extra_body: BTreeMap::new(),
                         extra_ca_certs: Vec::new(),
                         no_proxy: false,
                         timeout_ms: None,
@@ -1602,6 +1674,8 @@ mod tests {
                     context_window: None,
                     max_output_tokens: None,
                     reasoning_effort: None,
+                    server_tools: Vec::new(),
+                    extra_body: BTreeMap::new(),
                     catalog_model: None,
                 },
                 active_profile: None,

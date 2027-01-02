@@ -1816,6 +1816,8 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: Some(model_b),
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -1969,6 +1971,8 @@ async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire(
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: std::collections::BTreeMap::new(),
         },
     );
 
@@ -1993,6 +1997,8 @@ async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire(
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -2084,6 +2090,8 @@ fn test_multi_model_runtime() -> ResolvedRuntime {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: std::collections::BTreeMap::new(),
         },
     );
     runtime.subagent.models.insert(
@@ -2096,6 +2104,8 @@ fn test_multi_model_runtime() -> ResolvedRuntime {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: std::collections::BTreeMap::new(),
         },
     );
     runtime
@@ -2128,6 +2138,8 @@ fn test_resolved_runtime() -> ResolvedRuntime {
                 auth_command: None,
                 extra_headers: std::collections::BTreeMap::new(),
                 wire_hints: ox_core::config::ProviderWireHints::default(),
+                server_tools: Vec::new(),
+                extra_body: std::collections::BTreeMap::new(),
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
                 timeout_ms: None,
@@ -2140,6 +2152,8 @@ fn test_resolved_runtime() -> ResolvedRuntime {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: std::collections::BTreeMap::new(),
             catalog_model: None,
         },
         active_profile: None,
@@ -2474,6 +2488,8 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };

@@ -123,6 +123,9 @@ impl SubagentProgressTracker {
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::TextDelta(_)
             | AgentEvent::ToolProgress { .. }
+            | AgentEvent::ServerToolUse { .. }
+            | AgentEvent::ServerToolResult { .. }
+            | AgentEvent::Citation(_)
             | AgentEvent::SteeringInjected { .. }
             | AgentEvent::SteeringRejected { .. }
             | AgentEvent::Compacted { .. }

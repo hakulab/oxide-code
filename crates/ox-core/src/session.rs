@@ -1216,7 +1216,7 @@ pub fn derive_session_title(input: &str) -> String {
 pub fn derive_session_title_from_message(message: &Message) -> Option<String> {
     let mut text = String::new();
     for block in message.display_content() {
-        if let ContentBlock::Text { text: chunk } = block {
+        if let ContentBlock::Text { text: chunk, .. } = block {
             if !text.is_empty() {
                 text.push(' ');
             }

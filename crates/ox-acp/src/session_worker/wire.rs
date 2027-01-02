@@ -7,7 +7,10 @@ use ox_core::agent::{AgentEvent, SteeringMessage, SteeringMode, SteeringOrigin};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::Usage;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{AttachmentSource, ContentBlock, Message, MessageDisplay};
+use ox_core::message::{
+    AttachmentSource, ContentBlock, Message, MessageDisplay, format_citations_footer,
+    format_server_tool_result, format_server_tool_summary,
+};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginNoticeEvent, PluginNoticeSeverity};
 use ox_core::subagent::TeamEvent;
@@ -152,25 +155,20 @@ impl SessionWorker {
         tool_calls: &mut HashMap<String, InFlightToolCall>,
         event: AgentEvent,
     ) -> WriteStatus {
+        if self.flush_citations_before_event(&event).await == WriteStatus::Closed {
+            return WriteStatus::Closed;
+        }
+
         match event {
             AgentEvent::TextDelta(text) => {
-                publish_text_chunk(
-                    UpdateSink::Bus(&self.event_bus),
-                    &self.session_id,
-                    "agent_message_chunk",
-                    &text,
-                )
-                .await
+                if !text.is_empty() {
+                    self.citation_buffer.wrote_text = true;
+                }
+                self.write_text_chunk("agent_message_chunk", &text).await
             }
 
             AgentEvent::ThinkingDelta(text) => {
-                publish_text_chunk(
-                    UpdateSink::Bus(&self.event_bus),
-                    &self.session_id,
-                    "agent_thought_chunk",
-                    &text,
-                )
-                .await
+                self.write_text_chunk("agent_thought_chunk", &text).await
             }
 
             AgentEvent::ToolCallStart {
@@ -179,17 +177,14 @@ impl SessionWorker {
                 arguments,
                 summary,
             } => {
-                self.write_tool_call_start_event(
-                    tools,
-                    tool_calls,
-                    ToolCallStartInput {
-                        call_id: &id,
-                        name: &name,
-                        summary: summary.as_deref(),
-                        arguments,
-                    },
-                )
-                .await
+                let start = ToolCallStartInput {
+                    call_id: &id,
+                    name: &name,
+                    summary: summary.as_deref(),
+                    arguments,
+                };
+                self.write_tool_call_start_event(tools, tool_calls, start)
+                    .await
             }
 
             AgentEvent::ToolProgress {
@@ -206,17 +201,33 @@ impl SessionWorker {
                 is_error,
                 display,
             } => {
-                self.write_tool_call_result_event(
-                    tool_calls,
-                    ToolCallResultInput {
-                        call_id: &call_id,
-                        name: &name,
-                        content: &content,
-                        is_error,
-                        display,
-                    },
-                )
-                .await
+                let result = ToolCallResultInput {
+                    call_id: &call_id,
+                    name: &name,
+                    content: &content,
+                    is_error,
+                    display,
+                };
+                self.write_tool_call_result_event(tool_calls, result).await
+            }
+
+            AgentEvent::ServerToolUse { id, name, input } => {
+                self.write_server_tool_use(tools, tool_calls, &id, &name, input)
+                    .await
+            }
+
+            AgentEvent::ServerToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                self.write_server_tool_result(tool_calls, &tool_use_id, &content, is_error)
+                    .await
+            }
+
+            AgentEvent::Citation(citation) => {
+                self.citation_buffer.pending.push(citation);
+                self.write_status()
             }
 
             AgentEvent::SteeringInjected {
@@ -239,10 +250,7 @@ impl SessionWorker {
                 trigger,
                 ..
             } => {
-                self.latest_context_tokens = 0;
-                self.sync_runtime_usage();
-                self.session.agent_mut().refresh_system_prompt();
-                self.write_compacted(before_messages, after_messages, summary_chars, trigger)
+                self.write_compacted_event(before_messages, after_messages, summary_chars, trigger)
                     .await
             }
 
@@ -259,6 +267,59 @@ impl SessionWorker {
             | AgentEvent::PromptRejected { .. }
             | AgentEvent::Error(_) => WriteStatus::Written,
         }
+    }
+
+    async fn write_text_chunk(&mut self, update_kind: &str, text: &str) -> WriteStatus {
+        publish_text_chunk(
+            UpdateSink::Bus(&self.event_bus),
+            &self.session_id,
+            update_kind,
+            text,
+        )
+        .await
+    }
+
+    async fn write_server_tool_use(
+        &mut self,
+        tools: &ToolRegistry,
+        tool_calls: &mut HashMap<String, InFlightToolCall>,
+        call_id: &str,
+        name: &str,
+        input: Value,
+    ) -> WriteStatus {
+        let summary = format_server_tool_summary(&input);
+        self.write_tool_call_start_event(
+            tools,
+            tool_calls,
+            ToolCallStartInput {
+                call_id,
+                name,
+                summary: summary.as_deref(),
+                arguments: input,
+            },
+        )
+        .await
+    }
+
+    async fn write_server_tool_result(
+        &mut self,
+        tool_calls: &mut HashMap<String, InFlightToolCall>,
+        tool_use_id: &str,
+        content: &Value,
+        is_error: bool,
+    ) -> WriteStatus {
+        let rendered = format_server_tool_result(content, is_error);
+        self.write_tool_call_result_event(
+            tool_calls,
+            ToolCallResultInput {
+                call_id: tool_use_id,
+                name: "server_tool",
+                content: &rendered,
+                is_error,
+                display: None,
+            },
+        )
+        .await
     }
 
     async fn write_tool_call_start_event(
@@ -543,6 +604,55 @@ impl SessionWorker {
             .await
     }
 
+    async fn write_compacted_event(
+        &mut self,
+        before_messages: usize,
+        after_messages: usize,
+        summary_chars: usize,
+        trigger: CompactionTrigger,
+    ) -> WriteStatus {
+        self.citation_buffer.pending.clear();
+        self.citation_buffer.wrote_text = false;
+        self.latest_context_tokens = 0;
+        self.sync_runtime_usage();
+        self.session.agent_mut().refresh_system_prompt();
+        self.write_compacted(before_messages, after_messages, summary_chars, trigger)
+            .await
+    }
+
+    async fn flush_citations_before_event(&mut self, event: &AgentEvent) -> WriteStatus {
+        if !matches!(
+            event,
+            AgentEvent::ThinkingDelta(_)
+                | AgentEvent::ToolCallStart { .. }
+                | AgentEvent::ServerToolUse { .. }
+                | AgentEvent::ServerToolResult { .. }
+                | AgentEvent::SteeringInjected { .. }
+        ) {
+            return self.write_status();
+        }
+        let status = self.flush_pending_citations().await;
+        self.citation_buffer.wrote_text = false;
+        status
+    }
+
+    pub(super) async fn flush_pending_citations(&mut self) -> WriteStatus {
+        if self.citation_buffer.pending.is_empty() {
+            return self.write_status();
+        }
+        let citations = std::mem::take(&mut self.citation_buffer.pending);
+        let Some(footer) = format_citations_footer(&citations) else {
+            return self.write_status();
+        };
+        let chunk = if self.citation_buffer.wrote_text {
+            format!("\n\n{footer}")
+        } else {
+            footer
+        };
+        self.citation_buffer.wrote_text = false;
+        self.write_text_chunk("agent_message_chunk", &chunk).await
+    }
+
     pub(super) async fn send_session_update(&mut self, update: Value) -> WriteStatus {
         self.event_bus
             .publish_update(&self.session_id, update)
@@ -776,7 +886,7 @@ pub fn encode_user_attachment_content(
 
 pub(crate) fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
     match block {
-        ContentBlock::Text { text } if !text.is_empty() => Some(json!({
+        ContentBlock::Text { text, .. } if !text.is_empty() => Some(json!({
             "type": "text",
             "text": text,
         })),

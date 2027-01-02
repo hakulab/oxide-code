@@ -743,6 +743,7 @@ mod tests {
             TranscriptEntry::User(UserMessage::from_blocks(&[
                 ContentBlock::Text {
                     text: "Check ".into(),
+                    citations: Vec::new(),
                 },
                 img.clone(),
             ])),

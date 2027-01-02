@@ -2,9 +2,10 @@
 
 use ox_protocol::plugin::TaskFinalState;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::compaction::CompactionMetadata;
+use crate::config::ProviderWire;
 
 pub use ox_protocol::plugin::ToolDefinition as ToolSpec;
 
@@ -44,6 +45,9 @@ pub enum ContentBlock {
     Text {
         /// Text body.
         text: String,
+        /// Optional provider-native citations or grounding metadata preserved verbatim for replay.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        citations: Vec<Value>,
     },
     /// Binary or document attachment supplied in a message.
     Attachment {
@@ -90,6 +94,233 @@ pub enum ContentBlock {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_error: bool,
     },
+    /// A provider-native server-side tool invocation executed by the model provider.
+    ServerToolUse {
+        /// Unique identifier for correlating the matching [`ContentBlock::ServerToolResult`].
+        id: String,
+        /// Name of the provider-native server tool.
+        name: String,
+        /// JSON input arguments passed to the server tool.
+        input: Value,
+        /// Provider wire that emitted this block, used to guard cross-provider replay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wire: Option<ProviderWire>,
+        /// Additional provider-specific wire fields preserved verbatim for multi-turn replay.
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        extra: Map<String, Value>,
+    },
+    /// The provider-supplied result of a [`ContentBlock::ServerToolUse`].
+    ServerToolResult {
+        /// Identifier of the originating [`ContentBlock::ServerToolUse`].
+        tool_use_id: String,
+        /// Provider-native JSON result payload preserved verbatim for multi-turn replay.
+        content: Value,
+        /// Whether the server tool invocation reported an error.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+        /// Provider wire that emitted this block, used to guard cross-provider replay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wire: Option<ProviderWire>,
+        /// Additional provider-specific wire fields preserved verbatim for multi-turn replay.
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        extra: Map<String, Value>,
+    },
+}
+
+impl ContentBlock {
+    /// Creates a plain [`ContentBlock::Text`] with no attached citations.
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text {
+            text: text.into(),
+            citations: Vec::new(),
+        }
+    }
+}
+
+/// Extracts a concise single-line summary from a server-tool `input` payload (for example a
+/// search query or URL) without dumping raw JSON.
+#[must_use]
+pub fn format_server_tool_summary(input: &Value) -> Option<String> {
+    if let Some(query) = input
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(query.to_owned());
+    }
+    if let Some(url) = input
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(url.to_owned());
+    }
+    if let Some(queries) = input.get("queries").and_then(Value::as_array) {
+        let joined: Vec<&str> = queries
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(3)
+            .collect();
+        if !joined.is_empty() {
+            return Some(joined.join(", "));
+        }
+    }
+    if let Some(action) = input.get("action")
+        && let Some(summary) = format_server_tool_summary(action)
+    {
+        return Some(summary);
+    }
+    None
+}
+
+/// Formats a provider-native server-tool result payload into a concise human-readable summary
+/// without dumping raw JSON blobs.
+#[must_use]
+pub fn format_server_tool_result(content: &Value, is_error: bool) -> String {
+    if is_error {
+        if let Some(msg) = content
+            .get("error_code")
+            .or_else(|| content.get("message"))
+            .or_else(|| content.get("error"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("server tool error: {msg}");
+        }
+        return "server tool error".to_owned();
+    }
+
+    if let Some(items) = content.as_array() {
+        let mut lines = Vec::new();
+        for item in items.iter().take(8) {
+            if let Some(line) = format_result_item(item) {
+                lines.push(line);
+            }
+        }
+        if !lines.is_empty() {
+            let suffix = if items.len() > lines.len() {
+                format!("\n... (+{} more)", items.len() - lines.len())
+            } else {
+                String::new()
+            };
+            return format!("{}{suffix}", lines.join("\n"));
+        }
+        return format!("{} result(s)", items.len());
+    }
+
+    if let Some(chunks) = content.get("grounding_chunks").and_then(Value::as_array) {
+        let lines: Vec<String> = chunks
+            .iter()
+            .take(8)
+            .filter_map(format_result_item)
+            .collect();
+        if !lines.is_empty() {
+            return lines.join("\n");
+        }
+    }
+
+    if let Some(line) = format_result_item(content) {
+        return line;
+    }
+
+    if let Some(status) = content
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return status.to_owned();
+    }
+
+    if let Some(text) = content.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return text.to_owned();
+    }
+
+    "completed".to_owned()
+}
+
+fn format_result_item(item: &Value) -> Option<String> {
+    let url = item
+        .get("url")
+        .or_else(|| item.get("uri"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (title, url) {
+        (Some(title), Some(url)) => Some(format!("- {title} ({url})")),
+        (None, Some(url)) => Some(format!("- {url}")),
+        (Some(title), None) => Some(format!("- {title}")),
+        (None, None) => None,
+    }
+}
+
+/// Formats a single provider-native citation object into a concise Markdown source label
+/// (`[title](url)` or bare URL / title), returning `None` when the citation carries no
+/// displayable reference.
+#[must_use]
+pub fn format_citation_entry(citation: &Value) -> Option<String> {
+    let url = citation
+        .get("url")
+        .or_else(|| citation.get("uri"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let title = citation
+        .get("title")
+        .or_else(|| citation.get("document_title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (title, url) {
+        (Some(title), Some(url)) => Some(format!("[{title}]({url})")),
+        (None, Some(url)) => Some(url.to_owned()),
+        (Some(title), None) => Some(title.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// Formats a deduplicated Markdown sources footer for `citations`, returning `None` when no
+/// displayable citations are present.
+#[must_use]
+pub fn format_citations_footer(citations: &[Value]) -> Option<String> {
+    let mut entries = Vec::new();
+    for citation in citations {
+        if let Some(formatted) = format_citation_entry(citation)
+            && !entries.contains(&formatted)
+        {
+            entries.push(formatted);
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = entries
+        .into_iter()
+        .map(|entry| format!("- {entry}"))
+        .collect();
+    Some(format!("Sources:\n{}", lines.join("\n")))
+}
+
+/// Renders assistant `text` followed by a deduplicated Markdown `Sources:` footer when
+/// `citations` contains displayable entries.
+#[must_use]
+pub fn render_text_with_citations(text: &str, citations: &[Value]) -> String {
+    match format_citations_footer(citations) {
+        Some(footer) if text.is_empty() => footer,
+        Some(footer) => format!("{text}\n\n{footer}"),
+        None => text.to_owned(),
+    }
 }
 
 /// Completion outcome of a background subagent notification.
@@ -336,12 +567,17 @@ impl Message {
 
     /// Creates a user message containing a single text block.
     pub fn user(text: impl Into<String>) -> Self {
-        Self::new(Role::User, vec![ContentBlock::Text { text: text.into() }])
+        Self::new(Role::User, vec![ContentBlock::text(text)])
     }
 
     /// Creates a user message from ordered content blocks, omitting empty text blocks.
     pub fn user_blocks(mut content: Vec<ContentBlock>) -> Self {
-        content.retain(|block| !matches!(block, ContentBlock::Text { text } if text.is_empty()));
+        content.retain(|block| {
+            !matches!(
+                block,
+                ContentBlock::Text { text, citations } if text.is_empty() && citations.is_empty()
+            )
+        });
         Self::new(Role::User, content)
     }
 
@@ -352,17 +588,14 @@ impl Message {
             return Self::user_blocks(attachments);
         }
         let mut content = Vec::with_capacity(1 + attachments.len());
-        content.push(ContentBlock::Text { text });
+        content.push(ContentBlock::text(text));
         content.extend(attachments);
         Self::user_blocks(content)
     }
 
     /// Creates an assistant message containing a single text block.
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self::new(
-            Role::Assistant,
-            vec![ContentBlock::Text { text: text.into() }],
-        )
+        Self::new(Role::Assistant, vec![ContentBlock::text(text)])
     }
 }
 
@@ -411,32 +644,20 @@ mod tests {
         };
 
         let msg = Message::user_blocks(vec![
-            ContentBlock::Text {
-                text: String::new(),
-            },
-            ContentBlock::Text {
-                text: "Compare ".into(),
-            },
+            ContentBlock::text(""),
+            ContentBlock::text("Compare "),
             attachment.clone(),
-            ContentBlock::Text {
-                text: String::new(),
-            },
-            ContentBlock::Text {
-                text: " with the logs.".into(),
-            },
+            ContentBlock::text(""),
+            ContentBlock::text(" with the logs."),
         ]);
 
         assert_eq!(msg.role, Role::User);
         assert_eq!(
             msg.content,
             vec![
-                ContentBlock::Text {
-                    text: "Compare ".into(),
-                },
+                ContentBlock::text("Compare "),
                 attachment,
-                ContentBlock::Text {
-                    text: " with the logs.".into(),
-                },
+                ContentBlock::text(" with the logs."),
             ]
         );
     }
@@ -455,12 +676,7 @@ mod tests {
         assert_eq!(with_text.role, Role::User);
         assert_eq!(
             with_text.content,
-            vec![
-                ContentBlock::Text {
-                    text: "Describe this".into(),
-                },
-                attachment.clone(),
-            ]
+            vec![ContentBlock::text("Describe this"), attachment.clone()]
         );
 
         let without_text = Message::user_with_attachments("", vec![attachment.clone()]);
@@ -482,9 +698,7 @@ mod tests {
 
     #[test]
     fn display_is_omitted_from_wire_json_and_overrides_display_content() {
-        let raw_blocks = vec![ContentBlock::Text {
-            text: "please $review this".into(),
-        }];
+        let raw_blocks = vec![ContentBlock::text("please $review this")];
         let msg = Message::user("<skill name=\"review\">\nBody\n</skill>\n\nplease $review this")
             .with_display(MessageDisplay::UserPrompt {
                 content: raw_blocks.clone(),

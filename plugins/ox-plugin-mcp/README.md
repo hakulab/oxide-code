@@ -197,6 +197,28 @@ Interactive login and token lifecycle:
 
 Subcommand: `ox-plugin-mcp auth <server>` runs the interactive OAuth 2.1 + PKCE flow for `<server>` and saves the token to `$XDG_STATE_HOME/ox/mcp-tokens.json`.
 
+## Web Search and Fetch Recipes
+
+`ox-core` keeps zero HTML scraping or search-client dependencies. For general, provider-agnostic `web_search` and `web_fetch` tools across any model, connect external MCP servers under `[mcp.servers.<name>]` in `config.toml`:
+
+```toml title="config.toml"
+# Page fetching via the official MCP Fetch server (stdio)
+[mcp.servers.fetch]
+command = ["uvx", "mcp-server-fetch"]
+
+# Web search via Exa (Streamable HTTP)
+[mcp.servers.exa]
+url = "https://mcp.exa.ai/mcp"
+bearer_token_file = "/path/to/exa.key"
+
+# Web search via Brave Search (stdio with secret file)
+[mcp.servers.brave]
+command = ["npx", "-y", "@modelcontextprotocol/server-brave-search"]
+env_files = { BRAVE_API_KEY = "/path/to/brave.key" }
+```
+
+Discovered tools appear as `fetch__fetch`, `exa__web_search_exa`, and `brave__brave_web_search` (loaded on demand when `defer_tools = true`). For provider-native server-side tools, see [Server-Side Tools and `extra_body`][server-tools-docs].
+
 ## Protocol Behavior
 
 | Method            | Behavior                                                                                                                                                                                                                  |
@@ -234,3 +256,4 @@ Subcommand: `ox-plugin-mcp auth <server>` runs the interactive OAuth 2.1 + PKCE 
 [OAuth 2.1 + PKCE]: #oauth-21--pkce-serversnameoauth
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/plugins/protocol.md
+[server-tools-docs]: ../../docs/reference/core/configuration.md#server-side-tools-and-extra_body

@@ -139,6 +139,7 @@ fn make_worker(
         client_session_caps: session_caps,
         try_claim_auto_close: None,
         last_published_user_steering: Vec::new(),
+        citation_buffer: super::CitationBuffer::default(),
         cleaned_up: false,
         on_exit: None,
     };
@@ -2259,6 +2260,8 @@ fn build_two_tier_pricing_resolver(
         context_window: Some(100_000),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -2275,6 +2278,8 @@ fn build_two_tier_pricing_resolver(
             auth_command: None,
             extra_headers: std::collections::BTreeMap::new(),
             wire_hints: ox_core::config::ProviderWireHints::default(),
+            server_tools: Vec::new(),
+            extra_body: std::collections::BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,
@@ -2293,6 +2298,8 @@ fn build_two_tier_pricing_resolver(
             context_window: Some(100_000),
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: std::collections::BTreeMap::new(),
         },
     );
     models.insert(
@@ -2305,6 +2312,8 @@ fn build_two_tier_pricing_resolver(
             context_window: Some(200_000),
             max_output_tokens: None,
             reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: std::collections::BTreeMap::new(),
         },
     );
     let resolver = Arc::new(
@@ -3046,9 +3055,7 @@ async fn steering_injected_preserves_peer_mail_display_and_user_attachments() {
                 data: "aGVsbG8=".to_owned(),
             },
         },
-        ox_core::message::ContentBlock::Text {
-            text: "check this screenshot".to_owned(),
-        },
+        ox_core::message::ContentBlock::text("check this screenshot"),
     ]);
     let status = worker
         .write_agent_update(
@@ -3107,9 +3114,7 @@ async fn steering_actions_enqueue_promote_and_pop_last_publish_queue_updates() {
                 data: "aGVsbG8=".to_owned(),
             },
         },
-        ox_core::message::ContentBlock::Text {
-            text: "first steer".to_owned(),
-        },
+        ox_core::message::ContentBlock::text("first steer"),
     ]);
     for (id, action) in [
         (
@@ -3588,4 +3593,83 @@ async fn daemon_turn_complete_precedes_rpc_reply_and_is_suppressed_on_close() {
     assert_eq!(close_frames[0]["id"], json!(3));
     assert_eq!(close_frames[1]["id"], json!(4));
     assert_eq!(close_frames[1]["result"]["closed"], json!(true));
+}
+
+#[tokio::test]
+async fn live_stream_buffers_citations_until_turn_end_and_counts_server_tool_use_as_output() {
+    assert!(super::is_assistant_output(&AgentEvent::ServerToolUse {
+        id: "srv_1".into(),
+        name: "web_search".into(),
+        input: json!({ "query": "rust" }),
+    }));
+
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, (_writer, _), _) =
+        make_worker(dir.path(), "s-srv-live", Vec::new(), None, false);
+
+    let (stream_tx, agent_stream) = unbounded_agent_stream();
+    let (steering_tx, _steering_rx) = steering_channel();
+    let drive = tokio::spawn(async move {
+        let outcome = worker
+            .drive_prompt_stream(
+                Some((1, &json!(1))),
+                &ToolRegistry::new(),
+                agent_stream,
+                CancellationToken::new(),
+                steering_tx,
+                DetachHandle::new(),
+            )
+            .await;
+        (worker, outcome)
+    });
+
+    stream_tx
+        .send(AgentEvent::ServerToolUse {
+            id: "srv_1".into(),
+            name: "web_search".into(),
+            input: json!({ "query": "rust" }),
+        })
+        .expect("send server tool use");
+    stream_tx
+        .send(AgentEvent::ServerToolResult {
+            tool_use_id: "srv_1".into(),
+            content: json!([{ "url": "https://example.test/a", "title": "Doc A" }]),
+            is_error: false,
+        })
+        .expect("send server tool result");
+    stream_tx
+        .send(AgentEvent::TextDelta("Hello ".into()))
+        .expect("send text 1");
+    stream_tx
+        .send(AgentEvent::Citation(json!({
+            "url": "https://example.test/a",
+            "title": "Doc A",
+        })))
+        .expect("send citation 1");
+    stream_tx
+        .send(AgentEvent::TextDelta("world.".into()))
+        .expect("send text 2");
+    stream_tx
+        .send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        })
+        .expect("send done");
+
+    let (_worker, _outcome) = drive.await.expect("join drive");
+    let frames = drain_outbound(&mut out_rx);
+    let text_chunks: Vec<&str> = frames
+        .iter()
+        .filter(|f| f["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk"))
+        .filter_map(|f| f["params"]["update"]["content"]["text"].as_str())
+        .collect();
+    assert_eq!(
+        text_chunks,
+        vec![
+            "Hello ",
+            "world.",
+            "\n\nSources:\n- [Doc A](https://example.test/a)",
+        ]
+    );
 }

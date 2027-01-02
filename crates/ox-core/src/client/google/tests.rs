@@ -56,6 +56,8 @@ async fn streams_reasoning_text_tool_call_and_usage() {
         ],
         max_output_tokens: Some(256),
         reasoning_effort: Some(ReasoningEffort::Medium),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -132,6 +134,8 @@ async fn empty_api_key_file_falls_back_to_bearer_auth_command() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -187,6 +191,8 @@ async fn extra_headers_auth_takes_precedence_over_api_key() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -441,6 +447,8 @@ fn two_tool_turn_request(prompt: &str, id1: &str, id2: &str) -> Request {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     }
 }
@@ -599,6 +607,8 @@ fn tool_result_resolves_originating_tool_name() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: Some(ReasoningEffort::High),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -678,6 +688,8 @@ fn serializes_reasoning_block_with_thought_flag_and_signature() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -737,6 +749,8 @@ fn maps_reasoning_effort_levels() {
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: Some(effort),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             prompt_cache_key: None,
         };
         let encoded = serde_json::to_value(
@@ -791,6 +805,8 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -959,5 +975,110 @@ fn endpoint_validates_model_identifier_and_rejects_url_injection() {
             matches!(err, ClientError::InvalidModel(ref got) if got == invalid),
             "expected InvalidModel for `{invalid}`, got {err:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn streams_google_search_grounding_metadata_and_deduplicates_citations() {
+    let sse_body = indoc! {r#"
+        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Grounded answer."}]},"groundingMetadata":{"webSearchQueries":["rust edition"],"groundingChunks":[{"web":{"uri":"https://example.test/a","title":"Page A"}},{"web":{"uri":"https://example.test/a","title":"Page A"}}]},"finishReason":"STOP"}]}
+
+    "#};
+
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![sse_body.as_bytes().to_vec()],
+        GoogleSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(events.len(), 5);
+    assert_eq!(
+        events[0],
+        ResponseEvent::TextDelta("Grounded answer.".into())
+    );
+    assert_eq!(
+        events[1],
+        ResponseEvent::Citation(json!({
+            "type": "google_grounding",
+            "url": "https://example.test/a",
+            "title": "Page A",
+        }))
+    );
+    assert!(matches!(
+        &events[2],
+        ResponseEvent::ServerToolUse { name, input, wire, .. }
+            if name == "google_search"
+                && input == &json!({ "queries": ["rust edition"] })
+                && *wire == Some(ProviderWire::Google)
+    ));
+    assert!(matches!(
+        &events[3],
+        ResponseEvent::ServerToolResult {
+            is_error: false,
+            wire: Some(ProviderWire::Google),
+            ..
+        }
+    ));
+    assert_eq!(events[4], ResponseEvent::Done(StopReason::EndTurn));
+}
+
+#[test]
+fn serializes_google_server_tools_extra_body_and_strips_server_tool_history() {
+    let req = Request {
+        model: TEST_MODEL.into(),
+        system: None,
+        messages: vec![
+            Message::user("search"),
+            Message::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::ServerToolUse {
+                        id: "srv_1".into(),
+                        name: "web_search".into(),
+                        input: json!({ "query": "rust" }),
+                        wire: Some(ProviderWire::Anthropic),
+                        extra: Map::new(),
+                    },
+                    ContentBlock::ServerToolResult {
+                        tool_use_id: "srv_1".into(),
+                        content: json!([]),
+                        is_error: false,
+                        wire: Some(ProviderWire::Anthropic),
+                        extra: Map::new(),
+                    },
+                    ContentBlock::Text {
+                        text: "Answer.".into(),
+                        citations: vec![json!({ "type": "web_search_result_location" })],
+                    },
+                ],
+            ),
+        ],
+        tools: Vec::new(),
+        server_tools: vec![json!({ "googleSearch": {} })],
+        extra_body: BTreeMap::from([("cachedContent".into(), json!("cachedContents/123"))]),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+
+    let body: Value = serde_json::from_str(&serialize_request_json(&req).unwrap()).unwrap();
+    assert_eq!(body["tools"][0], json!({ "googleSearch": {} }));
+    assert_eq!(body["cachedContent"], json!("cachedContents/123"));
+    let parts = body["contents"][1]["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0], json!({ "text": "Answer." }));
+
+    for key in ["contents", "systemInstruction", "tools"] {
+        let bad_req = Request {
+            extra_body: BTreeMap::from([(key.into(), json!("bad"))]),
+            ..req.clone()
+        };
+        assert!(matches!(
+            serialize_request_json(&bad_req),
+            Err(ClientError::InvalidExtraBodyKey(ref got)) if got == key
+        ));
     }
 }

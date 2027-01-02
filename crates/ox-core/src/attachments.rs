@@ -628,7 +628,7 @@ fn decode_text_or_passthrough(
         media_type: media_type.to_owned(),
         reason: err.to_string(),
     })?;
-    Ok(vec![ContentBlock::Text { text }])
+    Ok(vec![ContentBlock::text(text)])
 }
 
 fn sniff_magic_bytes(bytes: &[u8]) -> Option<&'static str> {

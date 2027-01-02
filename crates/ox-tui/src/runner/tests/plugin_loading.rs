@@ -1161,7 +1161,7 @@ fn message_texts(messages: &[Message]) -> Vec<String> {
         .iter()
         .filter_map(|msg| {
             msg.content.iter().find_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.clone()),
+                ContentBlock::Text { text, .. } => Some(text.clone()),
                 _ => None,
             })
         })

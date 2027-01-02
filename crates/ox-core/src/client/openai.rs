@@ -6,15 +6,15 @@ use async_trait::async_trait;
 use futures_util::Stream;
 use ox_protocol::plugin::ProviderWireHints;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, serialize_with_extra_body,
     sse_event_stream_from_bytes,
 };
-use crate::config::ProviderConfig;
+use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the OpenAI API.
@@ -73,7 +73,8 @@ impl Wire for OpenAiWire {
             &self.credentials,
             |auth| {
                 let url = self.endpoint(auth.base_url.as_deref());
-                let body = ResponsesRequest::from_request(&req, auth.wire_hints)?;
+                let wire_req = ResponsesRequest::from_request(&req, auth.wire_hints)?;
+                let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
                 Ok((url, body))
             },
             OpenAiSseParser::default(),
@@ -95,6 +96,7 @@ where
 #[derive(Default)]
 struct OpenAiSseParser {
     saw_tool_call: bool,
+    saw_streamed_annotations: bool,
     saw_terminal: bool,
 }
 
@@ -117,6 +119,9 @@ impl SseParser for OpenAiSseParser {
         match effective_kind {
             Some("response.output_text.delta") => {
                 Self::handle_output_text_delta(event.delta, pending);
+            }
+            Some("response.output_text.annotation.added") => {
+                self.handle_annotation_added(event.annotation, pending);
             }
             Some("response.reasoning_summary_text.delta") => {
                 Self::handle_reasoning_summary_delta(event.delta, pending);
@@ -170,6 +175,17 @@ impl OpenAiSseParser {
         }
     }
 
+    fn handle_annotation_added(
+        &mut self,
+        annotation: Option<Value>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(annotation) = annotation {
+            self.saw_streamed_annotations = true;
+            pending.push_back(Ok(ResponseEvent::Citation(annotation)));
+        }
+    }
+
     fn handle_reasoning_summary_delta(
         delta: Option<String>,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
@@ -186,15 +202,38 @@ impl OpenAiSseParser {
 
     fn handle_output_item_done(
         &mut self,
-        item: Option<ResponsesOutputItem>,
+        item: Option<Value>,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
-        let Some(item) = item else {
+        let Some(raw_item) = item else {
             return;
         };
-        match item.kind.as_str() {
-            "function_call" => self.emit_function_call(item, pending),
-            "reasoning" => Self::emit_reasoning(item, pending),
+        let Some(kind) = raw_item
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        match kind.as_str() {
+            "function_call" => {
+                if let Ok(parsed) = serde_json::from_value::<ResponsesOutputItem>(raw_item) {
+                    self.emit_function_call(parsed, pending);
+                }
+            }
+            "reasoning" => {
+                if let Ok(parsed) = serde_json::from_value::<ResponsesOutputItem>(raw_item) {
+                    Self::emit_reasoning(parsed, pending);
+                }
+            }
+            "message" => {
+                if !self.saw_streamed_annotations {
+                    Self::emit_message_annotations(&raw_item, pending);
+                }
+            }
+            other if other.ends_with("_call") => {
+                Self::emit_server_tool_item(&kind, &raw_item, pending);
+            }
             _ => {}
         }
     }
@@ -318,6 +357,79 @@ impl OpenAiSseParser {
         }
     }
 
+    fn emit_message_annotations(
+        item: &Value,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let Some(parts) = item.get("content").and_then(Value::as_array) else {
+            return;
+        };
+        for part in parts {
+            if let Some(annotations) = part.get("annotations").and_then(Value::as_array) {
+                for annotation in annotations {
+                    pending.push_back(Ok(ResponseEvent::Citation(annotation.clone())));
+                }
+            }
+        }
+    }
+
+    fn emit_server_tool_item(
+        kind: &str,
+        raw_item: &Value,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let id = raw_item
+            .get("id")
+            .or_else(|| raw_item.get("call_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(kind)
+            .to_owned();
+        let input = raw_item
+            .get("action")
+            .cloned()
+            .or_else(|| raw_item.get("arguments").cloned())
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let status = raw_item
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("completed");
+        let is_error = status == "failed" || raw_item.get("error").is_some_and(|v| !v.is_null());
+
+        let mut use_extra = Map::new();
+        use_extra.insert("type".to_owned(), Value::String(kind.to_owned()));
+
+        pending.push_back(Ok(ResponseEvent::ServerToolUse {
+            id: id.clone(),
+            name: kind.to_owned(),
+            input,
+            wire: Some(ProviderWire::OpenAi),
+            extra: use_extra,
+        }));
+
+        let mut result_content = Map::new();
+        result_content.insert("status".to_owned(), Value::String(status.to_owned()));
+        if let Some(action) = raw_item.get("action") {
+            result_content.insert("action".to_owned(), action.clone());
+        }
+        if let Some(output) = raw_item.get("output") {
+            result_content.insert("output".to_owned(), output.clone());
+        }
+        if let Some(error) = raw_item.get("error") {
+            result_content.insert("error".to_owned(), error.clone());
+        }
+        let mut result_extra = Map::new();
+        result_extra.insert("type".to_owned(), Value::String(kind.to_owned()));
+
+        pending.push_back(Ok(ResponseEvent::ServerToolResult {
+            tool_use_id: id,
+            content: Value::Object(result_content),
+            is_error,
+            wire: Some(ProviderWire::OpenAi),
+            extra: result_extra,
+        }));
+    }
+
     fn emit_usage(
         usage: Option<ResponsesUsage>,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
@@ -351,7 +463,7 @@ struct ResponsesRequest<'a> {
     instructions: Option<&'a str>,
     input: Vec<ResponsesInputItem<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<ResponsesTool<'a>>,
+    tools: Vec<ResponsesToolEntry<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -378,7 +490,12 @@ impl<'a> ResponsesRequest<'a> {
             push_message_items(msg, &mut input)?;
         }
 
-        let tools = req.tools.iter().map(ResponsesTool::from_spec).collect();
+        let mut tools: Vec<ResponsesToolEntry<'a>> = req
+            .tools
+            .iter()
+            .map(|spec| ResponsesToolEntry::Client(ResponsesTool::from_spec(spec)))
+            .collect();
+        tools.extend(req.server_tools.iter().map(ResponsesToolEntry::Server));
         let reasoning = req.reasoning_effort.map(|effort| {
             let effort = match effort {
                 ReasoningEffort::Off => {
@@ -452,7 +569,7 @@ fn push_message_items<'a>(
 
     for block in &msg.content {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text, .. } => {
                 if has_attachment {
                     parts.push(ResponsesContentPart::Text {
                         text: text.as_str(),
@@ -477,7 +594,11 @@ fn push_message_items<'a>(
                 )?);
             }
 
-            ContentBlock::Reasoning { .. } => {}
+            // `store: false` requests are stateless, so server-generated server-tool items are
+            // omitted from outbound input to avoid HTTP 400 "Item not found" errors.
+            ContentBlock::Reasoning { .. }
+            | ContentBlock::ServerToolUse { .. }
+            | ContentBlock::ServerToolResult { .. } => {}
 
             ContentBlock::RedactedReasoning { data } => {
                 flush_parts(role, &mut parts, out);
@@ -603,6 +724,13 @@ impl<'a> ResponsesContentPart<'a> {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ResponsesToolEntry<'a> {
+    Client(ResponsesTool<'a>),
+    Server(&'a Value),
+}
+
+#[derive(Debug, Serialize)]
 struct ResponsesTool<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
@@ -627,7 +755,8 @@ struct ResponsesStreamEvent {
     #[serde(rename = "type")]
     kind: Option<String>,
     delta: Option<String>,
-    item: Option<ResponsesOutputItem>,
+    annotation: Option<Value>,
+    item: Option<Value>,
     response: Option<ResponsesCompletedBody>,
     error: Option<ResponsesErrorField>,
     message: Option<String>,
@@ -635,8 +764,6 @@ struct ResponsesStreamEvent {
 
 #[derive(Debug, Deserialize)]
 struct ResponsesOutputItem {
-    #[serde(rename = "type")]
-    kind: String,
     call_id: Option<String>,
     name: Option<String>,
     arguments: Option<String>,
@@ -715,7 +842,8 @@ fn non_empty(value: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
     let wire_req = ResponsesRequest::from_request(req, ProviderWireHints::default())?;
-    serde_json::to_string(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))
+    let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
+    serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 
 #[cfg(test)]

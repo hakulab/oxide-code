@@ -3025,10 +3025,12 @@ fn render_pending_steering_strip_preserves_interleaved_text_and_attachment_order
         SteeringMessage::blocks(vec![
             ox_core::message::ContentBlock::Text {
                 text: "Compare".into(),
+                citations: Vec::new(),
             },
             png,
             ox_core::message::ContentBlock::Text {
                 text: "against".into(),
+                citations: Vec::new(),
             },
             pdf,
         ]),
@@ -3499,6 +3501,7 @@ fn pending_steering_multi_row_pins_hint_to_last_row_and_preserves_chip_style() {
             png,
             ContentBlock::Text {
                 text: "and trailing overflow text that must truncate cleanly".into(),
+                citations: Vec::new(),
             },
         ]),
         SteeringMode::Queue,

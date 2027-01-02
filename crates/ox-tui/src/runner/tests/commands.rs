@@ -881,6 +881,7 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
         submitted.display_content(),
         &[ox_core::message::ContentBlock::Text {
             text: "/review crates/ox-tui".into(),
+            citations: Vec::new(),
         }]
     );
     assert!(active_turn.stream.is_some());
@@ -964,6 +965,7 @@ async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loa
         Some(
             [ox_core::message::ContentBlock::Text {
                 text: "Queued plugin prompt".into(),
+                citations: Vec::new(),
             }]
             .as_slice()
         )
@@ -1676,6 +1678,8 @@ fn switch_agent_model_and_effort_use_extends_catalog_entry() {
             max_output_tokens: None,
             reasoning_effort: None,
             pricing: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
         },
     )]);
     let default_target = ResolvedModelTarget {
@@ -1687,6 +1691,8 @@ fn switch_agent_model_and_effort_use_extends_catalog_entry() {
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -2302,6 +2308,8 @@ fn test_switching_fixture() -> (Agent, Arc<ConfigModelResolver>) {
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: Some(ReasoningEffort::Xhigh),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
@@ -2473,6 +2481,8 @@ fn test_provider_config(
         auth_command: None,
         extra_headers: std::collections::BTreeMap::new(),
         wire_hints: ox_core::config::ProviderWireHints::default(),
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
         extra_ca_certs: Vec::new(),
         no_proxy: false,
         timeout_ms: None,
@@ -2494,6 +2504,8 @@ fn test_model_config(
         max_output_tokens: None,
         reasoning_effort,
         pricing: None,
+        server_tools: Vec::new(),
+        extra_body: std::collections::BTreeMap::new(),
     }
 }
 
@@ -2692,7 +2704,7 @@ fn collect_message_text(message: &Message) -> String {
         .content
         .iter()
         .filter_map(|block| match block {
-            ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
+            ox_core::message::ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect()
@@ -3323,6 +3335,8 @@ fn profile_switching_fixture(cwd: &std::path::Path) -> (Agent, Arc<ConfigModelRe
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: Some(ox_core::client::ReasoningEffort::High),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::ConfiguredKey {
             key: "base".to_owned(),

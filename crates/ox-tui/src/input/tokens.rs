@@ -205,6 +205,7 @@ fn flush_text_block(current_text: &mut String, content: &mut Vec<ContentBlock>) 
     } else {
         content.push(ContentBlock::Text {
             text: std::mem::take(current_text),
+            citations: Vec::new(),
         });
     }
 }
@@ -409,6 +410,7 @@ mod tests {
             resolved.content[0],
             ContentBlock::Text {
                 text: "看看 ".to_owned(),
+                citations: Vec::new(),
             }
         );
         assert_eq!(resolved.content[1], img);
@@ -416,6 +418,7 @@ mod tests {
             resolved.content[2],
             ContentBlock::Text {
                 text: " 和 ".to_owned(),
+                citations: Vec::new(),
             }
         );
         assert!(matches!(
@@ -430,6 +433,7 @@ mod tests {
             resolved.content[4],
             ContentBlock::Text {
                 text: " 🚀".to_owned(),
+                citations: Vec::new(),
             }
         );
     }
@@ -452,11 +456,13 @@ mod tests {
                 content: vec![
                     ContentBlock::Text {
                         text: "Compare ".to_owned(),
+                        citations: Vec::new(),
                     },
                     img_a,
                     img_b,
                     ContentBlock::Text {
                         text: "!".to_owned(),
+                        citations: Vec::new(),
                     },
                 ],
                 history_text: "Compare    !".to_owned(),

@@ -118,7 +118,7 @@ pub fn accumulate_messages_into_snapshot(
 
         for block in &message.content {
             match block {
-                ContentBlock::Text { text } => {
+                ContentBlock::Text { text, .. } => {
                     let tokens = estimate_text_tokens(text);
                     match message.role {
                         Role::User => {
@@ -158,21 +158,14 @@ pub fn accumulate_messages_into_snapshot(
                 ContentBlock::ToolResult {
                     call_id, content, ..
                 } => {
-                    let tokens = estimate_text_tokens(content);
-                    snapshot.tool_output_tokens =
-                        snapshot.tool_output_tokens.saturating_add(tokens);
-                    snapshot.tool_result_count = snapshot.tool_result_count.saturating_add(1);
-                    let tool_name = call_names
-                        .get(call_id.as_str())
-                        .copied()
-                        .unwrap_or("unknown");
-                    if snapshot
-                        .largest_tool_output
-                        .as_ref()
-                        .is_none_or(|(_, max_tokens)| tokens > *max_tokens)
-                    {
-                        snapshot.largest_tool_output = Some((tool_name.to_owned(), tokens));
-                    }
+                    record_tool_output_tokens(
+                        snapshot,
+                        call_names
+                            .get(call_id.as_str())
+                            .copied()
+                            .unwrap_or("unknown"),
+                        estimate_text_tokens(content),
+                    );
                 }
 
                 ContentBlock::Attachment { .. } => {
@@ -180,8 +173,44 @@ pub fn accumulate_messages_into_snapshot(
                         .attachment_tokens
                         .saturating_add(ATTACHMENT_TOKEN_ESTIMATE);
                 }
+
+                ContentBlock::ServerToolUse {
+                    id, name, input, ..
+                } => {
+                    call_names.insert(id.as_str(), name.as_str());
+                    let tokens = estimate_text_tokens(name)
+                        .saturating_add(estimate_text_tokens(&input.to_string()));
+                    snapshot.assistant_tokens = snapshot.assistant_tokens.saturating_add(tokens);
+                }
+
+                ContentBlock::ServerToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => {
+                    record_tool_output_tokens(
+                        snapshot,
+                        call_names
+                            .get(tool_use_id.as_str())
+                            .copied()
+                            .unwrap_or("server_tool"),
+                        estimate_text_tokens(&content.to_string()),
+                    );
+                }
             }
         }
+    }
+}
+
+fn record_tool_output_tokens(snapshot: &mut SessionContextSnapshot, tool_name: &str, tokens: u64) {
+    snapshot.tool_output_tokens = snapshot.tool_output_tokens.saturating_add(tokens);
+    snapshot.tool_result_count = snapshot.tool_result_count.saturating_add(1);
+    if snapshot
+        .largest_tool_output
+        .as_ref()
+        .is_none_or(|(_, max_tokens)| tokens > *max_tokens)
+    {
+        snapshot.largest_tool_output = Some((tool_name.to_owned(), tokens));
     }
 }
 

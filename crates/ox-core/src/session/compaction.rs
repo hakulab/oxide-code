@@ -402,7 +402,7 @@ fn first_user_turn_preview(messages: &[StoredMessage]) -> Option<String> {
     let user_msg = messages.iter().find(|m| is_user_turn(&m.message))?;
     let mut parts = Vec::new();
     for block in user_msg.message.display_content() {
-        if let ContentBlock::Text { text } = block {
+        if let ContentBlock::Text { text, .. } = block {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 parts.push(trimmed);

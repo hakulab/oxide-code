@@ -10,7 +10,7 @@ use ox_core::message::Message;
 use super::dispatch::apply_text_input_command;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, finalize_running_tool_calls_on_done,
-    finalize_running_tool_calls_on_error, messages_to_transcript_entries,
+    finalize_running_tool_calls_on_error, flush_pending_citations, messages_to_transcript_entries,
 };
 use super::{
     App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
@@ -32,6 +32,7 @@ pub struct SideChatState {
     pub messages: Vec<Message>,
     /// Starts with the fork divider followed by side-chat turns only.
     pub entries: TrackedEntries,
+    pending_citations: Vec<serde_json::Value>,
     pub(crate) input: TextInput,
     pub scroll: ScrollState,
     expand_overrides: ExpandOverrides,
@@ -64,6 +65,7 @@ impl SideChatState {
             title,
             messages,
             entries: TrackedEntries::from_vec(entries),
+            pending_citations: Vec::new(),
             input: TextInput::default(),
             scroll: ScrollState::new(),
             expand_overrides: ExpandOverrides::new(),
@@ -146,12 +148,18 @@ impl SideChatState {
     fn apply_agent_event_at(&mut self, event: AgentEvent, now: Instant) {
         let prev_len = self.entries.len();
         let prev_rev = self.entries.collection_rev();
-        match apply_stream_event_to_entries(&mut self.entries, event, now) {
+        match apply_stream_event_to_entries(
+            &mut self.entries,
+            &mut self.pending_citations,
+            event,
+            now,
+        ) {
             Err(AgentEvent::Done {
                 reason,
                 turns,
                 messages,
             }) => {
+                flush_pending_citations(&mut self.entries, &mut self.pending_citations);
                 finalize_running_tool_calls_on_done(&mut self.entries, now);
                 if !messages.is_empty() {
                     self.messages = messages;
@@ -190,6 +198,7 @@ impl SideChatState {
             }
 
             Err(AgentEvent::Error(err)) => {
+                flush_pending_citations(&mut self.entries, &mut self.pending_citations);
                 finalize_running_tool_calls_on_error(&mut self.entries, now, &err);
                 self.turn_started_at = None;
                 self.entries
@@ -212,7 +221,10 @@ impl SideChatState {
                 | AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
                 | AgentEvent::ToolProgress { .. }
-                | AgentEvent::ToolResult { .. },
+                | AgentEvent::ToolResult { .. }
+                | AgentEvent::ServerToolUse { .. }
+                | AgentEvent::ServerToolResult { .. }
+                | AgentEvent::Citation(_),
             ) => unreachable!("streaming events handled above"),
         }
         self.scroll.record_unread_delta(

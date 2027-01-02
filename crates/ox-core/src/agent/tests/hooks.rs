@@ -115,7 +115,7 @@ async fn lifecycle_hooks_fire_and_inject_context() {
     );
     assert!(recorded[0].messages[0].content.iter().any(|b| matches!(
         b,
-        ContentBlock::Text { text } if text == "prompt-ctx"
+        ContentBlock::Text { text, .. } if text == "prompt-ctx"
     )));
 
     let log = std::fs::read_to_string(&log_file).expect("read lifecycle log");
@@ -610,7 +610,7 @@ async fn stop_hook_blocks_and_continues_with_session_and_assistant_context() {
         msg.role == Role::User
             && msg.content.iter().any(|block| matches!(
                 block,
-                ContentBlock::Text { text } if text == "Stop blocked by hook: run cargo test before stopping"
+                ContentBlock::Text { text, .. } if text == "Stop blocked by hook: run cargo test before stopping"
             ))
     }));
 
@@ -2299,9 +2299,7 @@ async fn user_prompt_submit_and_tool_context_tags_propagate_before_post_tool_use
     assert_eq!(final_messages[0].context_tags, vec!["skill:prompt-tag"]);
     assert_eq!(
         final_messages[0].display_content(),
-        &[crate::message::ContentBlock::Text {
-            text: "hello $prompt-tag".to_owned(),
-        }]
+        &[crate::message::ContentBlock::text("hello $prompt-tag")]
     );
     assert_eq!(final_messages[2].context_tags, vec!["skill:from-tool"]);
 

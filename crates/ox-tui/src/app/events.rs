@@ -4,7 +4,10 @@ use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
 use ox_core::compaction::has_leading_compaction_summary;
-use ox_core::message::{ContentBlock, Message, MessageDisplay, Role};
+use ox_core::message::{
+    ContentBlock, Message, MessageDisplay, Role, format_server_tool_result,
+    format_server_tool_summary, render_text_with_citations,
+};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_protocol::display::{ToolDisplay, sanitize_single_line};
@@ -84,8 +87,12 @@ impl App {
             };
             let prev_len = session.transcript.entries.len();
             let prev_rev = session.transcript.entries.collection_rev();
-            let stream_update =
-                apply_stream_event_to_entries(&mut session.transcript.entries, event, now);
+            let stream_update = apply_stream_event_to_entries(
+                &mut session.transcript.entries,
+                &mut session.transcript.pending_citations,
+                event,
+                now,
+            );
             match &stream_update {
                 Ok(StreamEntryUpdate::Streaming) => {
                     session.activity.set_busy(AppStatus::Streaming, now);
@@ -206,7 +213,10 @@ impl App {
             | AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolCallStart { .. }
             | AgentEvent::ToolProgress { .. }
-            | AgentEvent::ToolResult { .. } => unreachable!("streaming events handled above"),
+            | AgentEvent::ToolResult { .. }
+            | AgentEvent::ServerToolUse { .. }
+            | AgentEvent::ServerToolResult { .. }
+            | AgentEvent::Citation(_) => unreachable!("streaming events handled above"),
         }
     }
 
@@ -279,6 +289,10 @@ impl App {
         let Some(session) = self.sessions.get_mut(target) else {
             return;
         };
+        flush_pending_citations(
+            &mut session.transcript.entries,
+            &mut session.transcript.pending_citations,
+        );
         let start_att_idx = session.transcript.attachment_count() + 1;
         let entry = user_message_to_transcript_entry(&message, start_att_idx);
         session.transcript.entries.push(entry);
@@ -357,6 +371,10 @@ impl App {
         let now = self.task_clock_now();
         let is_focused = *self.sessions.focused() == SessionTarget::Root;
         let session = self.sessions.root_mut();
+        flush_pending_citations(
+            &mut session.transcript.entries,
+            &mut session.transcript.pending_citations,
+        );
         finalize_running_tool_calls_on_done(&mut session.transcript.entries, now);
         session.activity.clear_busy();
         session.live_turn_start_entry_idx = session.transcript.entries.len();
@@ -376,6 +394,10 @@ impl App {
         is_focused: bool,
     ) {
         if let Some(session) = self.sessions.get_mut(target) {
+            flush_pending_citations(
+                &mut session.transcript.entries,
+                &mut session.transcript.pending_citations,
+            );
             finalize_running_tool_calls_on_done(&mut session.transcript.entries, now);
         }
         self.cancel_pending_permissions_for(target);
@@ -411,6 +433,10 @@ impl App {
         is_focused: bool,
     ) {
         if let Some(session) = self.sessions.get_mut(target) {
+            flush_pending_citations(
+                &mut session.transcript.entries,
+                &mut session.transcript.pending_citations,
+            );
             finalize_running_tool_calls_on_error(&mut session.transcript.entries, now, err);
         }
         self.cancel_pending_permissions_for(target);
@@ -512,6 +538,7 @@ impl App {
             if !blocks.is_empty() {
                 blocks.push(ContentBlock::Text {
                     text: "\n".to_owned(),
+                    citations: Vec::new(),
                 });
             }
             blocks.extend(msg.into_display_content());
@@ -762,9 +789,12 @@ impl App {
 
 pub(super) fn apply_stream_event_to_entries(
     entries: &mut TrackedEntries,
+    pending_citations: &mut Vec<serde_json::Value>,
     event: AgentEvent,
     now: Instant,
 ) -> Result<StreamEntryUpdate, AgentEvent> {
+    flush_citations_before_stream_event(entries, pending_citations, &event);
+
     match event {
         AgentEvent::TextDelta(text) => {
             if text.is_empty() {
@@ -807,20 +837,14 @@ pub(super) fn apply_stream_event_to_entries(
             name,
             arguments,
             summary,
-        } => {
-            let status_name = name.clone();
-            entries.push(TranscriptEntry::ToolCall {
-                id,
-                name,
-                arguments: arguments.to_string(),
-                summary,
-                status: ToolCallStatus::Running(None),
-                display: None,
-                started_at: Some(now),
-                duration: None,
-            });
-            Ok(StreamEntryUpdate::RunningTool(status_name))
-        }
+        } => Ok(apply_tool_call_start_to_entries(
+            entries,
+            id,
+            name,
+            arguments.to_string(),
+            summary,
+            now,
+        )),
 
         AgentEvent::ToolProgress {
             call_id, detail, ..
@@ -853,8 +877,100 @@ pub(super) fn apply_stream_event_to_entries(
             }
         }
 
+        AgentEvent::ServerToolUse { id, name, input } => Ok(apply_server_tool_use_to_entries(
+            entries, id, name, &input, now,
+        )),
+
+        AgentEvent::ServerToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => Ok(apply_server_tool_result_to_entries(
+            entries,
+            tool_use_id,
+            &content,
+            is_error,
+            now,
+        )),
+
+        AgentEvent::Citation(citation) => {
+            pending_citations.push(citation);
+            Ok(StreamEntryUpdate::Streaming)
+        }
+
         other => Err(other),
     }
+}
+
+fn flush_citations_before_stream_event(
+    entries: &mut TrackedEntries,
+    pending_citations: &mut Vec<serde_json::Value>,
+    event: &AgentEvent,
+) {
+    if matches!(event, AgentEvent::ThinkingDelta(text) if !text.is_empty())
+        || matches!(
+            event,
+            AgentEvent::ToolCallStart { .. }
+                | AgentEvent::ServerToolUse { .. }
+                | AgentEvent::ServerToolResult { .. }
+        )
+    {
+        flush_pending_citations(entries, pending_citations);
+    }
+}
+
+pub(super) fn flush_pending_citations(
+    entries: &mut TrackedEntries,
+    pending_citations: &mut Vec<serde_json::Value>,
+) {
+    if pending_citations.is_empty() {
+        return;
+    }
+    let citations = std::mem::take(pending_citations);
+    let updated = entries.mutate_last_if(|last| {
+        let TranscriptEntry::Assistant(existing) = last else {
+            return false;
+        };
+        let rendered = render_text_with_citations(existing, &citations);
+        if rendered == *existing {
+            return false;
+        }
+        *existing = rendered;
+        true
+    });
+    if !updated {
+        let rendered = render_text_with_citations("", &citations);
+        if !rendered.is_empty()
+            && !matches!(
+                entries.as_slice().last(),
+                Some(TranscriptEntry::Assistant(_))
+            )
+        {
+            entries.push(TranscriptEntry::Assistant(rendered));
+        }
+    }
+}
+
+fn apply_tool_call_start_to_entries(
+    entries: &mut TrackedEntries,
+    id: String,
+    name: String,
+    arguments: String,
+    summary: Option<String>,
+    now: Instant,
+) -> StreamEntryUpdate {
+    let status_name = name.clone();
+    entries.push(TranscriptEntry::ToolCall {
+        id,
+        name,
+        arguments,
+        summary,
+        status: ToolCallStatus::Running(None),
+        display: None,
+        started_at: Some(now),
+        duration: None,
+    });
+    StreamEntryUpdate::RunningTool(status_name)
 }
 
 fn apply_tool_progress_to_entries(entries: &mut TrackedEntries, call_id: &str, detail: &str) {
@@ -888,11 +1004,7 @@ fn apply_tool_result_to_entries(
     result: ToolResultUpdate,
     now: Instant,
 ) {
-    let next_status = if result.is_error {
-        ToolCallStatus::Error(result.content)
-    } else {
-        ToolCallStatus::Ok(result.content)
-    };
+    let next_status = tool_result_status(result.content, result.is_error);
     let next_display = result
         .display
         .and_then(|raw| match ToolDisplay::from_value(raw) {
@@ -934,6 +1046,51 @@ fn apply_tool_result_to_entries(
             started_at: None,
             duration: None,
         });
+    }
+}
+
+fn apply_server_tool_use_to_entries(
+    entries: &mut TrackedEntries,
+    id: String,
+    name: String,
+    input: &serde_json::Value,
+    now: Instant,
+) -> StreamEntryUpdate {
+    let summary = format_server_tool_summary(input);
+    let arguments = summary.clone().unwrap_or_default();
+    apply_tool_call_start_to_entries(entries, id, name, arguments, summary, now)
+}
+
+fn apply_server_tool_result_to_entries(
+    entries: &mut TrackedEntries,
+    tool_use_id: String,
+    content: &serde_json::Value,
+    is_error: bool,
+    now: Instant,
+) -> StreamEntryUpdate {
+    let rendered = format_server_tool_result(content, is_error);
+    apply_tool_result_to_entries(
+        entries,
+        ToolResultUpdate {
+            call_id: tool_use_id,
+            name: "server_tool".to_owned(),
+            content: rendered,
+            is_error,
+            display: None,
+        },
+        now,
+    );
+    match latest_running_tool_name(entries) {
+        Some(running_name) => StreamEntryUpdate::RunningTool(running_name.to_owned()),
+        None => StreamEntryUpdate::Thinking,
+    }
+}
+
+fn tool_result_status(content: String, is_error: bool) -> ToolCallStatus {
+    if is_error {
+        ToolCallStatus::Error(content)
+    } else {
+        ToolCallStatus::Ok(content)
     }
 }
 
@@ -1079,9 +1236,61 @@ pub(super) fn messages_to_transcript_entries(
                 }
             }
             Role::Assistant => {
-                let text = message_text(msg);
-                if !text.is_empty() {
-                    entries.push(TranscriptEntry::Assistant(text));
+                for block in msg.display_content() {
+                    match block {
+                        ContentBlock::Text { text, citations } => {
+                            let rendered = render_text_with_citations(text, citations);
+                            if !rendered.is_empty() {
+                                entries.push(TranscriptEntry::Assistant(rendered));
+                            }
+                        }
+                        ContentBlock::ServerToolUse {
+                            id, name, input, ..
+                        } => {
+                            let summary = format_server_tool_summary(input);
+                            entries.push(TranscriptEntry::ToolCall {
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: summary.clone().unwrap_or_default(),
+                                summary,
+                                status: ToolCallStatus::Running(None),
+                                display: None,
+                                started_at: None,
+                                duration: None,
+                            });
+                        }
+                        ContentBlock::ServerToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                            ..
+                        } => {
+                            let rendered = format_server_tool_result(content, *is_error);
+                            let next_status = tool_result_status(rendered, *is_error);
+                            if let Some(TranscriptEntry::ToolCall { status, .. }) =
+                                entries.iter_mut().rev().find(|entry| {
+                                    matches!(
+                                        entry,
+                                        TranscriptEntry::ToolCall { id, .. } if id == tool_use_id
+                                    )
+                                })
+                            {
+                                *status = next_status;
+                            } else {
+                                entries.push(TranscriptEntry::ToolCall {
+                                    id: tool_use_id.clone(),
+                                    name: "server_tool".to_owned(),
+                                    arguments: String::new(),
+                                    summary: None,
+                                    status: next_status,
+                                    display: None,
+                                    started_at: None,
+                                    duration: None,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }

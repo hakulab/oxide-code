@@ -996,7 +996,7 @@ impl PluginClient {
 
 fn wire_block_to_content_block(block: WireContentBlock) -> Result<ContentBlock, PluginError> {
     match block {
-        WireContentBlock::Text { text } => Ok(ContentBlock::Text { text }),
+        WireContentBlock::Text { text } => Ok(ContentBlock::text(text)),
 
         WireContentBlock::Attachment {
             media_type,

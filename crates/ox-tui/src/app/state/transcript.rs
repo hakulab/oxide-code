@@ -430,6 +430,7 @@ impl ExpandState {
 #[derive(Debug)]
 pub(in crate::app) struct TranscriptState {
     pub(in crate::app) entries: TrackedEntries,
+    pub(in crate::app) pending_citations: Vec<serde_json::Value>,
     visible_start: usize,
     hidden_turns: usize,
     pub(in crate::app) clear_keep_turns: usize,
@@ -445,6 +446,7 @@ impl Default for TranscriptState {
     fn default() -> Self {
         Self {
             entries: TrackedEntries::new(),
+            pending_citations: Vec::new(),
             visible_start: 0,
             hidden_turns: 0,
             clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
@@ -551,6 +553,7 @@ impl TranscriptState {
     ) {
         let has_leading_compaction_summary = has_leading_compaction_summary && !messages.is_empty();
         self.entries.replace_all(entries);
+        self.pending_citations.clear();
         self.visible_start = 0;
         self.hidden_turns = 0;
         if reset_scroll {
@@ -581,7 +584,10 @@ impl TranscriptState {
         }
         meta.archived_session_id = Some(new_id.to_owned());
         let rendered = render_compaction_summary(meta);
-        first.content = vec![ContentBlock::Text { text: rendered }];
+        first.content = vec![ContentBlock::Text {
+            text: rendered,
+            citations: Vec::new(),
+        }];
         let replacement = compaction_summary_entry(first);
         let updated = self
             .entries

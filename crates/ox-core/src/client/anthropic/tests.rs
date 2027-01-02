@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use futures_util::StreamExt as _;
 use indoc::{formatdoc, indoc};
 use serde_json::json;
@@ -100,6 +102,8 @@ async fn streams_thinking_signature_text_tool_use_and_usage() {
         ],
         max_output_tokens: Some(1024),
         reasoning_effort: Some(ReasoningEffort::High),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -185,6 +189,8 @@ async fn handles_max_tokens_stop_reason_and_v1_base_url() {
         tools: Vec::new(),
         max_output_tokens: Some(64),
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -233,6 +239,8 @@ async fn returns_http_status_error_on_non_success_response() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -355,9 +363,9 @@ async fn sse_start_block_initial_payloads_and_unknown_variants() {
 
         data: {"type":"content_block_stop","index":3}
 
-        data: {"type":"content_block_start","index":4,"content_block":{"type":"server_tool_use","id":"srv_1"}}
+        data: {"type":"content_block_start","index":4,"content_block":{"type":"future_block","id":"fut_1"}}
 
-        data: {"type":"content_block_delta","index":4,"delta":{"type":"citations_delta","citation":{}}}
+        data: {"type":"content_block_delta","index":4,"delta":{"type":"future_delta","payload":{}}}
 
         data: {"type":"content_block_stop","index":4}
 
@@ -419,7 +427,8 @@ async fn malformed_tool_use_json_emits_stream_parse_error() {
 async fn handles_stop_sequence_and_unknown_stop_reasons() {
     let cases = [
         ("stop_sequence", StopReason::StopSequence),
-        ("pause_turn", StopReason::Other("pause_turn".into())),
+        ("pause_turn", StopReason::PauseTurn),
+        ("refusal", StopReason::Other("refusal".into())),
     ];
 
     for (raw_reason, expected) in cases {
@@ -486,6 +495,8 @@ fn replay_request() -> Request {
         ],
         max_output_tokens: None,
         reasoning_effort: Some(ReasoningEffort::Max),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     }
 }
@@ -607,6 +618,8 @@ fn maps_reasoning_effort_levels() {
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: Some(effort),
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
             prompt_cache_key: None,
         };
         let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
@@ -630,9 +643,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         messages: vec![Message::new(
             Role::User,
             vec![
-                ContentBlock::Text {
-                    text: "Inspect these".into(),
-                },
+                ContentBlock::text("Inspect these"),
                 ContentBlock::Attachment {
                     media_type: "Image/PNG".into(),
                     filename: Some("diagram.png".into()),
@@ -652,6 +663,8 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -761,15 +774,15 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
                         text: "signed thought".into(),
                         signature: Some("sig-valid".into()),
                     },
-                    ContentBlock::Text {
-                        text: "visible reply".into(),
-                    },
+                    ContentBlock::text("visible reply"),
                 ],
             ),
         ],
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
         prompt_cache_key: None,
     };
 
@@ -889,4 +902,309 @@ async fn message_stop_flushes_pending_thinking_signature_without_content_block_s
             ResponseEvent::Done(StopReason::EndTurn),
         ]
     );
+}
+
+#[tokio::test]
+async fn streams_server_tool_use_result_citations_and_pause_turn() {
+    let sse_body = indoc! {r#"
+        event: content_block_start
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_tool_1","name":"web_search","input":{},"caller":{"type":"direct"}}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"rust release\"}"}}
+
+        event: content_block_stop
+        data: {"type":"content_block_stop","index":0}
+
+        event: content_block_start
+        data: {"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_tool_1","content":[{"type":"web_search_result","url":"https://example.test/rust","title":"Rust Release"}]}}
+
+        event: content_block_stop
+        data: {"type":"content_block_stop","index":1}
+
+        event: content_block_start
+        data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Latest release."}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://example.test/rust","title":"Rust Release","encrypted_index":"enc-idx-1"}}}
+
+        event: content_block_stop
+        data: {"type":"content_block_stop","index":2}
+
+        event: message_delta
+        data: {"type":"message_delta","delta":{"stop_reason":"pause_turn"}}
+
+        event: message_stop
+        data: {"type":"message_stop"}
+
+    "#};
+
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![sse_body.as_bytes().to_vec()],
+        AnthropicSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(events.len(), 5);
+    assert!(matches!(
+        &events[0],
+        ResponseEvent::ServerToolUse { id, name, input, wire, extra }
+            if id == "srv_tool_1"
+                && name == "web_search"
+                && input == &json!({ "query": "rust release" })
+                && *wire == Some(ProviderWire::Anthropic)
+                && extra.get("caller") == Some(&json!({ "type": "direct" }))
+    ));
+    assert!(matches!(
+        &events[1],
+        ResponseEvent::ServerToolResult { tool_use_id, is_error, wire, extra, .. }
+            if tool_use_id == "srv_tool_1"
+                && !is_error
+                && *wire == Some(ProviderWire::Anthropic)
+                && extra.get("type") == Some(&json!("web_search_tool_result"))
+    ));
+    assert_eq!(
+        events[2],
+        ResponseEvent::TextDelta("Latest release.".into())
+    );
+    assert_eq!(
+        events[3],
+        ResponseEvent::Citation(json!({
+            "type": "web_search_result_location",
+            "url": "https://example.test/rust",
+            "title": "Rust Release",
+            "encrypted_index": "enc-idx-1",
+        }))
+    );
+    assert_eq!(events[4], ResponseEvent::Done(StopReason::PauseTurn));
+}
+
+#[tokio::test]
+async fn streams_server_tool_result_error_and_rejects_unclosed_server_tool_on_eof() {
+    let error_sse = indoc! {r#"
+        event: content_block_start
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_err_1","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}}
+
+        event: content_block_stop
+        data: {"type":"content_block_stop","index":0}
+
+        event: message_delta
+        data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+
+        event: message_stop
+        data: {"type":"message_stop"}
+
+    "#};
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![error_sse.as_bytes().to_vec()],
+        AnthropicSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+    assert!(matches!(
+        &events[0],
+        ResponseEvent::ServerToolResult {
+            tool_use_id,
+            is_error: true,
+            wire: Some(ProviderWire::Anthropic),
+            ..
+        } if tool_use_id == "srv_err_1"
+    ));
+
+    let truncated_sse = indoc! {r#"
+        event: content_block_start
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_eof","name":"web_search","input":{}}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":"}}
+
+    "#};
+    let eof_events = crate::client::collect_sse_chunks(
+        vec![truncated_sse.as_bytes().to_vec()],
+        AnthropicSseParser::default(),
+    )
+    .await;
+    assert!(matches!(
+        eof_events.last(),
+        Some(Err(ClientError::StreamParse(_)))
+    ));
+}
+
+#[test]
+fn serializes_server_tools_extra_body_and_sanitizes_outbound_history() {
+    let mut anthropic_use_extra = Map::new();
+    anthropic_use_extra.insert("caller".into(), json!({ "type": "direct" }));
+
+    let mut anthropic_res_extra = Map::new();
+    anthropic_res_extra.insert("type".into(), json!("web_search_tool_result"));
+
+    let history = vec![
+        Message::user("search rust"),
+        Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::ServerToolUse {
+                    id: "srv_1".into(),
+                    name: "web_search".into(),
+                    input: json!({ "query": "rust" }),
+                    wire: Some(ProviderWire::Anthropic),
+                    extra: anthropic_use_extra,
+                },
+                ContentBlock::ServerToolResult {
+                    tool_use_id: "srv_1".into(),
+                    content: json!([{ "url": "https://example.test" }]),
+                    is_error: false,
+                    wire: Some(ProviderWire::Anthropic),
+                    extra: anthropic_res_extra,
+                },
+                ContentBlock::ServerToolUse {
+                    id: "foreign_1".into(),
+                    name: "web_search_call".into(),
+                    input: json!({}),
+                    wire: Some(ProviderWire::OpenAi),
+                    extra: Map::new(),
+                },
+                ContentBlock::ServerToolResult {
+                    tool_use_id: "foreign_1".into(),
+                    content: json!({ "status": "completed" }),
+                    is_error: false,
+                    wire: Some(ProviderWire::OpenAi),
+                    extra: Map::new(),
+                },
+                ContentBlock::Text {
+                    text: "Found it.".into(),
+                    citations: vec![
+                        json!({ "type": "web_search_result_location", "encrypted_index": "enc-1" }),
+                        json!({ "type": "url_citation", "url": "https://foreign.test" }),
+                    ],
+                },
+                // Empty citation-only text blocks must be omitted to avoid Anthropic HTTP 400.
+                ContentBlock::Text {
+                    text: String::new(),
+                    citations: vec![json!({ "type": "web_search_result_location" })],
+                },
+            ],
+        ),
+    ];
+
+    // With server_tools enabled, Anthropic blocks and citations replay cleanly while foreign
+    // blocks, foreign citations, and empty text blocks are stripped.
+    let enabled_req = Request {
+        model: crate::test_support::TEST_MODEL.into(),
+        system: None,
+        messages: history,
+        tools: Vec::new(),
+        server_tools: vec![json!({ "type": "web_search_20250305", "name": "web_search" })],
+        extra_body: BTreeMap::from([("service_tier".into(), json!("auto"))]),
+        max_output_tokens: Some(1024),
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+    let enabled_json: Value =
+        serde_json::from_str(&serialize_request_json(&enabled_req).unwrap()).unwrap();
+    assert_eq!(enabled_json["service_tier"], json!("auto"));
+    assert_eq!(
+        enabled_json["tools"][0],
+        json!({ "type": "web_search_20250305", "name": "web_search" })
+    );
+    let blocks = enabled_json["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["type"], json!("server_tool_use"));
+    assert_eq!(blocks[0]["caller"], json!({ "type": "direct" }));
+    assert_eq!(blocks[1]["type"], json!("web_search_tool_result"));
+    assert_eq!(blocks[2]["citations"].as_array().unwrap().len(), 1);
+    assert_eq!(blocks[2]["citations"][0]["encrypted_index"], json!("enc-1"));
+
+    // With server_tools disabled, all server-tool blocks and citations are stripped.
+    let disabled_req = Request {
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
+        ..enabled_req
+    };
+    let disabled_json: Value =
+        serde_json::from_str(&serialize_request_json(&disabled_req).unwrap()).unwrap();
+    let stripped_blocks = disabled_json["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(stripped_blocks.len(), 1);
+    assert_eq!(stripped_blocks[0]["type"], json!("text"));
+    assert!(stripped_blocks[0].get("citations").is_none());
+
+    // Protected wire keys in extra_body are rejected.
+    for key in ["model", "messages", "stream", "system", "tools"] {
+        let bad_req = Request {
+            extra_body: BTreeMap::from([(key.into(), json!("override"))]),
+            ..disabled_req.clone()
+        };
+        let err = serialize_request_json(&bad_req).expect_err("protected key must fail");
+        assert!(
+            matches!(err, ClientError::InvalidExtraBodyKey(ref got) if got == key),
+            "expected InvalidExtraBodyKey({key}), got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn preserves_trailing_unfinished_server_tool_use_on_pause_turn_but_strips_when_followed_by_user() {
+    let server_tools = vec![json!({ "type": "web_search_20250305", "name": "web_search" })];
+    let pending_assistant = Message::new(
+        Role::Assistant,
+        vec![
+            ContentBlock::text("Searching..."),
+            ContentBlock::ServerToolUse {
+                id: "srv_pending".into(),
+                name: "web_search".into(),
+                input: json!({ "query": "pause" }),
+                wire: Some(ProviderWire::Anthropic),
+                extra: Map::new(),
+            },
+        ],
+    );
+
+    // Trailing assistant message (pause_turn continuation): unfinished ServerToolUse is preserved.
+    let pause_req = Request {
+        model: crate::test_support::TEST_MODEL.into(),
+        system: None,
+        messages: vec![Message::user("go"), pending_assistant.clone()],
+        tools: Vec::new(),
+        server_tools: server_tools.clone(),
+        extra_body: BTreeMap::new(),
+        max_output_tokens: Some(1024),
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+    let pause_json: Value =
+        serde_json::from_str(&serialize_request_json(&pause_req).unwrap()).unwrap();
+    let pause_blocks = pause_json["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(pause_blocks.len(), 2);
+    assert_eq!(pause_blocks[1]["type"], json!("server_tool_use"));
+    assert_eq!(pause_blocks[1]["id"], json!("srv_pending"));
+
+    // Followed by a Role::User message: unpaired ServerToolUse and orphan ServerToolResult
+    // blocks are stripped.
+    let mut orphan_res_extra = Map::new();
+    orphan_res_extra.insert("type".into(), json!("web_search_tool_result"));
+    let mut with_orphan = pending_assistant;
+    with_orphan.content.push(ContentBlock::ServerToolResult {
+        tool_use_id: "srv_missing_use".into(),
+        content: json!([]),
+        is_error: false,
+        wire: Some(ProviderWire::Anthropic),
+        extra: orphan_res_extra,
+    });
+    let next_turn_req = Request {
+        messages: vec![Message::user("go"), with_orphan, Message::user("next")],
+        ..pause_req
+    };
+    let next_json: Value =
+        serde_json::from_str(&serialize_request_json(&next_turn_req).unwrap()).unwrap();
+    let next_blocks = next_json["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(next_blocks.len(), 1);
+    assert_eq!(next_blocks[0]["type"], json!("text"));
 }

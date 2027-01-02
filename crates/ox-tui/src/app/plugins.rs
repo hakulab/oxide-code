@@ -694,8 +694,10 @@ impl App {
 
 fn append_content_blocks(existing: &mut Vec<ContentBlock>, incoming: Vec<ContentBlock>) {
     let mut incoming = incoming.into_iter();
-    if let (Some(ContentBlock::Text { text: prev }), Some(ContentBlock::Text { text: next })) =
-        (existing.last_mut(), incoming.as_slice().first())
+    if let (
+        Some(ContentBlock::Text { text: prev, .. }),
+        Some(ContentBlock::Text { text: next, .. }),
+    ) = (existing.last_mut(), incoming.as_slice().first())
     {
         prev.push_str("\n\n");
         prev.push_str(next);
@@ -703,6 +705,7 @@ fn append_content_blocks(existing: &mut Vec<ContentBlock>, incoming: Vec<Content
     } else if !existing.is_empty() && !incoming.as_slice().is_empty() {
         existing.push(ContentBlock::Text {
             text: "\n\n".to_owned(),
+            citations: Vec::new(),
         });
     }
     existing.extend(incoming);

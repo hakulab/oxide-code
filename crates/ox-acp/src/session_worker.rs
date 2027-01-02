@@ -369,6 +369,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         client_session_caps: init.client_session_caps,
         try_claim_auto_close: init.try_claim_auto_close,
         last_published_user_steering: Vec::new(),
+        citation_buffer: CitationBuffer::default(),
         cleaned_up: false,
         on_exit: init.on_exit,
     };
@@ -405,6 +406,7 @@ struct SessionWorker {
     client_session_caps: ClientSessionCapabilities,
     try_claim_auto_close: Option<AutoCloseClaimFn>,
     last_published_user_steering: Vec<(SteeringMessage, SteeringMode)>,
+    citation_buffer: CitationBuffer,
     cleaned_up: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -802,6 +804,7 @@ impl SessionWorker {
         turn_messages.push(user_message.clone());
 
         self.last_published_user_steering.clear();
+        self.citation_buffer = CitationBuffer::default();
         self.event_bus.mark_turn_start();
         lock_unpoisoned(&self.runtime_meta).is_running = true;
 
@@ -1075,6 +1078,7 @@ impl SessionWorker {
         state: &mut ActiveTurnState,
     ) -> StreamStep {
         let Some(event) = event else {
+            _ = self.flush_pending_citations().await;
             self.deny_active_permissions(active_perm_ids).await;
             return StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                 stop_reason: "end_turn",
@@ -1092,6 +1096,7 @@ impl SessionWorker {
             AgentEvent::Done {
                 reason, messages, ..
             } => {
+                _ = self.flush_pending_citations().await;
                 self.deny_active_permissions(active_perm_ids).await;
                 StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                     stop_reason: map_stop_reason(&reason),
@@ -1989,6 +1994,12 @@ impl SessionWorker {
 }
 
 #[derive(Default)]
+pub(super) struct CitationBuffer {
+    pub(super) pending: Vec<Value>,
+    pub(super) wrote_text: bool,
+}
+
+#[derive(Default)]
 struct ActiveTurnState {
     tool_calls: HashMap<String, InFlightToolCall>,
     compacted: bool,
@@ -2081,7 +2092,10 @@ fn is_assistant_output(event: &AgentEvent) -> bool {
     matches!(
         event,
         AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) if !text.is_empty()
-    ) || matches!(event, AgentEvent::ToolCallStart { .. })
+    ) || matches!(
+        event,
+        AgentEvent::ToolCallStart { .. } | AgentEvent::ServerToolUse { .. }
+    )
 }
 
 pub(super) fn map_stop_reason(reason: &AgentStopReason) -> &'static str {

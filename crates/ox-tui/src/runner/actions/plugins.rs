@@ -397,8 +397,9 @@ async fn apply_prompt_plugin_output<B: Backend, H: RunnerHost<B>>(
         };
         let content_blocks = vec![ContentBlock::Text {
             text: submission.content,
+            citations: Vec::new(),
         }];
-        let display_content = Some(vec![ContentBlock::Text { text: display }]);
+        let display_content = Some(vec![ContentBlock::text(display)]);
         if app.is_loading_plugins() {
             app.queue_pending_submit(content_blocks, submission.context_tags, display_content);
         } else {

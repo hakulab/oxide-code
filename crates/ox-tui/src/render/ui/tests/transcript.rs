@@ -2318,6 +2318,7 @@ fn user_attachment_chips_render_with_preset_glyphs_indexing_styling_and_wrapping
         app.submit_user_blocks(vec![
             ContentBlock::Text {
                 text: "See ".into(),
+                citations: Vec::new(),
             },
             img.clone(),
         ]);
@@ -2385,6 +2386,7 @@ fn user_attachment_chips_preserve_style_when_wrapped_narrow() {
     narrow_app.submit_user_blocks(vec![
         ContentBlock::Text {
             text: "Inspect ".into(),
+            citations: Vec::new(),
         },
         img,
         custom,
