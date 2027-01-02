@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
@@ -631,22 +632,6 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
     }
 }
 
-fn sample_sandbox_runtime(root: &std::path::Path) -> Arc<SandboxRuntime> {
-    let canonical_root = fs::canonicalize(root).expect("canonical root");
-    Arc::new(SandboxRuntime::new(
-        SandboxSpec {
-            workdir: canonical_root.clone(),
-            writable_roots: vec![canonical_root],
-            read_only_subpaths: Vec::new(),
-            deny_read_paths: Vec::new(),
-            allow_network: true,
-            enforce_file_tools: true,
-            linux_backend: LinuxSandboxBackend::Auto,
-        },
-        None,
-    ))
-}
-
 #[tokio::test]
 async fn adopt_propagates_evicted_foreground_denial_detector() {
     let dir = crate::test_support::bash_fixture_dir();
@@ -705,6 +690,22 @@ async fn adopt_propagates_denial_pattern_split_across_handoff_boundary() {
         split_out.content
     );
     assert!(split_log.contains("[sandbox: Command ran inside the "));
+}
+
+fn sample_sandbox_runtime(root: &Path) -> Arc<SandboxRuntime> {
+    let canonical_root = fs::canonicalize(root).expect("canonical root");
+    Arc::new(SandboxRuntime::new(
+        SandboxSpec {
+            workdir: canonical_root.clone(),
+            writable_roots: vec![canonical_root],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        },
+        None,
+    ))
 }
 
 async fn run_adopted_task(

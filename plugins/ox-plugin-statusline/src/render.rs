@@ -153,11 +153,15 @@ impl StatuslineEngine {
 }
 
 /// Pre-resolved environment and Git references passed into the statusline renderer.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RenderEnv<'a> {
+    /// Pre-resolved Git branch and working-tree status for the current directory.
     pub git_info: Option<&'a GitInfo>,
+    /// User home directory used to abbreviate leading paths with `~`.
     pub home: Option<&'a Path>,
+    /// Top-level root of the active Git worktree.
     pub git_root: Option<&'a Path>,
+    /// Main repository root when rendering inside a linked Git worktree.
     pub main_repo_root: Option<&'a Path>,
 }
 

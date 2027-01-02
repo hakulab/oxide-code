@@ -85,7 +85,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    serve_with_launcher_and_clock(
+    serve_inner(
         reader,
         writer,
         Arc::new(OsReportLauncher),
@@ -94,21 +94,7 @@ where
     .await
 }
 
-#[cfg(test)]
-pub(crate) async fn serve_with_launcher<R, W, L>(
-    reader: R,
-    writer: W,
-    launcher: Arc<L>,
-) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    L: ReportLauncher + 'static,
-{
-    serve_with_launcher_and_clock(reader, writer, launcher, ServerClock::System).await
-}
-
-pub(crate) async fn serve_with_launcher_and_clock<R, W, L>(
+pub(crate) async fn serve_inner<R, W, L>(
     reader: R,
     writer: W,
     launcher: Arc<L>,
@@ -139,7 +125,8 @@ where
             }
 
             "command/invoke" => {
-                match handle_command_invoke(params, &config, launcher.as_ref()).await {
+                let now = clock.now();
+                match handle_command_invoke(params, &config, launcher.as_ref(), &now).await {
                     Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),
                     Err(err) => DispatchAction::Reply(Response::err(id, err)),
                 }
@@ -231,6 +218,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
     params: Value,
     config: &PluginConfig,
     launcher: &L,
+    now: &jiff::ZonedDateTime,
 ) -> std::result::Result<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
 
@@ -244,9 +232,8 @@ async fn handle_command_invoke<L: ReportLauncher>(
     let parsed = parse_command_args(&invoke.args).map_err(RpcError::invalid_params)?;
     let db_path = resolve_db_path(config.db_path.as_deref())
         .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
-    let now = jiff::ZonedDateTime::now();
     let range = parsed.range();
-    let report = query_stats_report_in_tz(&db_path, range, &now).map_err(|err| {
+    let report = query_stats_report_in_tz(&db_path, range, now).map_err(|err| {
         RpcError::internal_error(format!(
             "failed to query stats database {}: {err}",
             db_path.display()

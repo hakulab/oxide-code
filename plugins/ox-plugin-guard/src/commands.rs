@@ -1,5 +1,8 @@
 //! Deterministic command-pattern permission evaluation for `[commands]` (`bash`).
 
+use std::iter::Peekable;
+use std::str::Chars;
+
 use globset::GlobMatcher;
 use ox_protocol::plugin::SessionMode;
 use serde_json::Value;
@@ -208,43 +211,38 @@ fn strip_leading_env_assignments(segment: &str) -> Option<&str> {
     stripped_any.then_some(rest)
 }
 
-fn step_ansi_single(bytes: &[u8], i: usize, in_ansi_single: &mut bool) -> usize {
-    match bytes[i] {
-        b'\\' => (i + 2).min(bytes.len()),
-        b'\'' => {
-            *in_ansi_single = false;
-            i + 1
-        }
-        _ => i + 1,
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteState {
+    None,
+    Single,
+    AnsiSingle,
+    Double,
 }
 
 fn find_token_end(input: &str) -> usize {
     let bytes = input.as_bytes();
     let mut i = 0;
-    let mut in_single = false;
-    let mut in_ansi_single = false;
-    let mut in_double = false;
+    let mut quote = QuoteState::None;
     while i < bytes.len() {
-        if in_ansi_single {
-            i = step_ansi_single(bytes, i, &mut in_ansi_single);
+        if quote != QuoteState::None {
+            i = step_quoted_byte(bytes, i, &mut quote);
             continue;
         }
         match bytes[i] {
-            b'\\' if !in_single && i + 1 < bytes.len() => i += 2,
-            b'$' if !in_single && !in_double && bytes.get(i + 1) == Some(&b'\'') => {
-                in_ansi_single = true;
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b'$' if bytes.get(i + 1) == Some(&b'\'') => {
+                quote = QuoteState::AnsiSingle;
                 i += 2;
             }
-            b'\'' if !in_double => {
-                in_single = !in_single;
+            b'\'' => {
+                quote = QuoteState::Single;
                 i += 1;
             }
-            b'"' if !in_single => {
-                in_double = !in_double;
+            b'"' => {
+                quote = QuoteState::Double;
                 i += 1;
             }
-            b' ' | b'\t' if !in_single && !in_double => break,
+            b' ' | b'\t' => break,
             _ => i += 1,
         }
     }
@@ -266,34 +264,24 @@ fn is_env_assignment(token: &str) -> bool {
 fn unquote_shell_words(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
-    let mut in_single = false;
-    let mut in_ansi_single = false;
-    let mut in_double = false;
+    let mut quote = QuoteState::None;
 
     while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                out.push(ch);
-            }
-            continue;
-        }
-        if in_ansi_single {
-            match ch {
-                '\'' => in_ansi_single = false,
-                '\\' => {
-                    if let Some(next) = chars.next() {
-                        out.push(next);
-                    }
+        match quote {
+            QuoteState::Single => {
+                if ch == '\'' {
+                    quote = QuoteState::None;
+                } else {
+                    out.push(ch);
                 }
-                _ => out.push(ch),
             }
-            continue;
-        }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
+            QuoteState::AnsiSingle => match ch {
+                '\'' => quote = QuoteState::None,
+                '\\' => decode_ansi_c_escape(&mut chars, &mut out),
+                _ => out.push(ch),
+            },
+            QuoteState::Double => match ch {
+                '"' => quote = QuoteState::None,
                 '\\' => match chars.peek().copied() {
                     Some('\n') => _ = chars.next(),
                     Some(next @ ('"' | '\\' | '$' | '`')) => {
@@ -303,25 +291,101 @@ fn unquote_shell_words(input: &str) -> String {
                     _ => out.push(ch),
                 },
                 _ => out.push(ch),
-            }
-            continue;
-        }
-
-        match ch {
-            '$' if chars.peek() == Some(&'\'') => {
-                _ = chars.next();
-                in_ansi_single = true;
-            }
-            '\'' => in_single = true,
-            '"' => in_double = true,
-            '\\' => match chars.next() {
-                Some('\n') | None => {}
-                Some(next) => out.push(next),
             },
-            _ => out.push(ch),
+            QuoteState::None => match ch {
+                '$' if chars.peek() == Some(&'\'') => {
+                    _ = chars.next();
+                    quote = QuoteState::AnsiSingle;
+                }
+                '\'' => quote = QuoteState::Single,
+                '"' => quote = QuoteState::Double,
+                '\\' => match chars.next() {
+                    Some('\n') | None => {}
+                    Some(next) => out.push(next),
+                },
+                _ => out.push(ch),
+            },
         }
     }
     out
+}
+
+fn decode_ansi_c_escape(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
+    let Some(esc) = chars.next() else {
+        out.push('\\');
+        return;
+    };
+    match esc {
+        'a' => out.push('\x07'),
+        'b' => out.push('\x08'),
+        'e' | 'E' => out.push('\x1b'),
+        'f' => out.push('\x0c'),
+        'n' => out.push('\n'),
+        'r' => out.push('\r'),
+        't' => out.push('\t'),
+        'v' => out.push('\x0b'),
+        '\\' | '\'' | '"' | '?' => out.push(esc),
+        '0'..='7' => {
+            let mut val = u32::from(esc as u8 - b'0');
+            for _ in 0..2 {
+                let Some(&next @ '0'..='7') = chars.peek() else {
+                    break;
+                };
+                _ = chars.next();
+                val = val * 8 + u32::from(next as u8 - b'0');
+            }
+            out.push(char::from(u8::try_from(val & 0xff).expect("masked to u8")));
+        }
+        'x' => match read_hex_escape(chars, 2) {
+            Some(val) => out.push(char::from(u8::try_from(val & 0xff).expect("masked to u8"))),
+            None => out.push_str("\\x"),
+        },
+        'u' => match read_hex_escape(chars, 4) {
+            Some(val) => {
+                if let Some(ch) = char::from_u32(val) {
+                    out.push(ch);
+                }
+            }
+            None => out.push_str("\\u"),
+        },
+        'U' => match read_hex_escape(chars, 8) {
+            Some(val) => {
+                if let Some(ch) = char::from_u32(val) {
+                    out.push(ch);
+                }
+            }
+            None => out.push_str("\\U"),
+        },
+        'c' => match chars.next() {
+            Some('?') => out.push('\x7f'),
+            Some(ctrl) if ctrl.is_ascii() => {
+                out.push(char::from((ctrl.to_ascii_uppercase() as u8) & 0x1f));
+            }
+            Some(ctrl) => {
+                out.push_str("\\c");
+                out.push(ctrl);
+            }
+            None => out.push_str("\\c"),
+        },
+        other => {
+            out.push('\\');
+            out.push(other);
+        }
+    }
+}
+
+fn read_hex_escape(chars: &mut Peekable<Chars<'_>>, max_digits: usize) -> Option<u32> {
+    let mut val = 0u32;
+    let mut count = 0usize;
+    while count < max_digits {
+        let Some(digit) = chars.peek().and_then(|c| c.to_digit(16)) else {
+            break;
+        };
+        _ = chars.next();
+        val = val * 16 + digit;
+        count += 1;
+    }
+    (count > 0).then_some(val)
 }
 
 fn strip_executable_dir(segment: &str) -> Option<String> {
@@ -339,102 +403,98 @@ fn strip_executable_dir(segment: &str) -> Option<String> {
     })
 }
 
+fn normalize_whitespace(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut quote = QuoteState::None;
+    let mut pending_space = false;
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            QuoteState::Single => {
+                if ch == '\'' {
+                    quote = QuoteState::None;
+                }
+                out.push(ch);
+            }
+            QuoteState::AnsiSingle => {
+                out.push(ch);
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else if ch == '\'' {
+                    quote = QuoteState::None;
+                }
+            }
+            QuoteState::Double => {
+                if ch == '\\' {
+                    if chars.peek() == Some(&'\n') {
+                        _ = chars.next();
+                        continue;
+                    }
+                    out.push(ch);
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                    continue;
+                }
+                if ch == '"' {
+                    quote = QuoteState::None;
+                }
+                out.push(ch);
+            }
+            QuoteState::None => match ch {
+                '\\' => {
+                    if chars.peek() == Some(&'\n') {
+                        _ = chars.next();
+                        continue;
+                    }
+                    flush_pending_space(&mut out, &mut pending_space);
+                    out.push(ch);
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                '$' if chars.peek() == Some(&'\'') => {
+                    flush_pending_space(&mut out, &mut pending_space);
+                    quote = QuoteState::AnsiSingle;
+                    out.push(ch);
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                '\'' => {
+                    flush_pending_space(&mut out, &mut pending_space);
+                    quote = QuoteState::Single;
+                    out.push(ch);
+                }
+                '"' => {
+                    flush_pending_space(&mut out, &mut pending_space);
+                    quote = QuoteState::Double;
+                    out.push(ch);
+                }
+                ' ' | '\t' | '\r' | '\n' => {
+                    if !out.is_empty() {
+                        pending_space = true;
+                    }
+                }
+                _ => {
+                    flush_pending_space(&mut out, &mut pending_space);
+                    out.push(ch);
+                }
+            },
+        }
+    }
+
+    out
+}
+
 fn flush_pending_space(out: &mut String, pending_space: &mut bool) {
     if *pending_space {
         out.push(' ');
         *pending_space = false;
     }
-}
-
-fn normalize_whitespace(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    let mut in_single = false;
-    let mut in_ansi_single = false;
-    let mut in_double = false;
-    let mut pending_space = false;
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            out.push(ch);
-            continue;
-        }
-        if in_ansi_single {
-            out.push(ch);
-            if ch == '\\' {
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-            } else if ch == '\'' {
-                in_ansi_single = false;
-            }
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                if chars.peek() == Some(&'\n') {
-                    _ = chars.next();
-                    continue;
-                }
-                out.push(ch);
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-                continue;
-            }
-            if ch == '"' {
-                in_double = false;
-            }
-            out.push(ch);
-            continue;
-        }
-
-        match ch {
-            '\\' => {
-                if chars.peek() == Some(&'\n') {
-                    _ = chars.next();
-                    continue;
-                }
-                flush_pending_space(&mut out, &mut pending_space);
-                out.push(ch);
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-            }
-            '$' if chars.peek() == Some(&'\'') => {
-                flush_pending_space(&mut out, &mut pending_space);
-                in_ansi_single = true;
-                out.push(ch);
-                if let Some(quote) = chars.next() {
-                    out.push(quote);
-                }
-            }
-            '\'' => {
-                flush_pending_space(&mut out, &mut pending_space);
-                in_single = true;
-                out.push(ch);
-            }
-            '"' => {
-                flush_pending_space(&mut out, &mut pending_space);
-                in_double = true;
-                out.push(ch);
-            }
-            ' ' | '\t' | '\r' | '\n' => {
-                if !out.is_empty() {
-                    pending_space = true;
-                }
-            }
-            _ => {
-                flush_pending_space(&mut out, &mut pending_space);
-                out.push(ch);
-            }
-        }
-    }
-
-    out
 }
 
 #[derive(Debug, Default)]
@@ -466,31 +526,21 @@ fn parse_into(cmd: &str, depth: usize, is_top_level: bool, out: &mut ParsedComma
     let bytes = cmd.as_bytes();
     let mut i = 0;
     let mut seg_start = 0;
-    let mut in_single = false;
-    let mut in_ansi_single = false;
-    let mut in_double = false;
+    let mut quote = QuoteState::None;
     let mut at_word_start = true;
     let mut pending_heredocs: Vec<HeredocSpec> = Vec::new();
 
     while i < bytes.len() {
-        let b = bytes[i];
-
-        if in_single {
-            if b == b'\'' {
-                in_single = false;
+        match quote {
+            QuoteState::Single | QuoteState::AnsiSingle => {
+                i = step_quoted_byte(bytes, i, &mut quote);
+                continue;
             }
-            i += 1;
-            continue;
-        }
-
-        if in_ansi_single {
-            i = step_ansi_single(bytes, i, &mut in_ansi_single);
-            continue;
-        }
-
-        if in_double {
-            i = step_double_quoted(cmd, i, depth, &mut in_double, out);
-            continue;
+            QuoteState::Double => {
+                i = step_double_quoted(cmd, i, depth, &mut quote, out);
+                continue;
+            }
+            QuoteState::None => {}
         }
 
         if let Some((next_i, next_word_start)) = try_parse_nested(cmd, i, depth, at_word_start, out)
@@ -518,25 +568,25 @@ fn parse_into(cmd: &str, depth: usize, is_top_level: bool, out: &mut ParsedComma
             continue;
         }
 
-        match b {
+        match bytes[i] {
             b'\\' if bytes.get(i + 1) == Some(&b'\n') => i += 2,
             b'\\' => {
                 i = (i + 2).min(bytes.len());
                 at_word_start = false;
             }
             b'$' if bytes.get(i + 1) == Some(&b'\'') => {
-                in_ansi_single = true;
+                quote = QuoteState::AnsiSingle;
                 out.has_unsafe_construct = true;
                 at_word_start = false;
                 i += 2;
             }
             b'\'' => {
-                in_single = true;
+                quote = QuoteState::Single;
                 at_word_start = false;
                 i += 1;
             }
             b'"' => {
-                in_double = true;
+                quote = QuoteState::Double;
                 at_word_start = false;
                 i += 1;
             }
@@ -558,7 +608,7 @@ fn parse_into(cmd: &str, depth: usize, is_top_level: bool, out: &mut ParsedComma
         }
     }
 
-    if in_single || in_ansi_single || in_double {
+    if quote != QuoteState::None {
         out.has_unsafe_construct = true;
     }
     push_segment(&cmd[seg_start..], is_top_level, out);
@@ -568,14 +618,14 @@ fn step_double_quoted(
     cmd: &str,
     i: usize,
     depth: usize,
-    in_double: &mut bool,
+    quote: &mut QuoteState,
     out: &mut ParsedCommand,
 ) -> usize {
     let bytes = cmd.as_bytes();
     match bytes[i] {
         b'\\' => (i + 2).min(bytes.len()),
         b'"' => {
-            *in_double = false;
+            *quote = QuoteState::None;
             i + 1
         }
         b'$' if bytes.get(i + 1) == Some(&b'(') => {
@@ -648,54 +698,37 @@ fn try_parse_heredoc_op(
     }
 
     let delim_start = pos;
-    let mut in_single = false;
-    let mut in_ansi_single = false;
-    let mut in_double = false;
+    let mut quote = QuoteState::None;
     let mut is_quoted = false;
     while pos < bytes.len() {
-        let b = bytes[pos];
-        if in_single {
-            if b == b'\'' {
-                in_single = false;
+        if quote != QuoteState::None {
+            pos = step_quoted_byte(bytes, pos, &mut quote);
+            continue;
+        }
+        match bytes[pos] {
+            b'$' if bytes.get(pos + 1) == Some(&b'\'') => {
+                quote = QuoteState::AnsiSingle;
+                is_quoted = true;
+                pos += 2;
             }
-            pos += 1;
-        } else if in_ansi_single {
-            pos = step_ansi_single(bytes, pos, &mut in_ansi_single);
-        } else if in_double {
-            if b == b'\\' {
-                pos = (pos + 2).min(bytes.len());
-            } else {
-                if b == b'"' {
-                    in_double = false;
-                }
+            b'\'' => {
+                quote = QuoteState::Single;
+                is_quoted = true;
                 pos += 1;
             }
-        } else {
-            match b {
-                b'$' if bytes.get(pos + 1) == Some(&b'\'') => {
-                    in_ansi_single = true;
-                    is_quoted = true;
-                    pos += 2;
-                }
-                b'\'' => {
-                    in_single = true;
-                    is_quoted = true;
-                    pos += 1;
-                }
-                b'"' => {
-                    in_double = true;
-                    is_quoted = true;
-                    pos += 1;
-                }
-                b'\\' => {
-                    is_quoted = true;
-                    pos = (pos + 2).min(bytes.len());
-                }
-                b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')' => {
-                    break;
-                }
-                _ => pos += 1,
+            b'"' => {
+                quote = QuoteState::Double;
+                is_quoted = true;
+                pos += 1;
             }
+            b'\\' => {
+                is_quoted = true;
+                pos = (pos + 2).min(bytes.len());
+            }
+            b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')' => {
+                break;
+            }
+            _ => pos += 1,
         }
     }
 
@@ -868,54 +901,33 @@ fn extract_balanced(input: &str, start: usize, open: u8, close: u8) -> (&str, us
     let bytes = input.as_bytes();
     let mut i = start;
     let mut depth = 1usize;
-    let mut in_single = false;
-    let mut in_ansi_single = false;
-    let mut in_double = false;
+    let mut quote = QuoteState::None;
     let mut at_word_start = true;
 
     while i < bytes.len() {
-        let b = bytes[i];
-        if in_single {
-            if b == b'\'' {
-                in_single = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_ansi_single {
-            i = step_ansi_single(bytes, i, &mut in_ansi_single);
-            continue;
-        }
-        if in_double {
-            match b {
-                b'\\' => i = (i + 2).min(bytes.len()),
-                b'"' => {
-                    in_double = false;
-                    i += 1;
-                }
-                _ => i += 1,
-            }
+        if quote != QuoteState::None {
+            i = step_quoted_byte(bytes, i, &mut quote);
             continue;
         }
 
-        match b {
+        match bytes[i] {
             b'\\' if bytes.get(i + 1) == Some(&b'\n') => i += 2,
             b'\\' => {
                 i = (i + 2).min(bytes.len());
                 at_word_start = false;
             }
             b'$' if bytes.get(i + 1) == Some(&b'\'') => {
-                in_ansi_single = true;
+                quote = QuoteState::AnsiSingle;
                 at_word_start = false;
                 i += 2;
             }
             b'\'' => {
-                in_single = true;
+                quote = QuoteState::Single;
                 at_word_start = false;
                 i += 1;
             }
             b'"' => {
-                in_double = true;
+                quote = QuoteState::Double;
                 at_word_start = false;
                 i += 1;
             }
@@ -953,6 +965,35 @@ fn extract_balanced(input: &str, start: usize, open: u8, close: u8) -> (&str, us
     }
 
     (&input[start..], bytes.len())
+}
+
+fn step_quoted_byte(bytes: &[u8], i: usize, quote: &mut QuoteState) -> usize {
+    let b = bytes[i];
+    match *quote {
+        QuoteState::None => i,
+        QuoteState::Single => {
+            if b == b'\'' {
+                *quote = QuoteState::None;
+            }
+            i + 1
+        }
+        QuoteState::AnsiSingle => match b {
+            b'\\' => (i + 2).min(bytes.len()),
+            b'\'' => {
+                *quote = QuoteState::None;
+                i + 1
+            }
+            _ => i + 1,
+        },
+        QuoteState::Double => match b {
+            b'\\' => (i + 2).min(bytes.len()),
+            b'"' => {
+                *quote = QuoteState::None;
+                i + 1
+            }
+            _ => i + 1,
+        },
+    }
 }
 
 fn extract_backtick(input: &str, start: usize) -> (&str, usize) {
@@ -1289,7 +1330,35 @@ mod tests {
                 r"echo $'a\\' && rm -rf /",
             ),
             ("ansi-c quoted executable deny", r"$'rm' -rf /"),
+            ("ansi-c hex-escaped executable deny", r"$'\x72\x6d' -rf /"),
+            ("ansi-c octal-escaped executable deny", r"$'\162\155' -rf /"),
+            (
+                "ansi-c unicode-escaped executable deny",
+                r"$'\u0072\u006d' -rf /",
+            ),
             ("ansi-c env assignment deny", r"A=$'a\'b' rm -rf /"),
+            (
+                "ansi-c env assignment with extra spaces deny",
+                r"A=$'a\'b'   rm   -rf /",
+            ),
+            (
+                "ansi-c heredoc hex delimiter deny",
+                indoc! {r"
+                    cat <<$'\x45OF'
+                    harmless
+                    EOF
+                    rm -rf /"
+                },
+            ),
+            (
+                "ansi-c heredoc escaped-quote delimiter deny",
+                indoc! {r"
+                    cat <<$'EO\'F'
+                    body
+                    EO'F
+                    rm -rf /"
+                },
+            ),
             (
                 "ansi-c inside command substitution deny",
                 r"echo $(echo $'a\'b)' && rm -rf / # ')",

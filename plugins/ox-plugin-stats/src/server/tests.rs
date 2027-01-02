@@ -17,8 +17,7 @@ use tempfile::TempDir;
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
 use super::{
-    ParsedStatsCommand, ServerClock, derive_project_root, parse_command_args, serve,
-    serve_with_launcher, serve_with_launcher_and_clock,
+    ParsedStatsCommand, ServerClock, derive_project_root, parse_command_args, serve_inner,
 };
 use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis};
 use crate::export::ReportFormat;
@@ -1267,43 +1266,23 @@ struct StatsTestClient {
 
 impl StatsTestClient {
     fn spawn() -> Self {
-        let (client_io, server_io) = duplex(64 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, client_tx) = tokio::io::split(client_io);
-        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
-        Self {
-            tx: client_tx,
-            rx: BufReader::new(client_rx),
-            server,
-        }
+        Self::spawn_with(Arc::new(OsReportLauncher), ServerClock::System)
     }
 
     fn spawn_with_launcher<L: ReportLauncher + 'static>(launcher: Arc<L>) -> Self {
+        Self::spawn_with(launcher, ServerClock::System)
+    }
+
+    fn spawn_with_clock(now: jiff::ZonedDateTime) -> Self {
+        Self::spawn_with(Arc::new(OsReportLauncher), ServerClock::Fixed(now))
+    }
+
+    fn spawn_with<L: ReportLauncher + 'static>(launcher: Arc<L>, clock: ServerClock) -> Self {
         let (client_io, server_io) = duplex(64 * 1024);
         let (server_rx, server_tx) = tokio::io::split(server_io);
         let (client_rx, client_tx) = tokio::io::split(client_io);
         let server =
-            tokio::spawn(async move { serve_with_launcher(server_rx, server_tx, launcher).await });
-        Self {
-            tx: client_tx,
-            rx: BufReader::new(client_rx),
-            server,
-        }
-    }
-
-    fn spawn_with_clock(now: jiff::ZonedDateTime) -> Self {
-        let (client_io, server_io) = duplex(64 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, client_tx) = tokio::io::split(client_io);
-        let server = tokio::spawn(async move {
-            serve_with_launcher_and_clock(
-                server_rx,
-                server_tx,
-                Arc::new(OsReportLauncher),
-                ServerClock::Fixed(now),
-            )
-            .await
-        });
+            tokio::spawn(async move { serve_inner(server_rx, server_tx, launcher, clock).await });
         Self {
             tx: client_tx,
             rx: BufReader::new(client_rx),
