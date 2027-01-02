@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::config::{ProviderConfig, SandboxConfig};
+use ox_core::config::{Config, ProviderConfig, SandboxConfig};
 use ox_core::plugin::{PluginConfig, resolve_plugin_binary_in};
 use ox_core::trust::TrustDecision;
 use ox_sys::xdg;
@@ -101,7 +101,8 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
     },
 ];
 
-pub(crate) fn official_plugin_project_config_files() -> impl Iterator<Item = &'static str> {
+pub(in crate::workspace) fn official_plugin_project_config_files()
+-> impl Iterator<Item = &'static str> {
     OFFICIAL_PLUGINS
         .iter()
         .flat_map(|spec| match spec.policy {
@@ -166,7 +167,7 @@ pub(crate) fn collect_referenced_auth_plugins(
         .collect()
 }
 
-pub(crate) fn is_daemon_global_plugin(name: &str) -> bool {
+pub(in crate::workspace) fn is_daemon_global_plugin(name: &str) -> bool {
     matches!(name, "compaction" | "memory" | "schedule" | "stats") || name.starts_with("auth-")
 }
 
@@ -203,19 +204,15 @@ pub(in crate::workspace) fn find_plugin_config<'a>(
     })
 }
 
-pub(crate) fn merge_inline_plugin_tables(
-    plugins: &[PluginConfig],
-    mcp: &toml::Table,
-    guard: &toml::Table,
-) -> Result<Vec<PluginConfig>> {
-    let mut merged = Vec::with_capacity(plugins.len() + 2);
-    for (name, table) in [("mcp", mcp), ("guard", guard)] {
+pub(crate) fn merge_inline_plugin_tables(config: &Config) -> Result<Vec<PluginConfig>> {
+    let mut merged = Vec::with_capacity(config.plugins.len() + 2);
+    for (name, table) in [("mcp", &config.mcp), ("guard", &config.guard)] {
         if table.is_empty() {
             continue;
         }
         merged.push(inline_plugin_table_to_config(name, table)?);
     }
-    merged.extend(plugins.iter().cloned());
+    merged.extend(config.plugins.iter().cloned());
     Ok(merged)
 }
 
@@ -246,7 +243,7 @@ fn inline_plugin_table_to_config(name: &str, table: &toml::Table) -> Result<Plug
     })
 }
 
-pub(crate) fn resolve_effective_plugins(
+pub(in crate::workspace) fn resolve_effective_plugins(
     configured: &[PluginConfig],
     referenced_auth_plugins: &[String],
     workdir: &Path,
@@ -548,63 +545,4 @@ pub(crate) fn inject_skills_config(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod skills_config_tests {
-    use std::path::PathBuf;
-
-    use ox_core::plugin::PluginConfig;
-    use ox_core::trust::TrustDecision;
-    use serde_json::json;
-
-    use super::{SkillsConfigInjection, inject_skills_config};
-
-    #[test]
-    fn inject_skills_config_populates_fields_and_preserves_explicit_inline_trigger() {
-        let mut plugins = vec![
-            PluginConfig {
-                name: "skills".to_owned(),
-                command: vec!["ox-plugin-skills".to_owned()],
-                enabled: None,
-                env: std::collections::BTreeMap::new(),
-                config: json!({ "inline_trigger": ":" }),
-                timeout_ms: None,
-                startup_timeout_ms: None,
-            },
-            PluginConfig {
-                name: "tools".to_owned(),
-                command: vec!["ox-plugin-tools".to_owned()],
-                enabled: None,
-                env: std::collections::BTreeMap::new(),
-                config: serde_json::Value::Null,
-                timeout_ms: None,
-                startup_timeout_ms: None,
-            },
-        ];
-
-        inject_skills_config(
-            &mut plugins,
-            &SkillsConfigInjection {
-                workdir: &PathBuf::from("/repo"),
-                trust: TrustDecision::Allowed,
-                user_skills_dir: Some(&PathBuf::from("/user/skills")),
-                package_skill_dirs: &[PathBuf::from("/pkg/skills")],
-                include_global_roots: Some(false),
-                inline_trigger: Some("$"),
-            },
-        )
-        .expect("inject skills config");
-
-        assert_eq!(plugins[0].config["cwd"], json!("/repo"));
-        assert_eq!(plugins[0].config["trusted"], json!(true));
-        assert_eq!(plugins[0].config["user_skills_dir"], json!("/user/skills"));
-        assert_eq!(
-            plugins[0].config["package_skill_dirs"],
-            json!(["/pkg/skills"])
-        );
-        assert_eq!(plugins[0].config["include_global_roots"], json!(false));
-        assert_eq!(plugins[0].config["inline_trigger"], json!(":"));
-        assert_eq!(plugins[1].config, serde_json::Value::Null);
-    }
 }

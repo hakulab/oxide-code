@@ -174,11 +174,7 @@ fn resolve_auth_plugin_config_from_loaded(
     let env = ProcessPluginDiscoveryEnv::from_process();
     let referenced = [plugin_name.to_owned()];
     let ctx = env.context(workdir, trust, &referenced);
-    let configured = merge_inline_plugin_tables(
-        &loaded.config.plugins,
-        &loaded.config.mcp,
-        &loaded.config.guard,
-    )?;
+    let configured = merge_inline_plugin_tables(&loaded.config)?;
     resolve_auth_plugin_config(plugin_name, &configured, &ctx)
 }
 

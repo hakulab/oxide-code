@@ -35,18 +35,17 @@ pub(crate) use self::callback::{
     WorkspaceHostCallback, format_auth_challenge_notice,
 };
 pub(crate) use self::plugins::{
-    PluginDiscoveryContext, PluginSpawnInputs, ProcessPluginDiscoveryEnv, SessionToolOverlay,
-    SkillsConfigInjection, SubagentWiring, build_attachment_resolver,
-    build_tool_registry_with_overlay, collect_plugin_prompt_sections_by_plugin,
-    collect_referenced_auth_plugins, flatten_plugin_prompt_sections, fold_configured_plugins,
-    inject_skills_config, is_daemon_global_plugin, merge_inline_plugin_tables,
-    official_plugin_project_config_files, resolve_effective_plugins,
-    resolve_effective_plugins_with_ctx, resolve_official_plugin_binary, shutdown_plugins,
-    spawn_plugins_and_hooks, spawn_single_plugin, update_plugin_prompt_section_cache,
+    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, SessionToolOverlay, SkillsConfigInjection,
+    SubagentWiring, build_attachment_resolver, build_tool_registry,
+    collect_plugin_prompt_sections_by_plugin, collect_referenced_auth_plugins,
+    flatten_plugin_prompt_sections, fold_configured_plugins, inject_skills_config,
+    merge_inline_plugin_tables, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
+    shutdown_plugins, spawn_single_plugin, update_plugin_prompt_section_cache,
 };
 use self::plugins::{
-    attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
-    find_plugin_config, inject_tools_sandbox_config, spawn_plugins, spawn_plugins_best_effort,
+    PluginSpawnInputs, attach_optional_plugins, collect_plugin_prompt_sections, find_plugin_config,
+    inject_tools_sandbox_config, is_daemon_global_plugin, official_plugin_project_config_files,
+    resolve_effective_plugins, spawn_plugins, spawn_plugins_and_hooks, spawn_plugins_best_effort,
 };
 pub(crate) use self::pooled_plugins::{
     GlobalPluginMode, PooledWorkspacePlugins, SessionPluginLease,
@@ -177,26 +176,12 @@ pub(crate) struct AcpSessionPluginRefresherInputs {
 }
 
 pub(crate) struct AcpSessionPluginRefresher {
-    session_id: String,
-    workdir: PathBuf,
-    trust: TrustDecision,
-    profiles: Arc<BTreeMap<String, ox_core::config::AgentProfile>>,
-    session_mode: Arc<std::sync::RwLock<SessionMode>>,
-    permission_handler: Arc<dyn PermissionHandler>,
-    model_resolver: Arc<dyn ModelResolver>,
-    mailbox: Option<Arc<AgentMailbox>>,
-    team: Option<Arc<TeamHandle>>,
-    session_store: Option<Arc<Mutex<SessionStore>>>,
-    host_callbacks: SessionCallbackSet,
-    clients: Vec<Arc<PluginClient>>,
-    cached_sections: BTreeMap<String, Vec<PromptSection>>,
-    session_overlay: SessionToolOverlay,
+    inputs: AcpSessionPluginRefresherInputs,
     extension_hooks: Vec<ox_core::hooks::HookConfig>,
     instruction_files: Vec<PathBuf>,
     prompt_dirs: Vec<PathBuf>,
     attachments: ox_core::config::AttachmentsConfig,
     active_profile: Option<ox_core::config::AgentProfile>,
-    explicit_system: Option<String>,
 }
 
 impl AcpSessionPluginRefresher {
@@ -207,35 +192,35 @@ impl AcpSessionPluginRefresher {
         refreshed_prompt_sections: Option<Vec<PromptSection>>,
     ) {
         let prompt_sections = update_plugin_prompt_section_cache(
-            &mut self.cached_sections,
-            &self.clients,
+            &mut self.inputs.cached_sections,
+            &self.inputs.clients,
             plugin_name,
             refreshed_prompt_sections,
         );
-        let session_id = self.session_id.clone();
-        let host_callbacks = self.host_callbacks.clone();
+        let session_id = self.inputs.session_id.clone();
+        let host_callbacks = self.inputs.host_callbacks.clone();
         let catalog_model = agent
             .attachment_resolver()
             .map(|resolver| resolver.model().clone());
         rewire_agent_plugins(
             agent,
             RewireAgentPluginsInputs {
-                workdir: self.workdir.clone(),
-                trust: self.trust,
+                workdir: self.inputs.workdir.clone(),
+                trust: self.inputs.trust,
                 command_hooks: self.extension_hooks.clone(),
-                clients: &self.clients,
-                profiles: Arc::clone(&self.profiles),
+                clients: &self.inputs.clients,
+                profiles: Arc::clone(&self.inputs.profiles),
                 active_profile: self.active_profile.as_ref(),
-                session_overlay: Some(&self.session_overlay),
-                model_resolver: Arc::clone(&self.model_resolver),
-                permission_handler: Some(Arc::clone(&self.permission_handler)),
-                session_mode: Arc::clone(&self.session_mode),
-                mailbox: self.mailbox.clone(),
-                session_store: self.session_store.clone(),
-                team: self.team.clone(),
+                session_overlay: Some(&self.inputs.session_overlay),
+                model_resolver: Arc::clone(&self.inputs.model_resolver),
+                permission_handler: Some(Arc::clone(&self.inputs.permission_handler)),
+                session_mode: Arc::clone(&self.inputs.session_mode),
+                mailbox: self.inputs.mailbox.clone(),
+                session_store: self.inputs.session_store.clone(),
+                team: self.inputs.team.clone(),
                 prompt_sections,
                 instruction_files: self.instruction_files.clone(),
-                explicit_system: self.explicit_system.clone(),
+                explicit_system: self.inputs.explicit_system.clone(),
                 prompt_dirs: self.prompt_dirs.clone(),
                 attachments: self.attachments.clone(),
                 catalog_model,
@@ -282,7 +267,7 @@ fn rewire_agent_plugins(
 ) {
     let hook_runner = HookRunner::new(inputs.command_hooks).with_plugins(inputs.clients.to_vec());
     let live_wire = Arc::clone(agent.wire());
-    let (tools, spawner) = build_tool_registry_with_overlay(
+    let (tools, spawner) = build_tool_registry(
         inputs.clients,
         inputs.active_profile,
         inputs.session_overlay,
@@ -350,7 +335,7 @@ pub(crate) struct PluginApplyInputs<'a> {
     pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
     pub(crate) explicit_system: Option<&'a str>,
     pub(crate) active_profile: Option<&'a ox_core::config::AgentProfile>,
-    pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
+    pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -600,6 +585,7 @@ impl WorkspaceRuntime {
         let (tools, spawner) = build_tool_registry(
             &plugins.clients,
             self.runtime.active_profile(),
+            None,
             SubagentWiring {
                 wire: &self.wire,
                 wire_model: &inputs.agent_cfg.model,
@@ -774,10 +760,7 @@ impl WorkspaceRuntime {
     ) {
         self.runtime.auth_registry.sync_from_clients(clients);
         let active_profile = inputs.active_profile;
-        let model_resolver = inputs.model_resolver.unwrap_or_else(|| {
-            self.runtime
-                .build_model_resolver_for_agent(agent, &self.wire, active_profile)
-        });
+        let model_resolver = inputs.model_resolver;
         let catalog_model = agent
             .attachment_resolver()
             .map(|resolver| resolver.model().clone())
@@ -837,26 +820,12 @@ impl WorkspaceRuntime {
         inputs: AcpSessionPluginRefresherInputs,
     ) -> AcpSessionPluginRefresher {
         AcpSessionPluginRefresher {
-            session_id: inputs.session_id,
-            workdir: inputs.workdir,
-            trust: inputs.trust,
-            profiles: inputs.profiles,
-            session_mode: inputs.session_mode,
-            permission_handler: inputs.permission_handler,
-            model_resolver: inputs.model_resolver,
-            mailbox: inputs.mailbox,
-            team: inputs.team,
-            session_store: inputs.session_store,
-            host_callbacks: inputs.host_callbacks,
-            clients: inputs.clients,
-            cached_sections: inputs.cached_sections,
-            session_overlay: inputs.session_overlay,
+            inputs,
             extension_hooks: self.runtime.extensions.hooks.clone(),
             instruction_files: self.runtime.extensions.instruction_files.clone(),
             prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
             attachments: self.runtime.extensions.attachments.clone(),
             active_profile: self.runtime.active_profile().cloned(),
-            explicit_system: inputs.explicit_system,
         }
     }
 
@@ -1315,26 +1284,28 @@ mod tests {
             AgentConfig::new(TEST_MODEL),
         );
         let refresher = AcpSessionPluginRefresher {
-            session_id: "s-active".to_owned(),
-            workdir: dir.to_path_buf(),
-            trust: TrustDecision::Allowed,
-            profiles: Arc::new(BTreeMap::new()),
-            session_mode,
-            permission_handler,
-            model_resolver,
-            mailbox: None,
-            team: None,
-            session_store: None,
-            host_callbacks: SessionCallbackSet::single(Arc::clone(&host_callback)),
-            clients: vec![Arc::clone(&dyn_client), Arc::clone(&static_client)],
-            cached_sections,
-            session_overlay: super::SessionToolOverlay::default(),
+            inputs: super::AcpSessionPluginRefresherInputs {
+                session_id: "s-active".to_owned(),
+                workdir: dir.to_path_buf(),
+                trust: TrustDecision::Allowed,
+                profiles: Arc::new(BTreeMap::new()),
+                session_mode,
+                permission_handler,
+                model_resolver,
+                mailbox: None,
+                team: None,
+                session_store: None,
+                host_callbacks: SessionCallbackSet::single(Arc::clone(&host_callback)),
+                clients: vec![Arc::clone(&dyn_client), Arc::clone(&static_client)],
+                cached_sections,
+                session_overlay: super::SessionToolOverlay::default(),
+                explicit_system: None,
+            },
             extension_hooks: Vec::new(),
             instruction_files: Vec::new(),
             prompt_dirs: Vec::new(),
             attachments: ox_core::config::AttachmentsConfig::default(),
             active_profile: None,
-            explicit_system: None,
         };
         (
             agent,

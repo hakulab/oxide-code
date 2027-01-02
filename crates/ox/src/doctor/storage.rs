@@ -28,7 +28,7 @@ pub(super) fn check_session_storage(override_path: Option<PathBuf>) -> Diagnosti
         }
     };
     let inspection = SessionStore::inspect(&path);
-    storage_check_from_inspection_with_wal_threshold(
+    storage_check_from_inspection(
         "storage:sessions.db",
         &inspection,
         SQLITE_WAL_WARN_BYTES,
@@ -51,7 +51,7 @@ pub(super) fn check_stats_storage(
     };
 
     let inspection = inspect_sqlite(&path, EXPECTED_STATS_SCHEMA_VERSION);
-    storage_check_from_inspection_with_wal_threshold(
+    storage_check_from_inspection(
         "storage:stats.db",
         &inspection,
         SQLITE_WAL_WARN_BYTES,
@@ -96,13 +96,14 @@ pub(super) fn default_stats_db_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("stats.db"))
 }
 
-pub(super) fn storage_check_from_inspection_with_wal_threshold(
+pub(super) fn storage_check_from_inspection(
     name: &str,
     inspection: &SqliteInspection,
     wal_warn_threshold_bytes: u64,
     remediation_hint: Option<&str>,
 ) -> DiagnosticCheck {
-    let mut details = vec![format!("path: {}", inspection.path.display())];
+    let path_display = inspection.path.display();
+    let mut details = vec![format!("path: {path_display}")];
 
     if !inspection.exists && inspection.error.is_none() {
         return DiagnosticCheck {
@@ -135,9 +136,9 @@ pub(super) fn storage_check_from_inspection_with_wal_threshold(
     if let Some(version) = inspection.schema_version
         && version > inspection.max_supported_version
     {
+        let max_supported = inspection.max_supported_version;
         details.push(format!(
-            "schema version {version} exceeds max supported {}",
-            inspection.max_supported_version
+            "schema version {version} exceeds max supported {max_supported}"
         ));
         return DiagnosticCheck {
             name: name.to_owned(),
@@ -150,8 +151,10 @@ pub(super) fn storage_check_from_inspection_with_wal_threshold(
     let version_label = inspection
         .schema_version
         .map_or_else(|| "unknown".to_owned(), |v| format!("v{v}"));
-    if inspection.wal_size_bytes >= wal_warn_threshold_bytes {
-        let wal_label = format_byte_size(inspection.wal_size_bytes);
+    let size_bytes = inspection.size_bytes;
+    let wal_size_bytes = inspection.wal_size_bytes;
+    if wal_size_bytes >= wal_warn_threshold_bytes {
+        let wal_label = format_byte_size(wal_size_bytes);
         let threshold_label = format_byte_size(wal_warn_threshold_bytes);
         details.push(format!(
             "WAL sidecar size {wal_label} exceeds threshold {threshold_label}"
@@ -163,8 +166,7 @@ pub(super) fn storage_check_from_inspection_with_wal_threshold(
             name: name.to_owned(),
             status: CheckStatus::Warn,
             summary: format!(
-                "large WAL sidecar (schema {version_label}, {} bytes, wal {} bytes; wal threshold {threshold_label})",
-                inspection.size_bytes, inspection.wal_size_bytes
+                "large WAL sidecar (schema {version_label}, {size_bytes} bytes, wal {wal_size_bytes} bytes; wal threshold {threshold_label})"
             ),
             details,
         };
@@ -174,8 +176,7 @@ pub(super) fn storage_check_from_inspection_with_wal_threshold(
         name: name.to_owned(),
         status: CheckStatus::Pass,
         summary: format!(
-            "ok (schema {version_label}, {} bytes, wal {} bytes)",
-            inspection.size_bytes, inspection.wal_size_bytes
+            "ok (schema {version_label}, {size_bytes} bytes, wal {wal_size_bytes} bytes)"
         ),
         details,
     }

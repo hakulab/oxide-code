@@ -20,20 +20,20 @@ use crate::workspace::callback::{ScopedHostCallback, WorkspaceHostCallback};
 
 pub(super) const MAX_CONCURRENT_PLUGIN_SPAWNS: usize = 8;
 
-pub(crate) struct PluginSpawnInputs<'a> {
-    pub(crate) workdir: &'a Path,
-    pub(crate) plugin_workdir: Option<&'a Path>,
-    pub(crate) plugins: &'a [PluginConfig],
-    pub(crate) hooks: Vec<HookConfig>,
-    pub(crate) wire: &'a Arc<dyn Wire>,
-    pub(crate) wire_model: &'a str,
-    pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
-    pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
-    pub(crate) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
-    pub(crate) task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
+pub(in crate::workspace) struct PluginSpawnInputs<'a> {
+    pub(in crate::workspace) workdir: &'a Path,
+    pub(in crate::workspace) plugin_workdir: Option<&'a Path>,
+    pub(in crate::workspace) plugins: &'a [PluginConfig],
+    pub(in crate::workspace) hooks: Vec<HookConfig>,
+    pub(in crate::workspace) wire: &'a Arc<dyn Wire>,
+    pub(in crate::workspace) wire_model: &'a str,
+    pub(in crate::workspace) model_resolver: Option<Arc<dyn ModelResolver>>,
+    pub(in crate::workspace) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    pub(in crate::workspace) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    pub(in crate::workspace) task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
 }
 
-pub(crate) async fn spawn_plugins_and_hooks(
+pub(in crate::workspace) async fn spawn_plugins_and_hooks(
     inputs: PluginSpawnInputs<'_>,
 ) -> Result<(
     Arc<WorkspaceHostCallback>,

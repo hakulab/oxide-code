@@ -30,8 +30,6 @@ use crate::{
 
 #[tokio::test]
 async fn stop_daemon_with_timeout_waits_for_pid_exit_after_socket_disconnect() {
-    // 1. Passing case: socket closes immediately, then the stdin-gated child exits after the
-    // disconnect signal.
     let dir = TempDir::new().expect("tempdir");
     let sock_pass = dir.path().join("pass.sock");
     let mut short_child = tokio::process::Command::new("cat")
@@ -62,8 +60,11 @@ async fn stop_daemon_with_timeout_waits_for_pid_exit_after_socket_disconnect() {
     );
     _ = server.await;
     _ = reaper.await;
+}
 
-    // 2. Timeout case: socket closes immediately, but the reported PID outlives the timeout.
+#[tokio::test]
+async fn stop_daemon_with_timeout_times_out_while_pid_remains_alive() {
+    let dir = TempDir::new().expect("tempdir");
     let sock_timeout = dir.path().join("timeout.sock");
     let mut long_child = tokio::process::Command::new("sleep")
         .arg("30")
@@ -114,12 +115,12 @@ fn format_uptime_renders_human_readable_units() {
 
 #[tokio::test]
 async fn resolve_attach_session_id_handles_explicit_zero_one_and_multiple_sessions() {
-    // Explicit session ID returns immediately without querying the daemon.
+    // Explicit session ID returns `None` for CWD when absent from `list_sessions`.
     let (_dir, mut client, server) = mock_daemon_with_sessions(json!([])).await;
     let explicit = resolve_attach_session_id(&mut client, Some("explicit-id".into()))
         .await
         .expect("explicit session id");
-    assert_eq!(explicit, "explicit-id");
+    assert_eq!(explicit, ("explicit-id".to_owned(), None));
     server.abort();
 
     // Zero live sessions fails with actionable guidance.
@@ -130,7 +131,7 @@ async fn resolve_attach_session_id_handles_explicit_zero_one_and_multiple_sessio
     assert!(empty_err.to_string().contains("no live daemon sessions"));
     server.abort();
 
-    // Single live session auto-selects its session ID.
+    // Single live session auto-selects its session ID and CWD, and an explicit ID resolves its CWD.
     let one_session = json!([{
         "sessionId": "solo-session",
         "state": "idle",
@@ -141,11 +142,24 @@ async fn resolve_attach_session_id_handles_explicit_zero_one_and_multiple_sessio
         "title": "Solo task",
         "latestSeq": 1
     }]);
-    let (_dir, mut client, server) = mock_daemon_with_sessions(one_session).await;
+    let (_dir, mut client, server) = mock_daemon_with_sessions(one_session.clone()).await;
     let selected = resolve_attach_session_id(&mut client, None)
         .await
         .expect("single live session auto-selects");
-    assert_eq!(selected, "solo-session");
+    assert_eq!(
+        selected,
+        ("solo-session".to_owned(), Some(PathBuf::from("/tmp/work")))
+    );
+    server.abort();
+
+    let (_dir, mut client, server) = mock_daemon_with_sessions(one_session).await;
+    let explicit_with_cwd = resolve_attach_session_id(&mut client, Some("solo-session".into()))
+        .await
+        .expect("explicit session id resolves cwd");
+    assert_eq!(
+        explicit_with_cwd,
+        ("solo-session".to_owned(), Some(PathBuf::from("/tmp/work")))
+    );
     server.abort();
 
     // Multiple live sessions fails and lists each candidate with instructions.
@@ -958,7 +972,6 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
     let (seen_requests_tx, mut seen_requests_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = spawn_mock_headless_daemon(&sock_path, seen_requests_tx);
 
-    // 1. New session with model / effort / mode overrides and an attachment streams text.
     let (out, err, run1_requests) = run_headless_test_case(
         &sock_path,
         &mut seen_requests_rx,
@@ -986,7 +999,6 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
     assert!(err.contains("[session] session-new"));
     assert_headless_teardown(&run1_requests, "session-new", false);
 
-    // 2. `--continue --fork --detach` looks up latest session, forks it, and detaches immediately.
     let (out, err, run2_requests) = run_headless_test_case(
         &sock_path,
         &mut seen_requests_rx,
@@ -1011,7 +1023,6 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
     assert!(err.contains("[session] session-forked (detached)"));
     assert_headless_teardown(&run2_requests, "session-forked", true);
 
-    // 3. `--continue` resumes the latest session without creating a new one.
     let (_, err, run3_requests) = run_headless_test_case(
         &sock_path,
         &mut seen_requests_rx,

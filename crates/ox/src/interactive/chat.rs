@@ -958,7 +958,7 @@ impl WorkspacePluginReloader {
             host_callback: &self.host_callback,
             explicit_system: self.explicit_system.as_deref(),
             active_profile,
-            model_resolver: Some(Arc::clone(&self.model_resolver)),
+            model_resolver: Arc::clone(&self.model_resolver),
             permission_handler: self.permission_handler.clone(),
             mailbox: self.mailbox.clone(),
             session_store: self.session_store.clone(),

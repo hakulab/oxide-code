@@ -251,26 +251,49 @@ async fn stop_daemon_with_timeout(
     shutdown_res?;
     drop(client);
 
-    let mut stopped = false;
+    if !wait_for_daemon_stop(socket_path, daemon_pid, deadline).await {
+        let socket_display = socket_path.display();
+        bail!("timed out waiting for ox daemon at {socket_display} to stop (retry with --force)");
+    }
+
+    let socket_display = socket_path.display();
+    writeln!(stdout, "ox daemon stopped ({socket_display})")?;
+    Ok(())
+}
+
+pub(super) async fn wait_for_daemon_stop(
+    socket_path: &Path,
+    target_pid: Option<u32>,
+    deadline: tokio::time::Instant,
+) -> bool {
+    let check_pid = target_pid.filter(|&pid| pid != std::process::id());
     while tokio::time::Instant::now() < deadline {
-        if DaemonClient::connect(socket_path).await.is_err()
-            && daemon_pid.is_none_or(|pid| !ox_sys::process::is_pid_alive(pid))
+        if let Some(pid) = check_pid
+            && ox_sys::process::is_pid_alive(pid)
         {
-            stopped = true;
-            break;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            continue;
+        }
+        match DaemonClient::connect(socket_path).await {
+            Err(_) => return true,
+            Ok(mut probe) => {
+                if let Some(target_pid) = target_pid {
+                    match tokio::time::timeout_at(deadline, probe.status()).await {
+                        Ok(Ok(status)) => {
+                            _ = tokio::time::timeout_at(deadline, probe.close_connection()).await;
+                            if status.pid != target_pid {
+                                return true;
+                            }
+                        }
+                        Ok(Err(_)) => {}
+                        Err(_) => break,
+                    }
+                }
+            }
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-
-    if !stopped {
-        bail!(
-            "timed out waiting for ox daemon at {} to stop (retry with --force)",
-            socket_path.display()
-        );
-    }
-
-    writeln!(stdout, "ox daemon stopped ({})", socket_path.display())?;
-    Ok(())
+    false
 }
 
 async fn print_daemon_status(
@@ -400,7 +423,7 @@ pub(crate) async fn run_attach(
         )
     })?;
 
-    let session_id = resolve_attach_session_id(&mut client, args.session_id).await?;
+    let (session_id, session_cwd) = resolve_attach_session_id(&mut client, args.session_id).await?;
 
     let mode = if args.observer {
         DaemonAttachMode::Observer
@@ -409,7 +432,10 @@ pub(crate) async fn run_attach(
     };
 
     if !args.raw && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        let workdir = resolve_workdir(None)?;
+        let workdir = match session_cwd {
+            Some(dir) => resolve_workdir(Some(dir)).or_else(|_| resolve_workdir(None))?,
+            None => resolve_workdir(None)?,
+        };
         let app = crate::interactive::build_daemon_tui_app(
             args.config.as_deref(),
             &workdir,
@@ -484,17 +510,26 @@ pub(crate) async fn run_attach(
 async fn resolve_attach_session_id(
     client: &mut DaemonClient,
     session_id: Option<String>,
-) -> Result<String> {
-    if let Some(id) = session_id {
-        return Ok(id);
-    }
+) -> Result<(String, Option<PathBuf>)> {
     let listed = client.list_sessions(None).await?;
+    if let Some(id) = session_id {
+        let cwd = listed
+            .sessions
+            .into_iter()
+            .find(|s| s.session_id == id)
+            .filter(|s| !s.cwd.is_empty())
+            .map(|s| PathBuf::from(s.cwd));
+        return Ok((id, cwd));
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match listed.sessions.as_slice() {
         [] => {
             bail!("no live daemon sessions to attach to (start one with `ox` or `ox run --detach`)")
         }
-        [only] => Ok(only.session_id.clone()),
+        [only] => {
+            let cwd = (!only.cwd.is_empty()).then(|| PathBuf::from(&only.cwd));
+            Ok((only.session_id.clone(), cwd))
+        }
         many => {
             let mut lines = vec![
                 "multiple live daemon sessions found (specify one with `ox attach <session-id>`):"

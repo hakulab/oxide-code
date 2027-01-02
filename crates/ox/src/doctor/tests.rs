@@ -22,11 +22,11 @@ use tempfile::TempDir;
 use super::config::{check_config_with_bundled, check_models_catalog_with_sources, check_packages};
 use super::daemon::check_daemon_with;
 use super::hooks::check_hooks;
-use super::network::{check_tls_proxy, check_tls_proxy_with_env, redact_proxy_url};
+use super::network::{check_tls_proxy, redact_proxy_url};
 use super::sandbox::check_sandbox_with_probe;
 use super::storage::{
     EXPECTED_STATS_SCHEMA_VERSION, SQLITE_WAL_WARN_BYTES, default_stats_db_path,
-    resolve_stats_db_path, storage_check_from_inspection_with_wal_threshold,
+    resolve_stats_db_path, storage_check_from_inspection,
 };
 use super::workspace::{
     MAX_DOCTOR_PLUGIN_PROBES, PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts,
@@ -699,7 +699,7 @@ fn check_config_warns_on_missing_provider_credentials_outside_tls_proxy() {
             && line.contains("GEMINI_API_KEY")
     }));
 
-    let tls_check = check_tls_proxy(loaded.as_ref());
+    let tls_check = check_tls_proxy(loaded.as_ref(), |_| None);
     assert_eq!(tls_check.status, CheckStatus::Pass);
 
     let (env_pass_check, _) = check_config_with_bundled(
@@ -1582,7 +1582,7 @@ fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema
         error: None,
     };
     assert_eq!(
-        storage_check_from_inspection("storage:stats.db", &missing).status,
+        default_storage_check("storage:stats.db", &missing).status,
         CheckStatus::Pass
     );
 
@@ -1594,7 +1594,7 @@ fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema
         integrity_ok: true,
         ..missing.clone()
     };
-    let ok_check = storage_check_from_inspection("storage:stats.db", &ok);
+    let ok_check = default_storage_check("storage:stats.db", &ok);
     assert_eq!(ok_check.status, CheckStatus::Pass);
     assert!(ok_check.summary.contains("v1"));
 
@@ -1603,7 +1603,7 @@ fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema
         ..ok.clone()
     };
     assert_eq!(
-        storage_check_from_inspection("storage:stats.db", &future).status,
+        default_storage_check("storage:stats.db", &future).status,
         CheckStatus::Fail
     );
 
@@ -1613,7 +1613,7 @@ fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema
         ..ok
     };
     assert_eq!(
-        storage_check_from_inspection("storage:stats.db", &corrupt).status,
+        default_storage_check("storage:stats.db", &corrupt).status,
         CheckStatus::Fail
     );
 }
@@ -1630,7 +1630,7 @@ fn storage_check_from_inspection_warns_only_when_wal_exceeds_threshold() {
         integrity_ok: true,
         error: None,
     };
-    let pass_check = storage_check_from_inspection_with_wal_threshold(
+    let pass_check = storage_check_from_inspection(
         "storage:sessions.db",
         &large_main_db,
         SQLITE_WAL_WARN_BYTES,
@@ -1643,7 +1643,7 @@ fn storage_check_from_inspection_warns_only_when_wal_exceeds_threshold() {
         wal_size_bytes: SQLITE_WAL_WARN_BYTES,
         ..large_main_db
     };
-    let warn_check = storage_check_from_inspection_with_wal_threshold(
+    let warn_check = storage_check_from_inspection(
         "storage:sessions.db",
         &large_wal,
         SQLITE_WAL_WARN_BYTES,
@@ -1876,7 +1876,7 @@ fn check_tls_proxy_with_env_reports_ca_certs_key_files_and_proxy_redaction() {
     ];
 
     for case in cases {
-        let check = check_tls_proxy_with_env(case.loaded.as_ref(), |var| {
+        let check = check_tls_proxy(case.loaded.as_ref(), |var| {
             case.env_pairs
                 .iter()
                 .find_map(|(k, v)| (*k == var).then(|| (*v).to_owned()))
@@ -2045,8 +2045,8 @@ fn sample_guard_probe() -> PluginProbeResult {
     }
 }
 
-fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
-    storage_check_from_inspection_with_wal_threshold(name, inspection, SQLITE_WAL_WARN_BYTES, None)
+fn default_storage_check(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
+    storage_check_from_inspection(name, inspection, SQLITE_WAL_WARN_BYTES, None)
 }
 
 #[test]

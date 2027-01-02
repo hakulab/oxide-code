@@ -192,28 +192,26 @@ async fn run_agent_with_io(
             .with_session_async(Arc::clone(store), id.clone())
             .await;
     }
-    let peer_handle = enable_peer_ipc
-        .then(|| {
-            let peer_session_id = prepared
-                .session_id
-                .clone()
-                .unwrap_or_else(generate_session_id);
-            start_peer_session_handle(
-                mailbox,
-                peer_session_id,
-                ws.workdir.clone(),
-                prepared.session_title.take(),
-            )
-        })
-        .flatten();
+    let peer_handle = enable_peer_ipc.then(|| {
+        let peer_session_id = prepared
+            .session_id
+            .clone()
+            .unwrap_or_else(generate_session_id);
+        start_peer_session_handle(
+            mailbox,
+            peer_session_id,
+            ws.workdir.clone(),
+            prepared.session_title.take(),
+        )
+    });
+    let peer_handle = peer_handle.flatten();
     let cancel = CancellationToken::new();
-    let stream = agent.run(
-        std::mem::take(&mut prepared.messages),
-        RunOptions::default()
-            .with_steering(steering_rx)
-            .with_cancel(cancel.clone()),
-    );
-    let run_result = render_agent_stream_with_cancel(stream, stdout, &mut stderr, &cancel).await;
+    let opts = RunOptions::default()
+        .with_steering(steering_rx)
+        .with_cancel(cancel.clone());
+    let stream = agent.run(std::mem::take(&mut prepared.messages), opts);
+    let shutdown = wait_for_shutdown_signal();
+    let run_result = render_agent_stream(stream, stdout, &mut stderr, &cancel, shutdown).await;
     if let Some(team) = &team
         && run_result.is_ok()
     {
@@ -399,14 +397,14 @@ async fn persist_run_messages(
     .with_context(|| format!("failed to persist messages to session {session_id}"))
 }
 
-async fn render_agent_stream_with_cancel(
+async fn render_agent_stream(
     mut stream: AgentEventStream,
     stdout: impl Write,
     stderr: impl Write,
     cancel: &CancellationToken,
+    shutdown: impl Future<Output = ()>,
 ) -> Result<(Vec<Message>, bool)> {
     let mut renderer = StreamRenderer::new(stdout, stderr);
-    let shutdown = wait_for_shutdown_signal();
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
@@ -423,19 +421,6 @@ async fn render_agent_stream_with_cancel(
                 renderer.handle_event(event)?;
             }
         }
-    }
-    renderer.finish()
-}
-
-#[cfg(test)]
-async fn render_agent_stream(
-    mut stream: AgentEventStream,
-    stdout: impl Write,
-    stderr: impl Write,
-) -> Result<(Vec<Message>, bool)> {
-    let mut renderer = StreamRenderer::new(stdout, stderr);
-    while let Some(event) = stream.next().await {
-        renderer.handle_event(event)?;
     }
     renderer.finish()
 }
@@ -1696,8 +1681,15 @@ mod tests {
     ) -> (anyhow::Result<(Vec<Message>, bool)>, String, String) {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let result =
-            render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr).await;
+        let cancel = super::CancellationToken::new();
+        let result = render_agent_stream(
+            Box::pin(stream::iter(events)),
+            &mut stdout,
+            &mut stderr,
+            &cancel,
+            std::future::pending(),
+        )
+        .await;
         (
             result,
             String::from_utf8(stdout).expect("utf8 stdout"),

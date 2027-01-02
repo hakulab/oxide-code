@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use indoc::indoc;
-use ox_core::config::SandboxConfig;
+use ox_core::config::{Config, SandboxConfig};
 use ox_core::plugin::PluginConfig;
 use ox_core::trust::TrustDecision;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::{
-    PluginDiscoveryContext, inject_tools_sandbox_config, is_daemon_global_plugin,
-    merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
+    PluginDiscoveryContext, SkillsConfigInjection, inject_skills_config,
+    inject_tools_sandbox_config, is_daemon_global_plugin, merge_inline_plugin_tables,
+    resolve_effective_plugins_with_ctx,
 };
 use super::plugin_entry;
 use crate::test_support::write_executable;
@@ -45,7 +46,16 @@ fn merge_inline_plugin_tables_auto_enables_respects_enabled_and_lets_plugins_ove
     "})
     .expect("parse guard table");
 
-    let merged = merge_inline_plugin_tables(&[], &mcp, &guard).expect("merge tables");
+    let merge = |plugins, mcp, guard| {
+        merge_inline_plugin_tables(&Config {
+            plugins,
+            mcp,
+            guard,
+            ..Config::default()
+        })
+    };
+
+    let merged = merge(Vec::new(), mcp.clone(), guard.clone()).expect("merge tables");
     let resolved = resolve_effective_plugins_with_ctx(&merged, &ctx);
 
     assert_eq!(resolved.len(), 2);
@@ -75,8 +85,8 @@ fn merge_inline_plugin_tables_auto_enables_respects_enabled_and_lets_plugins_ove
     );
 
     let disabled_guard: toml::Table = toml::from_str("enabled = false\n").expect("parse");
-    let merged_disabled = merge_inline_plugin_tables(&[], &toml::Table::new(), &disabled_guard)
-        .expect("merge disabled guard");
+    let merged_disabled =
+        merge(Vec::new(), toml::Table::new(), disabled_guard).expect("merge disabled guard");
     assert_eq!(
         resolve_effective_plugins_with_ctx(&merged_disabled, &ctx),
         []
@@ -92,7 +102,7 @@ fn merge_inline_plugin_tables_auto_enables_respects_enabled_and_lets_plugins_ove
             ..plugin_entry("mcp")
         },
     ];
-    let overridden = merge_inline_plugin_tables(&explicit, &mcp, &guard).expect("merge override");
+    let overridden = merge(explicit, mcp, guard).expect("merge override");
     let resolved_override = resolve_effective_plugins_with_ctx(&overridden, &ctx);
 
     assert_eq!(resolved_override.len(), 1);
@@ -107,8 +117,8 @@ fn merge_inline_plugin_tables_auto_enables_respects_enabled_and_lets_plugins_ove
     );
 
     let invalid: toml::Table = toml::from_str(r#"enabled = "yes""#).expect("parse");
-    let err = merge_inline_plugin_tables(&[], &invalid, &toml::Table::new())
-        .expect_err("non-boolean enabled must fail");
+    let err =
+        merge(Vec::new(), invalid, toml::Table::new()).expect_err("non-boolean enabled must fail");
     assert!(err.to_string().contains("[mcp].enabled must be a boolean"));
 }
 
@@ -673,4 +683,52 @@ fn inject_tools_sandbox_config_populates_tools_plugin_and_preserves_existing_key
     )
     .expect("skip when disabled");
     assert_eq!(disabled_plugins[0].config, Value::Null);
+}
+
+#[test]
+fn inject_skills_config_populates_fields_and_preserves_explicit_inline_trigger() {
+    let mut plugins = vec![
+        PluginConfig {
+            name: "skills".to_owned(),
+            command: vec!["ox-plugin-skills".to_owned()],
+            enabled: None,
+            env: BTreeMap::new(),
+            config: json!({ "inline_trigger": ":" }),
+            timeout_ms: None,
+            startup_timeout_ms: None,
+        },
+        PluginConfig {
+            name: "tools".to_owned(),
+            command: vec!["ox-plugin-tools".to_owned()],
+            enabled: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+            timeout_ms: None,
+            startup_timeout_ms: None,
+        },
+    ];
+
+    inject_skills_config(
+        &mut plugins,
+        &SkillsConfigInjection {
+            workdir: &PathBuf::from("/repo"),
+            trust: TrustDecision::Allowed,
+            user_skills_dir: Some(&PathBuf::from("/user/skills")),
+            package_skill_dirs: &[PathBuf::from("/pkg/skills")],
+            include_global_roots: Some(false),
+            inline_trigger: Some("$"),
+        },
+    )
+    .expect("inject skills config");
+
+    assert_eq!(plugins[0].config["cwd"], json!("/repo"));
+    assert_eq!(plugins[0].config["trusted"], json!(true));
+    assert_eq!(plugins[0].config["user_skills_dir"], json!("/user/skills"));
+    assert_eq!(
+        plugins[0].config["package_skill_dirs"],
+        json!(["/pkg/skills"])
+    );
+    assert_eq!(plugins[0].config["include_global_roots"], json!(false));
+    assert_eq!(plugins[0].config["inline_trigger"], json!(":"));
+    assert_eq!(plugins[1].config, Value::Null);
 }
