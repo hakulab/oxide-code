@@ -7,13 +7,8 @@ use serde_json::Value;
 
 #[cfg(doc)]
 use super::SessionMode;
-use super::{
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_COMMANDS,
-    HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SELECT,
-    HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, PluginCommand, PluginHint,
-    PluginHookSubscription, PromptSection, ToolDefinition,
-};
+use super::host::ALL_HOST_METHODS;
+use super::{PluginCommand, PluginHint, PluginHookSubscription, PromptSection, ToolDefinition};
 
 /// Plugin protocol version negotiated during `initialize`.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -47,20 +42,10 @@ impl HostCapabilities {
     pub fn v1_default() -> Self {
         Self {
             cancellation: true,
-            host_callbacks: vec![
-                HOST_METHOD_ASK_PERMISSION.to_owned(),
-                HOST_METHOD_COMPLETE.to_owned(),
-                HOST_METHOD_EMIT_HINT.to_owned(),
-                HOST_METHOD_ENQUEUE_PROMPT.to_owned(),
-                HOST_METHOD_INVOKE_TOOL.to_owned(),
-                HOST_METHOD_LIST_COMMANDS.to_owned(),
-                HOST_METHOD_LIST_PEERS.to_owned(),
-                HOST_METHOD_LOG.to_owned(),
-                HOST_METHOD_NOTICE.to_owned(),
-                HOST_METHOD_SELECT.to_owned(),
-                HOST_METHOD_SEND_MESSAGE.to_owned(),
-                HOST_METHOD_STANDING_STATE.to_owned(),
-            ],
+            host_callbacks: ALL_HOST_METHODS
+                .iter()
+                .map(|&method| method.to_owned())
+                .collect(),
         }
     }
 
@@ -345,17 +330,17 @@ pub struct ProtocolVersionMismatch {
 
 impl fmt::Display for ProtocolVersionMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.plugin_versions.is_empty() {
+        let host = &self.host_versions;
+        let plugin = &self.plugin_versions;
+        if plugin.is_empty() {
             write!(
                 f,
-                "incompatible plugin protocol version: host supports {:?}, plugin advertised no protocol versions",
-                self.host_versions
+                "incompatible plugin protocol version: host supports {host:?}, plugin advertised no protocol versions"
             )
         } else {
             write!(
                 f,
-                "incompatible plugin protocol version: host supports {:?}, plugin supports {:?}",
-                self.host_versions, self.plugin_versions
+                "incompatible plugin protocol version: host supports {host:?}, plugin supports {plugin:?}"
             )
         }
     }

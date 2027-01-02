@@ -2,6 +2,8 @@
 
 #[cfg(feature = "tokio")]
 mod server;
+#[cfg(all(feature = "tokio", any(test, feature = "test-support")))]
+pub mod testing;
 
 #[cfg(feature = "tokio")]
 use std::io;
@@ -143,16 +145,6 @@ impl Request {
         }
     }
 
-    /// Constructs a JSON-RPC 2.0 notification (no `id`) with `method` and `params`.
-    pub fn notification(method: impl Into<String>, params: Value) -> Self {
-        Self {
-            jsonrpc: JSONRPC_VERSION.to_owned(),
-            id: None,
-            method: method.into(),
-            params: Some(params),
-        }
-    }
-
     /// Returns `true` when [`Self::jsonrpc`] equals [`JSONRPC_VERSION`].
     pub fn is_valid_version(&self) -> bool {
         self.jsonrpc == JSONRPC_VERSION
@@ -261,15 +253,6 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
-fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
-    serde_json::from_str(line).map_err(|err| {
-        Box::new(Response::err(
-            Value::Null,
-            RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
-        ))
-    })
-}
-
 /// A decoded JSON-RPC 2.0 frame parsed in a single pass from an NDJSON line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedFrame {
@@ -320,6 +303,19 @@ pub(crate) fn parse_frame_detailed(line: &str) -> FrameParseResult {
 /// (`-32700`), an invalid request object (`-32600`), or a non-`"2.0"` `jsonrpc` version (`-32600`).
 pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
     parse_request_value(parse_json_value(line)?)
+}
+
+fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
+    serde_json::from_str(line).map_err(|err| {
+        Box::new(Response::err(
+            Value::Null,
+            RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
+        ))
+    })
+}
+
+fn is_response_value(val: &Value) -> bool {
+    val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
 }
 
 /// Parses a pre-decoded JSON [`Value`] as a JSON-RPC 2.0 [`Request`], returning an error
@@ -561,10 +557,6 @@ where
     }
 }
 
-fn is_response_value(val: &Value) -> bool {
-    val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
-}
-
 #[cfg(test)]
 mod tests {
     use serde::{Deserialize, Serialize};
@@ -663,12 +655,10 @@ mod tests {
                 .expect("deserialize request");
         assert_eq!(decoded_req, req);
 
-        let req_notification = Request::notification("ping", json!({}));
-        let req_notification_json =
-            serde_json::to_value(&req_notification).expect("serialize notification");
-        assert!(req_notification_json.get("id").is_none());
-
         let notification = Notification::new("session/update", json!({ "text": "hi" }));
+        let notification_json =
+            serde_json::to_value(&notification).expect("serialize Notification");
+        assert!(notification_json.get("id").is_none());
         let decoded_notification: Notification = serde_json::from_str(
             &serde_json::to_string(&notification).expect("serialize Notification"),
         )
@@ -704,6 +694,29 @@ mod tests {
     }
 
     #[test]
+    fn response_ok_serialize_handles_success_and_serialization_error() {
+        struct FailingSerialize;
+
+        impl Serialize for FailingSerialize {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("unserializable"))
+            }
+        }
+
+        let ok = Response::ok_serialize(7, &json!({ "ok": true }));
+        assert_eq!(ok, Response::ok(7, json!({ "ok": true })));
+
+        let err = Response::ok_serialize(8, &FailingSerialize);
+        assert_eq!(err.id, json!(8));
+        assert_eq!(err.result, None);
+        let rpc_err = err
+            .error
+            .expect("serialization failure should return error");
+        assert_eq!(rpc_err.code, INTERNAL_ERROR);
+        assert!(rpc_err.message.contains("unserializable"));
+    }
+
+    #[test]
     fn response_into_result_handles_ok_error_precedence_and_missing_payload() {
         let ok = Response::ok(1, json!({ "status": "ok" }));
         assert_eq!(ok.into_result(), Ok(json!({ "status": "ok" })));
@@ -733,29 +746,6 @@ mod tests {
     }
 
     #[test]
-    fn response_ok_serialize_handles_success_and_serialization_error() {
-        struct FailingSerialize;
-
-        impl Serialize for FailingSerialize {
-            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-                Err(serde::ser::Error::custom("unserializable"))
-            }
-        }
-
-        let ok = Response::ok_serialize(7, &json!({ "ok": true }));
-        assert_eq!(ok, Response::ok(7, json!({ "ok": true })));
-
-        let err = Response::ok_serialize(8, &FailingSerialize);
-        assert_eq!(err.id, json!(8));
-        assert_eq!(err.result, None);
-        let rpc_err = err
-            .error
-            .expect("serialization failure should return error");
-        assert_eq!(rpc_err.code, INTERNAL_ERROR);
-        assert!(rpc_err.message.contains("unserializable"));
-    }
-
-    #[test]
     fn parse_frame_handles_requests_notifications_responses_and_errors() {
         let valid_cases = [
             (
@@ -766,7 +756,12 @@ mod tests {
             (
                 "notification",
                 r#"{"jsonrpc":"2.0","method":"notify","params":{}}"#,
-                ParsedFrame::Request(Request::notification("notify", json!({}))),
+                ParsedFrame::Request(Request {
+                    jsonrpc: JSONRPC_VERSION.to_owned(),
+                    id: None,
+                    method: "notify".to_owned(),
+                    params: Some(json!({})),
+                }),
             ),
             (
                 "ok_response",
@@ -1070,13 +1065,15 @@ mod async_tests {
         let mut client_reader = BufReader::new(&b""[..]);
         let mut client_tx = Vec::new();
 
-        let err = send_request(
-            &mut client_reader,
-            &mut client_tx,
-            &Request::notification("notify", json!({})),
-        )
-        .await
-        .expect_err("notification without id should fail");
+        let notification = Request {
+            jsonrpc: super::JSONRPC_VERSION.to_owned(),
+            id: None,
+            method: "notify".to_owned(),
+            params: Some(json!({})),
+        };
+        let err = send_request(&mut client_reader, &mut client_tx, &notification)
+            .await
+            .expect_err("notification without id should fail");
 
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(

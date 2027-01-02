@@ -1,7 +1,5 @@
 //! Environment variable parsing and CI detection helpers.
 
-use std::env;
-
 /// Standard environment variables set by common CI environments.
 pub const CI_ENV_VARS: &[&str] = &[
     "CI",
@@ -39,28 +37,17 @@ pub fn parse_env_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Returns `true` when environment variable `name` is set and not explicitly disabled.
+/// Returns `true` when environment variable `name` is set and not explicitly disabled, using an
+/// injected lookup function.
 ///
 /// Unset variables and values parsed as `false` by [`parse_env_bool`] return `false`. Values parsed
 /// as `true` and any other non-empty string return `true`.
-#[must_use]
-pub fn env_flag_enabled(name: &str) -> bool {
-    env_flag_enabled_from(name, |var| env::var(var).ok())
-}
-
-/// Deterministic counterpart to [`env_flag_enabled`] using an injected lookup function.
 #[must_use]
 pub fn env_flag_enabled_from(name: &str, lookup: impl Fn(&str) -> Option<String>) -> bool {
     lookup(name).is_some_and(|raw| parse_env_bool(&raw).unwrap_or(true))
 }
 
-/// Returns `true` when any variable in [`CI_ENV_VARS`] is enabled in the process environment.
-#[must_use]
-pub fn is_ci() -> bool {
-    is_ci_from(|var| env::var(var).ok())
-}
-
-/// Deterministic counterpart to [`is_ci`] using an injected lookup function.
+/// Returns `true` when any variable in [`CI_ENV_VARS`] is enabled according to `lookup`.
 #[must_use]
 pub fn is_ci_from(lookup: impl Fn(&str) -> Option<String>) -> bool {
     CI_ENV_VARS

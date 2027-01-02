@@ -9,6 +9,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::endpoint::is_loopback_host;
 use crate::pkce::constant_time_eq;
 
 /// Errors returned while binding or serving a loopback OAuth callback listener.
@@ -52,6 +53,18 @@ impl LoopbackCallbackListener {
         port: u16,
         callback_path: impl Into<String>,
     ) -> Result<Self, CallbackError> {
+        if !is_loopback_host(host) {
+            return Err(CallbackError::Server(format!(
+                "callback host `{host}` must be a loopback address"
+            )));
+        }
+        let callback_path = callback_path.into();
+        if !callback_path.starts_with('/') {
+            return Err(CallbackError::Server(format!(
+                "callback path `{callback_path}` must start with `/`"
+            )));
+        }
+
         let bind_addr = format_host_port(host, port);
         let listener = TcpListener::bind(bind_addr.as_str()).map_err(|err| {
             if err.kind() == ErrorKind::AddrInUse {
@@ -76,7 +89,7 @@ impl LoopbackCallbackListener {
         Ok(Self {
             server,
             port: local_port,
-            callback_path: callback_path.into(),
+            callback_path,
         })
     }
 
@@ -316,6 +329,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bind_rejects_non_loopback_host_and_non_absolute_path() {
+        for host in ["0.0.0.0", "example.com", ""] {
+            let err = LoopbackCallbackListener::bind(host, 0, "/callback")
+                .err()
+                .expect("non-loopback host must be rejected");
+            assert!(
+                matches!(err, CallbackError::Server(_)),
+                "host `{host}`: {err}"
+            );
+        }
+
+        for path in ["callback", "", "auth/callback"] {
+            let err = LoopbackCallbackListener::bind("127.0.0.1", 0, path)
+                .err()
+                .expect("path without leading slash must be rejected");
+            assert!(
+                matches!(err, CallbackError::Server(_)),
+                "path `{path}`: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn wait_for_code_ignores_probes_and_invalid_state_before_valid_code() {
         let listener = LoopbackCallbackListener::bind("127.0.0.1", 0, "/auth/callback")
             .expect("bind listener");
@@ -420,6 +456,16 @@ mod tests {
 
         let listener =
             LoopbackCallbackListener::bind("127.0.0.1", 0, "/callback").expect("bind listener");
+        let pre_cancelled = CancellationToken::new();
+        pre_cancelled.cancel();
+        let err = listener
+            .wait_for_code("expected", Duration::from_secs(5), &pre_cancelled)
+            .await
+            .expect_err("pre-cancelled token must fail immediately");
+        assert!(matches!(err, CallbackError::Cancelled));
+
+        let listener =
+            LoopbackCallbackListener::bind("127.0.0.1", 0, "/callback").expect("bind listener");
         let cancel = CancellationToken::new();
         let trigger = cancel.clone();
         tokio::spawn(async move {
@@ -431,6 +477,39 @@ mod tests {
             .await
             .expect_err("cancel expected");
         assert!(matches!(err, CallbackError::Cancelled));
+    }
+
+    #[test]
+    fn dropping_wait_for_code_future_unblocks_listener_promptly() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let cancel = CancellationToken::new();
+
+        rt.block_on(async {
+            let listener =
+                LoopbackCallbackListener::bind("127.0.0.1", 0, "/callback").expect("bind listener");
+            let wait_fut = listener.wait_for_code("expected", Duration::from_secs(30), &cancel);
+            tokio::pin!(wait_fut);
+
+            tokio::select! {
+                biased;
+                res = &mut wait_fut => panic!("wait_for_code should not complete: {res:?}"),
+                () = tokio::time::sleep(Duration::from_millis(40)) => {}
+            }
+        });
+
+        assert!(
+            !cancel.is_cancelled(),
+            "dropping wait_for_code must not cancel parent token"
+        );
+        let started = std::time::Instant::now();
+        rt.shutdown_timeout(Duration::from_secs(2));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "blocking callback thread should unblock promptly on future drop"
+        );
     }
 
     #[test]

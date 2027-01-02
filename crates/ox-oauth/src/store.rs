@@ -124,8 +124,9 @@ impl<T> LockedJsonMapStore<T> {
     }
 
     /// Overrides the maximum duration to wait when acquiring the exclusive `.lock` file.
+    #[cfg(test)]
     #[must_use]
-    pub const fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+    const fn with_lock_timeout(mut self, timeout: Duration) -> Self {
         self.lock_timeout = timeout;
         self
     }
@@ -133,7 +134,8 @@ impl<T> LockedJsonMapStore<T> {
     /// Acquires an exclusive cross-process OS lock on `<path>.lock` and returns a lock guard.
     ///
     /// Runs the blocking OS lock wait inside `spawn_blocking` so Tokio worker threads are never
-    /// blocked on file-lock contention, and exits cleanly when `cancel` is triggered.
+    /// blocked on file-lock contention, and exits cleanly when `cancel` is triggered or the
+    /// returned future is dropped.
     pub async fn lock(
         &self,
         cancel: &CancellationToken,
@@ -145,14 +147,15 @@ impl<T> LockedJsonMapStore<T> {
         let path = self.path.clone();
         let lock_path = lock_path_for(&self.path);
         let timeout = self.lock_timeout;
-        let lock_cancel = cancel.clone();
+        let local_cancel = cancel.child_token();
+        let _cancel_guard = local_cancel.clone().drop_guard();
 
         let lock_file = tokio::task::spawn_blocking(move || {
             ensure_private_parent_dir(&path).map_err(|source| StoreError::Io {
                 path: path.clone(),
                 source,
             })?;
-            acquire_exclusive_lock(&lock_path, timeout, &lock_cancel)
+            acquire_exclusive_lock(&lock_path, timeout, &local_cancel)
         })
         .await
         .map_err(|err| StoreError::Io {
@@ -250,8 +253,13 @@ fn read_store_map<T: DeserializeOwned>(
     let mut root: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&raw).map_err(|err| StoreError::Json(err.to_string()))?;
     if let Some(version) = root.remove("version") {
-        let _: u32 =
+        let parsed_version: u32 =
             serde_json::from_value(version).map_err(|err| StoreError::Json(err.to_string()))?;
+        if parsed_version != STORE_VERSION {
+            return Err(StoreError::Json(format!(
+                "unsupported token store version {parsed_version} (expected {STORE_VERSION})"
+            )));
+        }
     }
     match root.remove(map_field) {
         Some(value) => serde_json::from_value::<BTreeMap<String, T>>(value)
@@ -382,6 +390,17 @@ mod tests {
             "v0"
         );
 
+        fs::write(
+            &path,
+            r#"{"version":2,"accounts":{"k":{"access_token":"v2"}}}"#,
+        )
+        .expect("write unsupported version");
+        let version_err = store
+            .load("k", &cancel)
+            .await
+            .expect_err("unsupported store version must fail");
+        assert!(matches!(version_err, StoreError::Json(_)));
+
         fs::write(&path, "{not-valid-json").expect("write corrupt");
         let err = store
             .load("k", &cancel)
@@ -449,7 +468,7 @@ mod tests {
         let slow_store = store.clone().with_lock_timeout(Duration::from_secs(5));
         let contender = tokio::spawn(async move { slow_store.lock(&cancel_contender).await });
 
-        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
         cancel.cancel();
 
         let err = tokio::time::timeout(Duration::from_secs(2), contender)
@@ -459,5 +478,49 @@ mod tests {
             .err()
             .expect("cancelled lock wait must fail");
         assert!(matches!(err, StoreError::Cancelled));
+    }
+
+    #[test]
+    fn dropping_lock_future_unblocks_blocking_wait_promptly() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("tokens.json");
+        let store: LockedJsonMapStore<SampleEntry> =
+            LockedJsonMapStore::new(path, "tokens").with_lock_timeout(Duration::from_secs(30));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let cancel = CancellationToken::new();
+
+        let _held = rt.block_on(async {
+            let held = store
+                .lock(&CancellationToken::new())
+                .await
+                .expect("initial lock");
+
+            let lock_fut = store.lock(&cancel);
+            tokio::pin!(lock_fut);
+            tokio::select! {
+                biased;
+                res = &mut lock_fut => {
+                    let err = res.err();
+                    panic!("contended lock should not succeed: {err:?}");
+                }
+                () = tokio::time::sleep(Duration::from_millis(30)) => {}
+            }
+
+            held
+        });
+
+        assert!(
+            !cancel.is_cancelled(),
+            "dropping lock future must not cancel parent token"
+        );
+        let started = std::time::Instant::now();
+        rt.shutdown_timeout(Duration::from_secs(2));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "blocking lock wait should exit promptly on future drop"
+        );
     }
 }

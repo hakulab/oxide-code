@@ -105,9 +105,10 @@ pub fn probe_backend_for(linux_backend: LinuxSandboxBackend) -> SandboxProbe {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         _ = linux_backend;
+        let os = std::env::consts::OS;
         SandboxProbe {
             backend: SandboxBackend::Unavailable {
-                reason: format!("unsupported operating system: {}", std::env::consts::OS),
+                reason: format!("unsupported operating system: {os}"),
             },
             details: Vec::new(),
         }
@@ -140,9 +141,10 @@ pub fn build_sandboxed_command(
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         _ = (spec, ox_bin, program, args, cwd);
+        let os = std::env::consts::OS;
         Err(io::Error::new(
             ErrorKind::Unsupported,
-            format!("OS sandboxing is not supported on {}", std::env::consts::OS),
+            format!("OS sandboxing is not supported on {os}"),
         ))
     }
 }
@@ -179,9 +181,10 @@ pub fn exec_from_spec_fd(
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         _ = (&spec, program, args);
+        let os = std::env::consts::OS;
         Err(io::Error::new(
             ErrorKind::Unsupported,
-            format!("OS sandboxing is not supported on {}", std::env::consts::OS),
+            format!("OS sandboxing is not supported on {os}"),
         ))
     }
 }
@@ -347,7 +350,8 @@ mod tests {
 
             let actual = collect_protected_ancestors(&roots, &subpaths);
 
-            assert_eq!(actual, expected, "case `{}`", case.label);
+            let label = case.label;
+            assert_eq!(actual, expected, "case `{label}`");
         }
     }
 }

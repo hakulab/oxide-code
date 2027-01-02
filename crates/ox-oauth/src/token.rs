@@ -23,8 +23,8 @@ pub fn unix_now_secs() -> i64 {
 /// refreshed at `now_secs`.
 ///
 /// Tokens without an expiry never trigger a refresh. Non-refreshable tokens are reused until exact
-/// expiry (`now_secs >= expires_at`), while refreshable tokens refresh proactively within
-/// [`proactive_refresh_window_secs`].
+/// expiry (`now_secs >= expires_at`), while refreshable tokens refresh proactively within the
+/// computed refresh window (`min(max_window_secs, ttl / 2)`).
 pub fn needs_refresh(
     expires_at: Option<i64>,
     ttl_secs: Option<u64>,
@@ -46,7 +46,7 @@ pub fn needs_refresh(
 /// [`MIN_PROACTIVE_REFRESH_WINDOW_SECS`]).
 ///
 /// Falls back to `max_window_secs` when `ttl_secs` is absent or zero.
-pub fn proactive_refresh_window_secs(ttl_secs: Option<u64>, max_window_secs: i64) -> i64 {
+fn proactive_refresh_window_secs(ttl_secs: Option<u64>, max_window_secs: i64) -> i64 {
     let max_window = max_window_secs.max(MIN_PROACTIVE_REFRESH_WINDOW_SECS);
     let Some(ttl) = ttl_secs.filter(|&secs| secs > 0) else {
         return max_window;

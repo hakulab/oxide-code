@@ -1,18 +1,16 @@
 //! Unix domain socket lifecycle and peer-credential helpers.
 
-use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::fs::{DirBuilder, File, Permissions, TryLockError};
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::{
-    DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
-    PermissionsExt as _,
+    DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, PermissionsExt as _,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rustix::fs::OFlags;
 use rustix::io::Errno;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
@@ -20,7 +18,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::fs::lock_path_for;
+use crate::fs::{lock_path_for, open_private_lock_file};
 
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
 
@@ -102,15 +100,9 @@ fn bind_private_unix_listener_with_hook(
     }
 
     let lock_path = lock_path_for(path);
+    let path_display = path.display();
     let lock_file = loop {
-        let candidate = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
-            .open(&lock_path)?;
+        let candidate = open_private_lock_file(&lock_path)?;
 
         on_lock_opened(&lock_path);
 
@@ -121,7 +113,7 @@ fn bind_private_unix_listener_with_hook(
                 if lock_path_matches_fd(&lock_path, &candidate)? {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
-                        format!("Unix socket is already in use: {}", path.display()),
+                        format!("Unix socket is already in use: {path_display}"),
                     ));
                 }
                 continue;
@@ -135,7 +127,6 @@ fn bind_private_unix_listener_with_hook(
             break candidate;
         }
     };
-    lock_file.0.set_permissions(Permissions::from_mode(0o600))?;
 
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {
@@ -145,7 +136,7 @@ fn bind_private_unix_listener_with_hook(
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("refusing to remove non-socket path {}", path.display()),
+                format!("refusing to remove non-socket path {path_display}"),
             ));
         }
 
@@ -175,24 +166,23 @@ fn socket_parent_dir(path: &Path) -> Option<&Path> {
 }
 
 fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
+    let parent_display = parent.display();
     let meta = std::fs::symlink_metadata(parent)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "refusing to bind private Unix socket inside non-directory or symlink {}",
-                parent.display()
+                "refusing to bind private Unix socket inside non-directory or symlink {parent_display}"
             ),
         ));
     }
     let expected_uid = rustix::process::geteuid().as_raw();
-    if meta.uid() != expected_uid {
+    let uid = meta.uid();
+    if uid != expected_uid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "refusing to bind private Unix socket inside directory {} owned by UID {} (expected {expected_uid})",
-                parent.display(),
-                meta.uid()
+                "refusing to bind private Unix socket inside directory {parent_display} owned by UID {uid} (expected {expected_uid})"
             ),
         ));
     }
@@ -204,12 +194,11 @@ fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
             || updated.uid() != expected_uid
             || updated.mode() & 0o077 != 0
         {
+            let mode = updated.mode() & 0o7777;
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "refusing to bind private Unix socket inside group or world accessible directory {} (mode {:o})",
-                    parent.display(),
-                    updated.mode() & 0o7777
+                    "refusing to bind private Unix socket inside group or world accessible directory {parent_display} (mode {mode:o})"
                 ),
             ));
         }
@@ -977,12 +966,8 @@ mod tests {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(
-            actual,
-            expected,
-            "unexpected permissions on {}",
-            path.display()
-        );
+        let path_display = path.display();
+        assert_eq!(actual, expected, "unexpected permissions on {path_display}");
     }
 
     async fn queue_client(path: &Path, server: impl Future<Output = io::Result<()>>) -> UnixStream {

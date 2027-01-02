@@ -174,20 +174,6 @@ impl SessionForkParams {
         self.read_only = read_only;
         self
     }
-
-    /// Forces the forked session to treat its workspace as untrusted.
-    #[must_use]
-    pub const fn with_untrusted(mut self, untrusted: bool) -> Self {
-        self.untrusted = untrusted;
-        self
-    }
-
-    /// Sets the branch point within the source session.
-    #[must_use]
-    pub const fn with_fork_point(mut self, fork_point: SessionForkPoint) -> Self {
-        self.fork_point = Some(fork_point);
-        self
-    }
 }
 
 /// Response payload for `session/fork`.
@@ -472,9 +458,8 @@ pub fn encode_prompt_blocks(blocks: &[AcpPromptBlock]) -> Vec<Value> {
     blocks.iter().map(encode_prompt_block).collect()
 }
 
-/// Encodes a single [`AcpPromptBlock`] into its ACP `session/prompt` JSON block representation.
 #[must_use]
-pub fn encode_prompt_block(block: &AcpPromptBlock) -> Value {
+fn encode_prompt_block(block: &AcpPromptBlock) -> Value {
     match block {
         AcpPromptBlock::Text { text } => json!({
             "type": "text",

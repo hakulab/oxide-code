@@ -31,23 +31,23 @@ pub enum WireColor {
     Magenta,
     /// ANSI color 6 (SGR 36 / 46).
     Cyan,
-    /// ANSI color 7 (SGR 37 / 47, serialized as `"gray"`).
+    /// ANSI color 7 (SGR 37 / 47, wire name `"gray"`).
     Gray,
-    /// ANSI color 8 (SGR 90 / 100, serialized as `"dark_gray"`).
+    /// ANSI color 8 (SGR 90 / 100, wire name `"dark_gray"`).
     DarkGray,
-    /// ANSI color 9 (SGR 91 / 101, serialized as `"light_red"`).
+    /// ANSI color 9 (SGR 91 / 101, wire name `"light_red"`).
     LightRed,
-    /// ANSI color 10 (SGR 92 / 102, serialized as `"light_green"`).
+    /// ANSI color 10 (SGR 92 / 102, wire name `"light_green"`).
     LightGreen,
-    /// ANSI color 11 (SGR 93 / 103, serialized as `"light_yellow"`).
+    /// ANSI color 11 (SGR 93 / 103, wire name `"light_yellow"`).
     LightYellow,
-    /// ANSI color 12 (SGR 94 / 104, serialized as `"light_blue"`).
+    /// ANSI color 12 (SGR 94 / 104, wire name `"light_blue"`).
     LightBlue,
-    /// ANSI color 13 (SGR 95 / 105, serialized as `"light_magenta"`).
+    /// ANSI color 13 (SGR 95 / 105, wire name `"light_magenta"`).
     LightMagenta,
-    /// ANSI color 14 (SGR 96 / 106, serialized as `"light_cyan"`).
+    /// ANSI color 14 (SGR 96 / 106, wire name `"light_cyan"`).
     LightCyan,
-    /// ANSI color 15 (SGR 97 / 107, serialized as `"white"`).
+    /// ANSI color 15 (SGR 97 / 107, wire name `"white"`).
     White,
     /// 256-color palette index (`0..=255`).
     Indexed(u8),
@@ -204,7 +204,8 @@ impl ThemeStyle {
         if codes.is_empty() {
             String::new()
         } else {
-            format!("\x1b[{}m", codes.join(";"))
+            let joined = codes.join(";");
+            format!("\x1b[{joined}m")
         }
     }
 }
