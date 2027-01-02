@@ -870,20 +870,24 @@ async fn resolve_daemon_mismatch_treats_transient_status_eof_on_stopped_daemon_a
 
 #[test]
 fn detect_daemon_mismatch_handles_version_exe_config_and_legacy_status() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = std::fs::canonicalize(dir.path()).expect("canonicalize tempdir");
+    let config_a = root.join("config-a.toml");
+    let config_b = root.join("config-b.toml");
     let base_exe = PathBuf::from("/nix/store/aaa-oxide-code-0.2.0/bin/ox");
     let upgraded_exe = PathBuf::from("/nix/store/bbb-oxide-code-0.2.0/bin/ox");
     let base_status = DaemonStatusResult {
         pid: 1000,
         version: "0.2.0".to_owned(),
         exe_path: Some(base_exe.display().to_string()),
-        socket_path: "/tmp/ox/daemon.sock".to_owned(),
+        socket_path: root.join("daemon.sock").display().to_string(),
         started_at: "2026-01-01T00:00:00Z".to_owned(),
         uptime_secs: 10,
         auto_started: true,
         attached_clients: 0,
         live_sessions: 0,
         active_standing_hooks: 0,
-        config_path: Some("/tmp/ox/config-a.toml".to_owned()),
+        config_path: Some(config_a.display().to_string()),
     };
 
     assert_eq!(
@@ -933,17 +937,13 @@ fn detect_daemon_mismatch_handles_version_exe_config_and_legacy_status() {
         })
     );
 
-    let cfg_mismatch = detect_daemon_mismatch(
-        &base_status,
-        Some(Path::new("/tmp/ox/config-b.toml")),
-        "0.2.0",
-        Some(&base_exe),
-    );
+    let cfg_mismatch =
+        detect_daemon_mismatch(&base_status, Some(&config_b), "0.2.0", Some(&base_exe));
     assert_eq!(
         cfg_mismatch,
         Some(DaemonMismatch::Config {
-            daemon_config: Some(PathBuf::from("/tmp/ox/config-a.toml")),
-            requested_config: PathBuf::from("/tmp/ox/config-b.toml"),
+            daemon_config: Some(config_a),
+            requested_config: config_b,
         })
     );
 }
