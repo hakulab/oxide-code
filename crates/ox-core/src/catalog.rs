@@ -357,18 +357,8 @@ impl ModelCatalog {
     /// Parses a [`ModelCatalog`] from TOML data.
     pub fn from_toml(input: &str) -> Result<Self, CatalogError> {
         let mut catalog = Self::default();
-        catalog.apply_toml(input)?;
+        catalog.apply_toml_with_path(input, None)?;
         Ok(catalog)
-    }
-
-    /// Merges TOML model entries into `self` in document order.
-    ///
-    /// Entries whose `id` matches an existing model (exact or slash-suffix) or that declare
-    /// `extends` patch only the specified fields onto that base entry. Brand-new standalone
-    /// entries without `extends` require `provider_wire`, `context_window`, and
-    /// `max_output_tokens`.
-    pub fn apply_toml(&mut self, input: &str) -> Result<(), CatalogError> {
-        self.apply_toml_with_path(input, None)
     }
 
     fn apply_toml_with_path(
@@ -1262,61 +1252,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_toml_patches_existing_models_and_rejects_incomplete_new_models() {
-        let mut catalog = ModelCatalog::builtin();
-        let base = catalog.models().next().unwrap().clone();
-        let base_id = &base.id;
-
-        catalog
-            .apply_toml(&formatdoc! {r#"
-                [[models]]
-                id = "{base_id}"
-                context_window = 524288
-                supported_efforts = ["low", "high"]
-                max_attachment_bytes = 20971520
-                pricing = {{ input = 1.25, output = 5.0 }}
-            "#})
-            .unwrap();
-
-        let patched = catalog.get(base_id).unwrap();
-        assert_eq!(patched.wire, base.wire);
-        assert_eq!(patched.max_output_tokens, base.max_output_tokens);
-        assert_eq!(patched.input_modalities, base.input_modalities);
-        assert_eq!(patched.context_window, 524_288);
-        assert_eq!(
-            patched.supported_efforts,
-            vec![ReasoningEffort::Low, ReasoningEffort::High]
-        );
-        assert_eq!(patched.max_attachment_bytes, Some(20_971_520));
-        assert_eq!(
-            patched.pricing,
-            Some(ModelPricing {
-                input: 1.25,
-                output: 5.0,
-                cache_read: 0.0,
-                cache_write: 0.0,
-            })
-        );
-
-        let err = catalog
-            .apply_toml(indoc! {r#"
-                [[models]]
-                id = "unknown-standalone-model"
-                max_attachment_bytes = 10485760
-            "#})
-            .unwrap_err();
-        assert!(matches!(
-            &err,
-            CatalogError::IncompleteModel {
-                path: None,
-                id,
-                missing,
-            } if id == "unknown-standalone-model"
-                && missing == &["provider_wire", "context_window", "max_output_tokens"]
-        ));
-    }
-
-    #[test]
     fn load_layers_overlays_embedded_and_synced_cache_models() {
         let dir = TempDir::new().unwrap();
         let cache_path = dir.path().join("cache.toml");
@@ -1324,7 +1259,7 @@ mod tests {
         let project_path = dir.path().join("project.toml");
         let builtin = ModelCatalog::builtin();
         let embedded_base = builtin.models().next().unwrap().clone();
-        let embedded_id = &embedded_base.id;
+        let embedded_id = embedded_base.id.clone();
 
         std::fs::write(
             &cache_path,
@@ -1378,48 +1313,40 @@ mod tests {
         })
         .unwrap();
 
-        let embedded = catalog.get(embedded_id).unwrap();
-        assert_eq!(embedded.wire, embedded_base.wire);
-        assert_eq!(embedded.context_window, embedded_base.context_window);
-        assert_eq!(embedded.max_output_tokens, embedded_base.max_output_tokens);
-        assert_eq!(embedded.max_attachment_bytes, Some(15_728_640));
         assert_eq!(
-            embedded.supported_efforts,
-            vec![ReasoningEffort::Low, ReasoningEffort::Medium]
-        );
-        assert_eq!(
-            embedded.pricing,
-            Some(ModelPricing {
-                input: 2.0,
-                output: 8.0,
-                cache_read: 0.0,
-                cache_write: 0.0,
-            })
+            catalog.get(&embedded_id).unwrap(),
+            &CatalogModel {
+                max_attachment_bytes: Some(15_728_640),
+                supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::Medium],
+                pricing: Some(ModelPricing {
+                    input: 2.0,
+                    output: 8.0,
+                    cache_read: 0.0,
+                    cache_write: 0.0,
+                }),
+                ..embedded_base
+            }
         );
 
-        let synced = catalog.get("synced-only-model").unwrap();
-        assert_eq!(synced.display_name(), "Synced Only");
-        assert_eq!(synced.wire, ProviderWire::Anthropic);
-        assert_eq!(synced.context_window, 300_000);
-        assert_eq!(synced.max_output_tokens, 16_384);
-        assert!(synced.supports_reasoning);
         assert_eq!(
-            synced.supported_efforts,
-            vec![ReasoningEffort::Medium, ReasoningEffort::High]
-        );
-        assert_eq!(
-            synced.input_modalities,
-            vec![InputModality::Text, InputModality::Image]
-        );
-        assert_eq!(synced.max_attachment_bytes, Some(20_971_520));
-        assert_eq!(
-            synced.pricing,
-            Some(ModelPricing {
-                input: 3.0,
-                output: 15.0,
-                cache_read: 0.3,
-                cache_write: 0.0,
-            })
+            catalog.get("synced-only-model").unwrap(),
+            &CatalogModel {
+                id: "synced-only-model".to_owned(),
+                name: Some("Synced Only".to_owned()),
+                wire: ProviderWire::Anthropic,
+                context_window: 300_000,
+                max_output_tokens: 16_384,
+                supports_reasoning: true,
+                supported_efforts: vec![ReasoningEffort::Medium, ReasoningEffort::High],
+                input_modalities: vec![InputModality::Text, InputModality::Image],
+                max_attachment_bytes: Some(20_971_520),
+                pricing: Some(ModelPricing {
+                    input: 3.0,
+                    output: 15.0,
+                    cache_read: 0.3,
+                    cache_write: 0.0,
+                }),
+            }
         );
     }
 

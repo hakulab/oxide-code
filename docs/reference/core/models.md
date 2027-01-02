@@ -52,7 +52,7 @@ input_modalities = ["text", "image"]
 
 Catalog lookups check exact IDs first. When no exact match exists and the identifier contains `/`, `ox` strips leading `segment/` prefixes left-to-right and returns the longest matching suffix, so gateway-prefixed identifiers inherit catalog capabilities automatically.
 
-Override entries in higher layers can omit unchanged fields when `id` matches a model from any lower layer (exact or slash-suffix) or when `extends` references an existing base model. Full base fields (`provider_wire`, `context_window`, and `max_output_tokens`) are required only for brand-new standalone model IDs absent from every lower layer and without `extends`:
+Override entries in higher layers can omit unchanged fields when `id` matches an existing model from a lower layer or earlier in the same file (exact or slash-suffix), or when `extends` references an existing base model. The required base fields in [Catalog Schema](#catalog-schema) apply only to brand-new standalone model IDs absent from every lower layer and without `extends`:
 
 ```toml title="models.toml"
 # Patch pricing and attachment limit on a built-in or synced-cache model
