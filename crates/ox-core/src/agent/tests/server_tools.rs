@@ -464,6 +464,8 @@ fn config_model_resolver_merges_server_tools_and_deep_merges_extra_body() {
             ]),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
+            proxy_url: None,
+            proxy_url_file: None,
             timeout_ms: None,
             max_retries: None,
             retry_base_delay_ms: None,
