@@ -25,15 +25,7 @@ impl DuplexRpcClient {
     /// Creates a paired client and `(server_read, server_write)` duplex streams.
     #[must_use]
     pub fn pair() -> (Self, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>) {
-        Self::with_capacity(DEFAULT_DUPLEX_CAPACITY)
-    }
-
-    /// Creates a paired client and server streams with the given duplex buffer capacity.
-    #[must_use]
-    pub fn with_capacity(
-        capacity: usize,
-    ) -> (Self, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>) {
-        let (client_io, server_io) = tokio::io::duplex(capacity);
+        let (client_io, server_io) = tokio::io::duplex(DEFAULT_DUPLEX_CAPACITY);
         let (client_read, client_write) = tokio::io::split(client_io);
         let (server_read, server_write) = tokio::io::split(server_io);
         let client = Self {
@@ -52,13 +44,6 @@ impl DuplexRpcClient {
         self
     }
 
-    /// Allocates and returns the next monotonically increasing numeric request ID.
-    pub fn next_id(&mut self) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        json!(id)
-    }
-
     /// Writes raw bytes directly to the server input stream.
     pub async fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.writer.write_all(bytes).await?;
@@ -72,7 +57,8 @@ impl DuplexRpcClient {
 
     /// Sends a JSON-RPC 2.0 request with a freshly allocated ID and returns that ID.
     pub async fn send_request(&mut self, method: &str, params: Value) -> io::Result<Value> {
-        let id = self.next_id();
+        let id = json!(self.next_id);
+        self.next_id += 1;
         self.send_request_with_id(id.clone(), method, params)
             .await?;
         Ok(id)

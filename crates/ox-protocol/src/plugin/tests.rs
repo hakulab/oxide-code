@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::time::Duration;
@@ -6,6 +6,7 @@ use std::time::Duration;
 use ox_jsonrpc::INVALID_PARAMS;
 use serde_json::{Value, json};
 
+use super::host::ALL_HOST_METHODS;
 use super::{
     AuthResolveResult, ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION,
     HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT,
@@ -201,31 +202,17 @@ fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
 #[test]
 fn host_capabilities_v1_default_stays_in_sync_with_host_request_parse() {
     let advertised = HostCapabilities::v1_default().host_callbacks;
-    let unique: std::collections::BTreeSet<&str> = advertised.iter().map(String::as_str).collect();
+    let unique: BTreeSet<&str> = advertised.iter().map(String::as_str).collect();
     assert_eq!(
         unique.len(),
         advertised.len(),
         "HostCapabilities::v1_default().host_callbacks must not contain duplicates"
     );
 
-    let known_methods = [
-        HOST_METHOD_ASK_PERMISSION,
-        HOST_METHOD_COMPLETE,
-        HOST_METHOD_EMIT_HINT,
-        HOST_METHOD_ENQUEUE_PROMPT,
-        HOST_METHOD_INVOKE_TOOL,
-        HOST_METHOD_LIST_COMMANDS,
-        HOST_METHOD_LIST_PEERS,
-        HOST_METHOD_LOG,
-        HOST_METHOD_NOTICE,
-        HOST_METHOD_SELECT,
-        HOST_METHOD_SEND_MESSAGE,
-        HOST_METHOD_STANDING_STATE,
-    ];
-    let expected: std::collections::BTreeSet<&str> = known_methods.into_iter().collect();
+    let expected: BTreeSet<&str> = ALL_HOST_METHODS.iter().copied().collect();
     assert_eq!(
         unique, expected,
-        "HostCapabilities::v1_default().host_callbacks drifted from HOST_METHOD_* constants"
+        "HostCapabilities::v1_default().host_callbacks drifted from ALL_HOST_METHODS"
     );
 
     for method in &advertised {

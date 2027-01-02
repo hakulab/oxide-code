@@ -316,6 +316,19 @@ mod tests {
     use super::{CallbackError, LoopbackCallbackListener, format_host_port};
 
     #[tokio::test]
+    async fn bind_reports_addr_in_use_when_port_is_occupied() {
+        let first = LoopbackCallbackListener::bind("127.0.0.1", 0, "/callback")
+            .expect("bind first listener");
+        let port = first.port();
+        assert_eq!(first.callback_path(), "/callback");
+
+        let err = LoopbackCallbackListener::bind("127.0.0.1", port, "/callback")
+            .err()
+            .expect("duplicate bind must fail");
+        assert!(matches!(err, CallbackError::AddrInUse { .. }));
+    }
+
+    #[tokio::test]
     async fn bind_rejects_non_loopback_host_and_non_absolute_path() {
         for host in ["0.0.0.0", "example.com", ""] {
             let err = LoopbackCallbackListener::bind(host, 0, "/callback")
@@ -336,19 +349,6 @@ mod tests {
                 "path `{path}`: {err}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn bind_reports_addr_in_use_when_port_is_occupied() {
-        let first = LoopbackCallbackListener::bind("127.0.0.1", 0, "/callback")
-            .expect("bind first listener");
-        let port = first.port();
-        assert_eq!(first.callback_path(), "/callback");
-
-        let err = LoopbackCallbackListener::bind("127.0.0.1", port, "/callback")
-            .err()
-            .expect("duplicate bind must fail");
-        assert!(matches!(err, CallbackError::AddrInUse { .. }));
     }
 
     #[tokio::test]
@@ -494,6 +494,7 @@ mod tests {
             tokio::pin!(wait_fut);
 
             tokio::select! {
+                biased;
                 res = &mut wait_fut => panic!("wait_for_code should not complete: {res:?}"),
                 () = tokio::time::sleep(Duration::from_millis(40)) => {}
             }

@@ -44,6 +44,22 @@ pub const HOST_METHOD_SELECT: &str = "host/select";
 /// Standardized host callback request for querying the live command and keymap action catalog.
 pub const HOST_METHOD_LIST_COMMANDS: &str = "host/list_commands";
 
+/// All standardized `host/*` callback method names supported by protocol v1.
+pub(super) const ALL_HOST_METHODS: &[&str] = &[
+    HOST_METHOD_ASK_PERMISSION,
+    HOST_METHOD_COMPLETE,
+    HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_ENQUEUE_PROMPT,
+    HOST_METHOD_INVOKE_TOOL,
+    HOST_METHOD_LIST_COMMANDS,
+    HOST_METHOD_LIST_PEERS,
+    HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE,
+    HOST_METHOD_SELECT,
+    HOST_METHOD_SEND_MESSAGE,
+    HOST_METHOD_STANDING_STATE,
+];
+
 /// Log severity for standardized `host/log` callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

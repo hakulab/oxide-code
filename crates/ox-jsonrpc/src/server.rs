@@ -600,44 +600,6 @@ where
     finish_shutdown(state, pending_shutdown, read_err).await
 }
 
-fn spawn_request_task(
-    state: &mut ServerLoopState,
-    track_id: Value,
-    cancel: CancellationToken,
-    fut: Pin<Box<dyn Future<Output = Response> + Send>>,
-) {
-    let guard = state.in_flight.track(&track_id, cancel);
-    let task_writer = state.writer_tx.clone();
-    _ = state.tasks.spawn(async move {
-        let mut panic_guard = SpawnPanicGuard {
-            id: Some(track_id),
-            tx: task_writer.clone(),
-        };
-        let response = fut.await;
-        panic_guard.id = None;
-        drop(guard);
-        _ = task_writer.send(OutboundFrame::Response(response));
-    });
-}
-
-struct SpawnPanicGuard {
-    id: Option<Value>,
-    tx: mpsc::UnboundedSender<OutboundFrame>,
-}
-
-impl Drop for SpawnPanicGuard {
-    fn drop(&mut self) {
-        if std::thread::panicking()
-            && let Some(id) = self.id.take()
-        {
-            _ = self.tx.send(OutboundFrame::Response(Response::err(
-                id,
-                RpcError::internal_error("request handler panicked"),
-            )));
-        }
-    }
-}
-
 fn build_peer_handle(
     notifications: &NotificationSender,
     callback_id_prefix: Option<Arc<str>>,
@@ -684,6 +646,44 @@ fn route_callback_response(pending: &PendingCallbackMap, resp: Response) {
         && let Some(tx) = lock_unpoisoned(pending).remove(&key)
     {
         _ = tx.send(resp);
+    }
+}
+
+fn spawn_request_task(
+    state: &mut ServerLoopState,
+    track_id: Value,
+    cancel: CancellationToken,
+    fut: Pin<Box<dyn Future<Output = Response> + Send>>,
+) {
+    let guard = state.in_flight.track(&track_id, cancel);
+    let task_writer = state.writer_tx.clone();
+    _ = state.tasks.spawn(async move {
+        let mut panic_guard = SpawnPanicGuard {
+            id: Some(track_id),
+            tx: task_writer.clone(),
+        };
+        let response = fut.await;
+        panic_guard.id = None;
+        drop(guard);
+        _ = task_writer.send(OutboundFrame::Response(response));
+    });
+}
+
+struct SpawnPanicGuard {
+    id: Option<Value>,
+    tx: mpsc::UnboundedSender<OutboundFrame>,
+}
+
+impl Drop for SpawnPanicGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(id) = self.id.take()
+        {
+            _ = self.tx.send(OutboundFrame::Response(Response::err(
+                id,
+                RpcError::internal_error("request handler panicked"),
+            )));
+        }
     }
 }
 
@@ -1287,11 +1287,19 @@ mod tests {
             .expect("write hung");
         started_rx.await.expect("hung task started");
 
+        let shutdown_id = client
+            .send_request("shutdown", json!({}))
+            .await
+            .expect("write shutdown");
         let shutdown_resp = client
-            .shutdown(server)
+            .read_response()
             .await
             .expect("shutdown should abort straggler after drain_timeout");
+        assert_eq!(shutdown_resp.id, shutdown_id);
         assert_eq!(shutdown_resp.result, Some(json!({})));
+
+        drop(client);
+        server.await.expect("join server").expect("server ok");
     }
 
     #[tokio::test]
@@ -1649,6 +1657,7 @@ mod tests {
                         let call_fut = peer.call::<_, Value>("host/slow", &params, None);
                         tokio::pin!(call_fut);
                         tokio::select! {
+                            biased;
                             res = &mut call_fut => panic!("unexpected completion: {res:?}"),
                             () = tokio::time::sleep(Duration::from_millis(20)) => {}
                         }
@@ -1663,10 +1672,15 @@ mod tests {
             },
         ));
 
-        let pre_resp = client
-            .call("pre_cancelled", json!({}))
+        let pre_id = client
+            .send_request("pre_cancelled", json!({}))
             .await
-            .expect("call pre_cancelled");
+            .expect("write pre_cancelled");
+        let pre_resp = client
+            .read_response()
+            .await
+            .expect("read pre_cancelled response");
+        assert_eq!(pre_resp.id, pre_id);
         assert_eq!(
             pre_resp.error.as_ref().map(|e| e.code),
             Some(REQUEST_CANCELLED)

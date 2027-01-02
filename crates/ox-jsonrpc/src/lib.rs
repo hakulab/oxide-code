@@ -305,6 +305,19 @@ pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
     parse_request_value(parse_json_value(line)?)
 }
 
+fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
+    serde_json::from_str(line).map_err(|err| {
+        Box::new(Response::err(
+            Value::Null,
+            RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
+        ))
+    })
+}
+
+fn is_response_value(val: &Value) -> bool {
+    val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
+}
+
 /// Parses a pre-decoded JSON [`Value`] as a JSON-RPC 2.0 [`Request`], returning an error
 /// [`Response`] (`-32600`) with any request `id` preserved on an invalid request object or a
 /// non-`"2.0"` `jsonrpc` version.
@@ -329,19 +342,6 @@ fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
     }
 
     Ok(request)
-}
-
-fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
-    serde_json::from_str(line).map_err(|err| {
-        Box::new(Response::err(
-            Value::Null,
-            RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
-        ))
-    })
-}
-
-fn is_response_value(val: &Value) -> bool {
-    val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
 }
 
 /// Deserializes JSON-RPC method parameters, returning [`RpcError::invalid_params`] on failure.

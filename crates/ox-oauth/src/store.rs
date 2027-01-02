@@ -148,7 +148,7 @@ impl<T> LockedJsonMapStore<T> {
         let lock_path = lock_path_for(&self.path);
         let timeout = self.lock_timeout;
         let local_cancel = cancel.child_token();
-        let _cancel_guard = LockCancelGuard(local_cancel.clone());
+        let _cancel_guard = local_cancel.clone().drop_guard();
 
         let lock_file = tokio::task::spawn_blocking(move || {
             ensure_private_parent_dir(&path).map_err(|source| StoreError::Io {
@@ -213,14 +213,6 @@ impl<T> LockedJsonMapStore<T> {
     {
         let guard = self.lock(cancel).await?;
         guard.remove(key)
-    }
-}
-
-struct LockCancelGuard(CancellationToken);
-
-impl Drop for LockCancelGuard {
-    fn drop(&mut self) {
-        self.0.cancel();
     }
 }
 
@@ -509,6 +501,7 @@ mod tests {
             let lock_fut = store.lock(&cancel);
             tokio::pin!(lock_fut);
             tokio::select! {
+                biased;
                 res = &mut lock_fut => {
                     let err = res.err();
                     panic!("contended lock should not succeed: {err:?}");
