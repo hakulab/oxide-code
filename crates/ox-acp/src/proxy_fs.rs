@@ -10,7 +10,8 @@ use ox_core::agent::CancellationToken;
 use ox_core::message::ToolSpec;
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput};
 use ox_jsonrpc::RpcError;
-use ox_protocol::display::{DisplayBlock, MAX_DIFF_TEXT_BYTES, ToolDisplay, lang_from_path};
+use ox_protocol::display::{ToolDisplay, build_diff_block, build_diff_display};
+use ox_protocol::text_edit::{TextEdit, TextEditError, apply_atomic_edits, validate_edits};
 use ox_sys::fs::normalize_lexical_path;
 use ox_sys::sync::lock_unpoisoned;
 use serde::Deserialize;
@@ -312,11 +313,7 @@ impl Tool for AcpWriteTool {
         let display = ToolDisplay::default()
             .with_summary(args.path.clone())
             .with_preview(format!("{verb} {line_count} {line_word} ({content_len} B)"))
-            .with_block(build_diff_block(
-                &args.path,
-                prior_text.as_deref(),
-                &args.content,
-            ));
+            .with_block(build_diff_block(&args.path, prior_text.as_deref(), &args.content).0);
 
         let output = ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path));
         Ok(attach_display(output, &display))
@@ -327,22 +324,7 @@ impl Tool for AcpWriteTool {
 #[serde(deny_unknown_fields)]
 struct EditArgs {
     path: String,
-    edits: Vec<EditOp>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EditOp {
-    old_text: String,
-    new_text: String,
-    #[serde(default)]
-    replace_all: bool,
-}
-
-struct ResolvedSpan {
-    start: usize,
-    end: usize,
-    new_text: String,
+    edits: Vec<TextEdit>,
 }
 
 /// Proxied `edit` tool applying atomic text replacements via `fs/read_text_file` and
@@ -427,7 +409,7 @@ impl Tool for AcpEditTool {
         let args: EditArgs =
             serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let resolved = resolve_normalized_path(ctx, &args.path)?;
-        validate_edits(&args.edits)?;
+        validate_edits(&args.edits).map_err(|err| map_text_edit_error(&err))?;
 
         let _mutation = self.tracker.lock_mutations().await;
         self.tracker.ensure_tracked(&resolved, &args.path)?;
@@ -440,7 +422,8 @@ impl Tool for AcpEditTool {
         self.tracker
             .check_unchanged(&resolved, &raw_content, &args.path)?;
 
-        let updated = apply_atomic_edits(&raw_content, &args.edits, &args.path)?;
+        let updated = apply_atomic_edits(&raw_content, &args.edits, &args.path)
+            .map_err(|err| map_text_edit_error(&err))?;
 
         write_text_file(&rpc, &resolved, &updated, &ctx.cancel)
             .await
@@ -449,10 +432,7 @@ impl Tool for AcpEditTool {
         self.tracker.record_full(resolved, &updated);
 
         let count = args.edits.len();
-        let display = ToolDisplay::default()
-            .with_summary(args.path.clone())
-            .with_preview(format!("applied {count} edit(s)"))
-            .with_block(build_diff_block(&args.path, Some(&raw_content), &updated));
+        let display = build_diff_display(&args.path, Some(&raw_content), &updated);
 
         let output = ToolOutput::ok(format!("Applied {count} edit(s) in {}", args.path));
         Ok(attach_display(output, &display))
@@ -562,151 +542,11 @@ fn format_numbered_lines(content: &str, start_line: usize, max_lines: usize) -> 
     out
 }
 
-fn validate_edits(edits: &[EditOp]) -> Result<(), ToolError> {
-    if edits.is_empty() {
-        return Err(ToolError::InvalidArgs("edits must not be empty".to_owned()));
-    }
-    for (idx, op) in edits.iter().enumerate() {
-        if op.old_text.is_empty() {
-            return Err(ToolError::InvalidArgs(format!(
-                "edits[{idx}].old_text must not be empty"
-            )));
-        }
-        if op.old_text == op.new_text {
-            return Err(ToolError::InvalidArgs(format!(
-                "edits[{idx}].new_text must differ from old_text"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn apply_atomic_edits(
-    raw_content: &str,
-    edits: &[EditOp],
-    display_path: &str,
-) -> Result<String, ToolError> {
-    let (has_bom, body) = match raw_content.strip_prefix('\u{FEFF}') {
-        Some(rest) => (true, rest),
-        None => (false, raw_content),
-    };
-    let eol = detect_line_ending(body);
-    let lf_body = body.replace("\r\n", "\n");
-
-    let mut spans = Vec::with_capacity(edits.len());
-    for (idx, op) in edits.iter().enumerate() {
-        spans.extend(match_edit_op(&lf_body, op, display_path, idx)?);
-    }
-
-    spans.sort_unstable_by_key(|span| (span.start, span.end));
-    for pair in spans.windows(2) {
-        if pair[1].start < pair[0].end {
-            return Err(ToolError::PreconditionFailed(format!(
-                "edits overlap in '{display_path}'"
-            )));
-        }
-    }
-
-    let mut updated_lf = lf_body;
-    for span in spans.iter().rev() {
-        updated_lf.replace_range(span.start..span.end, &span.new_text);
-    }
-
-    let mut updated = if eol == "\r\n" {
-        updated_lf.replace('\n', "\r\n")
+fn map_text_edit_error(err: &TextEditError) -> ToolError {
+    if err.is_invalid_args() {
+        ToolError::InvalidArgs(err.to_string())
     } else {
-        updated_lf
-    };
-    if has_bom {
-        updated.insert(0, '\u{FEFF}');
-    }
-    Ok(updated)
-}
-
-fn detect_line_ending(body: &str) -> &'static str {
-    match body.find('\n') {
-        Some(idx) if idx > 0 && body.as_bytes()[idx - 1] == b'\r' => "\r\n",
-        _ => "\n",
-    }
-}
-
-fn match_edit_op(
-    lf_body: &str,
-    op: &EditOp,
-    display_path: &str,
-    idx: usize,
-) -> Result<Vec<ResolvedSpan>, ToolError> {
-    let lf_old = op.old_text.replace("\r\n", "\n");
-    let matches: Vec<(usize, usize)> = lf_body
-        .match_indices(&lf_old)
-        .map(|(start, matched)| (start, start + matched.len()))
-        .collect();
-
-    let count = matches.len();
-    let label = format!("edits[{idx}].old_text");
-
-    if count == 0 {
-        return Err(ToolError::PreconditionFailed(format!(
-            "{label} not found in '{display_path}'"
-        )));
-    }
-    if !op.replace_all {
-        if count > 1 {
-            return Err(ToolError::PreconditionFailed(format!(
-                "{label} matched {count} times in '{display_path}'. Provide more context or set replace_all to true"
-            )));
-        }
-        if lf_body.rfind(&lf_old) != Some(matches[0].0) {
-            return Err(ToolError::PreconditionFailed(format!(
-                "{label} matched multiple overlapping occurrences in '{display_path}'. Provide more context or set replace_all to true"
-            )));
-        }
-    }
-
-    let lf_new = op.new_text.replace("\r\n", "\n");
-    Ok(matches
-        .into_iter()
-        .map(|(start, end)| ResolvedSpan {
-            start,
-            end,
-            new_text: lf_new.clone(),
-        })
-        .collect())
-}
-
-fn build_diff_block(path: &str, old_text: Option<&str>, new_text: &str) -> DisplayBlock {
-    let start_line = first_differing_line(old_text.unwrap_or_default(), new_text);
-    let total_bytes = old_text.map_or(0, str::len).saturating_add(new_text.len());
-    let (stored_old, stored_new) = if total_bytes > MAX_DIFF_TEXT_BYTES {
-        (None, None)
-    } else {
-        (old_text.map(str::to_owned), Some(new_text.to_owned()))
-    };
-
-    DisplayBlock::Diff {
-        path: Some(path.to_owned()),
-        lang: lang_from_path(path),
-        start_line,
-        additions: None,
-        deletions: None,
-        old_text: stored_old,
-        new_text: stored_new,
-        content: String::new(),
-        truncated: false,
-        omitted_lines: None,
-    }
-}
-
-fn first_differing_line(old_text: &str, new_text: &str) -> Option<usize> {
-    let mut old_lines = old_text.lines();
-    let mut new_lines = new_text.lines();
-    let mut line_no = 1usize;
-    loop {
-        match (old_lines.next(), new_lines.next()) {
-            (Some(a), Some(b)) if a == b => line_no += 1,
-            (None, None) => return None,
-            _ => return Some(line_no),
-        }
+        ToolError::PreconditionFailed(err.to_string())
     }
 }
 
@@ -729,12 +569,10 @@ mod tests {
 
     use ox_core::tools::{Tool as _, ToolContext, ToolError};
     use ox_jsonrpc::{Response as RpcResponse, RpcError};
+    use ox_protocol::display::{DisplayBlock, ToolDisplay};
     use serde_json::{Value, json};
 
-    use super::{
-        AcpEditTool, AcpReadTool, AcpWriteTool, EditOp, ProxiedFileTracker, apply_atomic_edits,
-        validate_edits,
-    };
+    use super::{AcpEditTool, AcpReadTool, AcpWriteTool, ProxiedFileTracker};
     use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
     use crate::server::protocol::{AcpClientCapabilities, ClientFsCapabilities};
@@ -758,104 +596,6 @@ mod tests {
             rpc,
         );
         router
-    }
-
-    #[test]
-    fn validate_and_apply_atomic_edits_cover_edge_cases() {
-        assert!(matches!(
-            validate_edits(&[]),
-            Err(ToolError::InvalidArgs(_))
-        ));
-        assert!(matches!(
-            validate_edits(&[EditOp {
-                old_text: String::new(),
-                new_text: "x".to_owned(),
-                replace_all: false,
-            }]),
-            Err(ToolError::InvalidArgs(_))
-        ));
-        assert!(matches!(
-            validate_edits(&[EditOp {
-                old_text: "same".to_owned(),
-                new_text: "same".to_owned(),
-                replace_all: false,
-            }]),
-            Err(ToolError::InvalidArgs(_))
-        ));
-
-        let multi = apply_atomic_edits(
-            "alpha\nbeta\ngamma\n",
-            &[
-                EditOp {
-                    old_text: "alpha".to_owned(),
-                    new_text: "ALPHA".to_owned(),
-                    replace_all: false,
-                },
-                EditOp {
-                    old_text: "gamma".to_owned(),
-                    new_text: "GAMMA".to_owned(),
-                    replace_all: false,
-                },
-            ],
-            "f.txt",
-        )
-        .expect("multi edit");
-        assert_eq!(multi, "ALPHA\nbeta\nGAMMA\n");
-
-        let replaced_all = apply_atomic_edits(
-            "foo bar foo",
-            &[EditOp {
-                old_text: "foo".to_owned(),
-                new_text: "baz".to_owned(),
-                replace_all: true,
-            }],
-            "f.txt",
-        )
-        .expect("replace_all");
-        assert_eq!(replaced_all, "baz bar baz");
-
-        let overlap = apply_atomic_edits(
-            "alpha beta gamma",
-            &[
-                EditOp {
-                    old_text: "alpha beta".to_owned(),
-                    new_text: "X".to_owned(),
-                    replace_all: false,
-                },
-                EditOp {
-                    old_text: "beta gamma".to_owned(),
-                    new_text: "Y".to_owned(),
-                    replace_all: false,
-                },
-            ],
-            "f.txt",
-        );
-        assert!(matches!(overlap, Err(ToolError::PreconditionFailed(_))));
-
-        let ambiguous = apply_atomic_edits(
-            "dup dup",
-            &[EditOp {
-                old_text: "dup".to_owned(),
-                new_text: "x".to_owned(),
-                replace_all: false,
-            }],
-            "f.txt",
-        );
-        assert!(matches!(ambiguous, Err(ToolError::PreconditionFailed(_))));
-
-        let overlapping_single = apply_atomic_edits(
-            "aaa",
-            &[EditOp {
-                old_text: "aa".to_owned(),
-                new_text: "b".to_owned(),
-                replace_all: false,
-            }],
-            "f.txt",
-        );
-        assert!(matches!(
-            overlapping_single,
-            Err(ToolError::PreconditionFailed(_))
-        ));
     }
 
     #[tokio::test]
@@ -926,7 +666,19 @@ mod tests {
         assert_eq!(w1["params"]["content"], "\u{FEFF}hello\r\noxide\r\n");
         assert!(registry.resolve(RpcResponse::ok(w1["id"].clone(), json!({}))));
         let edit_out = edit_task.await.expect("join").expect("edit ok");
-        assert!(edit_out.display.is_some());
+        let edit_display = ToolDisplay::from_value(edit_out.display.expect("edit display"))
+            .expect("parse edit display");
+        assert_eq!(edit_display.preview.as_deref(), Some("+1 -1"));
+        assert!(matches!(
+            edit_display.blocks.as_slice(),
+            [DisplayBlock::Diff {
+                start_line: Some(2),
+                additions: Some(1),
+                deletions: Some(1),
+                content,
+                ..
+            }] if !content.is_empty() && content.contains("-world") && content.contains("+oxide")
+        ));
 
         // Write a brand-new file (client returns not-found on prior read).
         let write_task = tokio::spawn(async move {
@@ -947,7 +699,16 @@ mod tests {
         assert!(registry.resolve(RpcResponse::ok(w2["id"].clone(), json!({}))));
         let write_out = write_task.await.expect("join").expect("write ok");
         assert!(write_out.content.contains("Wrote 6 bytes to new.txt"));
-        assert!(write_out.display.is_some());
+        let write_display = ToolDisplay::from_value(write_out.display.expect("write display"))
+            .expect("parse write display");
+        assert!(matches!(
+            write_display.blocks.as_slice(),
+            [DisplayBlock::Diff {
+                additions: Some(1),
+                deletions: Some(0),
+                ..
+            }]
+        ));
     }
 
     #[tokio::test]

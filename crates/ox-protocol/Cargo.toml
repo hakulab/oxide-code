@@ -15,6 +15,7 @@ anstyle-parse.workspace = true
 ox-jsonrpc = { workspace = true, default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+similar.workspace = true
 
 [dev-dependencies]
 indoc.workspace = true
