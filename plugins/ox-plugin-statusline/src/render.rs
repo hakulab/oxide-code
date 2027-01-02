@@ -77,7 +77,7 @@ impl StatuslineEngine {
 
     /// Creates a new engine backed by `git_cache` with a custom cold-wait budget.
     #[cfg(test)]
-    pub(crate) fn with_git_cache(git_cache: GitCache, git_cold_wait: Duration) -> Self {
+    fn with_git_cache(git_cache: GitCache, git_cold_wait: Duration) -> Self {
         Self {
             cache: CommandCache::new(),
             git_cache,
