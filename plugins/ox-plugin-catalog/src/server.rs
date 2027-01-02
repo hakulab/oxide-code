@@ -58,9 +58,9 @@ where
     let sync_lock = Arc::new(Mutex::new(()));
     let shutdown_token = CancellationToken::new();
 
-    serve_ndjson(reader, writer, async move |_writer, req| {
-        let id = req.id.expect("serve_ndjson filters notifications");
-        let params = req.params.unwrap_or(Value::Null);
+    serve_ndjson(reader, writer, async move |req| {
+        let id = req.id;
+        let params = req.params;
 
         match req.method.as_str() {
             "initialize" => match handle_initialize(params, &mut config) {
