@@ -20,6 +20,7 @@ use crate::input::command::{
     CommandContext, CommandEffect, ConcurrencyCmd, DiffPaneCmd, HistoryCmd, LocalEffect,
     MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
+use crate::input::keymap::CommandId;
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::CodeBlockSnippet;
@@ -27,10 +28,81 @@ use crate::render::wrapping::truncate_to_width;
 
 const CODE_PREVIEW_MAX_WIDTH: usize = 50;
 
+/// Maximum recursive `PluginCommandOutputMode::Command` dispatch depth allowed from a plugin
+/// command result.
+pub(crate) const MAX_PLUGIN_COMMAND_RECURSION_DEPTH: u8 = 1;
+
+/// Returns `true` when `action` is in the explicit allowlist of safe keymap actions that a plugin
+/// may trigger via `PluginCommandOutputMode::Action`.
+#[must_use]
+pub(crate) const fn is_plugin_allowed_action(action: CommandId) -> bool {
+    matches!(
+        action,
+        CommandId::ToggleExpand
+            | CommandId::ToggleFocus
+            | CommandId::ScrollUp
+            | CommandId::ScrollDown
+            | CommandId::PageUp
+            | CommandId::PageDown
+            | CommandId::ClearScreen
+            | CommandId::ToggleSideChat
+            | CommandId::ToggleDiffPane
+            | CommandId::ToggleMouseCapture
+            | CommandId::SelectModel
+            | CommandId::CycleEffort
+            | CommandId::CycleSessionMode
+            | CommandId::OpenRewind
+            | CommandId::OpenEditor
+            | CommandId::ReverseSearch
+            | CommandId::DismissOverlay
+    )
+}
+
 impl App {
     pub(in crate::app) fn dispatch_command(&self, input: &str) -> Option<CommandEffect> {
         let ctx = self.command_context();
         self.commands.dispatch(input, &ctx)
+    }
+
+    pub(crate) fn dispatch_plugin_output_command(
+        &mut self,
+        raw: &str,
+    ) -> Result<Option<AppAction>, String> {
+        let trimmed = raw.trim();
+        let Some(rest) = trimmed.strip_prefix('/') else {
+            return Err(
+                "Plugin command output with mode `command` must start with `/`.".to_owned(),
+            );
+        };
+        if rest.trim().is_empty() {
+            return Err(
+                "Plugin command output with mode `command` must name a command.".to_owned(),
+            );
+        }
+        let prefixed = format!("{}{rest}", self.command_prefix());
+        let effect = self.dispatch_command(&prefixed);
+        Ok(effect.and_then(|eff| self.apply_command_effect(eff)))
+    }
+
+    pub(crate) fn dispatch_plugin_output_action(
+        &mut self,
+        raw: &str,
+    ) -> Result<Option<AppAction>, String> {
+        let trimmed = raw.trim();
+        let Some(action) = CommandId::from_name(trimmed) else {
+            return Err(format!("Unknown keymap action `{trimmed}`."));
+        };
+        if !is_plugin_allowed_action(action) {
+            return Err(format!(
+                "Keymap action `{trimmed}` is not permitted from plugin output."
+            ));
+        }
+        let now = self.task_clock_now();
+        Ok(self.execute_command_id(action, None, now))
+    }
+
+    pub(crate) fn enqueue_pending_action(&mut self, action: AppAction) {
+        self.pending_actions.push_back(action);
     }
 
     pub(super) fn command_context(&self) -> CommandContext<'_> {
@@ -51,6 +123,13 @@ impl App {
         effect: CommandEffect,
     ) -> Option<AppAction> {
         if self.is_focused_on_subagent() && !is_subagent_allowed_command_effect(&effect) {
+            if matches!(
+                &effect,
+                CommandEffect::InvokePluginCommand { command, .. } if command == "palette"
+            ) {
+                self.open_palette();
+                return None;
+            }
             self.notify_root_only_action();
             return None;
         }

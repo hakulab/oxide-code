@@ -9,9 +9,10 @@ use serde_json::Value;
 use super::SessionMode;
 use super::{
     HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
-    HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, PluginCommand,
-    PluginHint, PluginHookSubscription, PromptSection, ToolDefinition,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_COMMANDS,
+    HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SELECT,
+    HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, PluginCommand, PluginHint,
+    PluginHookSubscription, PromptSection, ToolDefinition,
 };
 
 /// Plugin protocol version negotiated during `initialize`.
@@ -52,9 +53,11 @@ impl HostCapabilities {
                 HOST_METHOD_EMIT_HINT.to_owned(),
                 HOST_METHOD_ENQUEUE_PROMPT.to_owned(),
                 HOST_METHOD_INVOKE_TOOL.to_owned(),
+                HOST_METHOD_LIST_COMMANDS.to_owned(),
                 HOST_METHOD_LIST_PEERS.to_owned(),
                 HOST_METHOD_LOG.to_owned(),
                 HOST_METHOD_NOTICE.to_owned(),
+                HOST_METHOD_SELECT.to_owned(),
                 HOST_METHOD_SEND_MESSAGE.to_owned(),
                 HOST_METHOD_STANDING_STATE.to_owned(),
             ],

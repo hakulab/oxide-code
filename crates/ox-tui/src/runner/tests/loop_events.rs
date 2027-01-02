@@ -391,18 +391,11 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
             messages: Vec::new(),
         });
     }
-    clear_app.open_overlay(crate::input::overlay::Overlay::palette(
-        "Command Palette",
-        vec![crate::input::overlay::PaletteEntry {
-            name: "clear-screen".into(),
-            description: "Clear screen".into(),
-            shortcut: Some("Ctrl+L".into()),
-            target: crate::input::overlay::PaletteTarget::KeyAction(
-                crate::input::keymap::CommandId::ClearScreen,
-            ),
-        }],
-    ));
-    let (clear_col, clear_row) = find_rendered_text(&clear_app, 80, 14, "clear-screen");
+    clear_app.open_palette();
+    for ch in "clear-screen".chars() {
+        _ = clear_app.handle_key(key(ch));
+    }
+    let (clear_col, clear_row) = find_rendered_text(&clear_app, 80, 14, "[Ctrl+L]");
     let mut terminal = Terminal::new(TestBackend::new(80, 14)).expect("create test terminal");
     let mut clear_events = Box::pin(stream::iter(vec![
         Ok(Event::Mouse(MouseEvent {
@@ -428,16 +421,11 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
     assert!(!clear_app.should_quit());
 
     let mut quit_app = test_app();
-    quit_app.open_overlay(crate::input::overlay::Overlay::palette(
-        "Command Palette",
-        vec![crate::input::overlay::PaletteEntry {
-            name: "/quit".into(),
-            description: "Exit TUI".into(),
-            shortcut: None,
-            target: crate::input::overlay::PaletteTarget::SlashCommand("quit".into()),
-        }],
-    ));
-    let (quit_col, quit_row) = find_rendered_text(&quit_app, 80, 14, "/quit");
+    quit_app.open_palette();
+    for ch in "/quit".chars() {
+        _ = quit_app.handle_key(key(ch));
+    }
+    let (quit_col, quit_row) = find_rendered_text(&quit_app, 80, 14, "Exit the TUI");
     let mut quit_events = Box::pin(stream::iter(vec![
         Ok(Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -610,6 +598,66 @@ async fn run_loop_forwards_dynamic_plugin_hints_into_active_hint() {
     let active = app.active_hint().expect("plugin hint should be active");
     assert_eq!(active.id, "git-helper:diff-tip");
     assert_eq!(active.text, "Run /diff to inspect changes");
+}
+
+#[tokio::test]
+async fn run_loop_handles_plugin_ui_requests_for_list_commands_and_select() {
+    let (ui_tx, ui_rx) = mpsc::unbounded_channel();
+    let mut app = test_app().with_plugin_ui_receiver(ui_rx);
+
+    let (list_tx, list_rx) = tokio::sync::oneshot::channel();
+    ui_tx
+        .send(crate::PendingPluginUiRequest::ListCommands { reply_tx: list_tx })
+        .expect("send list_commands");
+
+    let (select_tx, select_rx) = tokio::sync::oneshot::channel();
+    ui_tx
+        .send(crate::PendingPluginUiRequest::Select {
+            params: ox_protocol::plugin::HostSelectParams {
+                title: "Plugin Picker".into(),
+                placeholder: None,
+                items: vec![ox_protocol::plugin::HostSelectItem {
+                    id: "cmd:help".into(),
+                    label: "/help".into(),
+                    description: Some("Show help".into()),
+                    shortcut: None,
+                    group: Some("Commands".into()),
+                }],
+                allow_custom: false,
+                session_id: None,
+            },
+            reply_tx: select_tx,
+        })
+        .expect("send select");
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let sent_enter = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sent_enter_cb = Arc::clone(&sent_enter);
+    let backend = QuitOnRenderBackend::new(80, 14, tx.clone(), move |text| {
+        if text.contains("Plugin Picker")
+            && !sent_enter_cb.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            _ = tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+            return false;
+        }
+        sent_enter_cb.load(std::sync::atomic::Ordering::SeqCst) && !text.contains("Plugin Picker")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should process plugin UI requests")
+    .expect("run_loop should succeed");
+
+    let catalog = list_rx.await.expect("list_commands reply");
+    assert!(catalog.commands.iter().any(|cmd| cmd.name == "compact"));
+    let selected = select_rx.await.expect("select reply");
+    assert_eq!(selected.selected_id.as_deref(), Some("cmd:help"));
+    assert!(!selected.cancelled);
 }
 
 #[test]

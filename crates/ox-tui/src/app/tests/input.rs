@@ -2539,7 +2539,8 @@ fn reverse_search_flattens_multiline_previews_restores_raw_and_toggles_scope_wit
     match app.overlay() {
         Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Reverse search (this project)");
-            assert_eq!(list.items, vec!["line one ↵ line two"]);
+            let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(labels, vec!["line one ↵ line two"]);
         }
         other => panic!("expected ReverseSearch Select overlay, got {other:?}"),
     }
@@ -2548,7 +2549,8 @@ fn reverse_search_flattens_multiline_previews_restores_raw_and_toggles_scope_wit
     match app.overlay() {
         Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Reverse search (all projects)");
-            assert_eq!(list.items, vec!["line one ↵ line two", "from project b"]);
+            let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(labels, vec!["line one ↵ line two", "from project b"]);
         }
         other => panic!("expected all-projects Select overlay, got {other:?}"),
     }
@@ -2557,7 +2559,8 @@ fn reverse_search_flattens_multiline_previews_restores_raw_and_toggles_scope_wit
     match app.overlay() {
         Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Reverse search (this project)");
-            assert_eq!(list.items, vec!["line one ↵ line two"]);
+            let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(labels, vec!["line one ↵ line two"]);
         }
         other => panic!("expected project Select overlay, got {other:?}"),
     }
@@ -2588,7 +2591,8 @@ fn reverse_search_flattens_multiline_previews_restores_raw_and_toggles_scope_wit
     match app_c.overlay() {
         Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Reverse search (all projects)");
-            assert_eq!(list.items, vec!["line one ↵ line two", "from project b"]);
+            let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(labels, vec!["line one ↵ line two", "from project b"]);
         }
         other => panic!("expected all-projects fallback Select overlay, got {other:?}"),
     }

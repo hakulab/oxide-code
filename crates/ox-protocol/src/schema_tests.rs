@@ -11,24 +11,25 @@ use crate::plugin::{
     AuthLoginParams, AuthLoginResult, AuthLogoutResult, AuthResolveParams, AuthResolveResult,
     AuthStatusResult, CancelRequestParams, CommandInvokeParams, CommandListResult,
     CompactionRpcParams, CompactionRpcResult, EnqueueDelivery, FileChangeSnapshot, HookErrorPolicy,
-    HookEvent, HookInput, HookSpecificOutput, HookUsage, HostAskPermissionParams,
-    HostAskPermissionResult, HostCapabilities, HostCompleteParams, HostCompleteResult,
-    HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams,
-    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
-    HostNoticeParams, HostSendMessageParams, HostSendMessageResult, HostStandingStateParams,
-    InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
-    PermissionDecision, PermissionHookStage, PluginCapabilities, PluginCommand, PluginCommandArg,
-    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig,
-    PluginDiagnostic, PluginDiagnosticStatus, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PluginNoticeSeverity, PluginServiceState, PluginServiceStatus, PromptSection,
-    PromptSectionsParams, PromptSectionsResult, PromptSuggestParams, PromptSuggestResult,
-    PromptWaitKind, ProtocolVersionMismatch, ProviderWireHints, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow,
-    TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState,
-    TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams,
-    ToolCallResult, ToolDefinition, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
-    negotiate_protocol,
+    HookEvent, HookInput, HookSpecificOutput, HookUsage, HostActionInfo, HostAskPermissionParams,
+    HostAskPermissionResult, HostCapabilities, HostCommandInfo, HostCompleteParams,
+    HostCompleteResult, HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult,
+    HostInvokeToolParams, HostInvokeToolResult, HostListCommandsParams, HostListCommandsResult,
+    HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostNoticeParams,
+    HostSelectItem, HostSelectParams, HostSelectResult, HostSendMessageParams,
+    HostSendMessageResult, HostStandingStateParams, InitializeParams, InputModality,
+    NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PermissionDecision, PermissionHookStage,
+    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
+    PluginCommandOutputMode, PluginConfig, PluginDiagnostic, PluginDiagnosticStatus, PluginHint,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity,
+    PluginServiceState, PluginServiceStatus, PromptSection, PromptSectionsParams,
+    PromptSectionsResult, PromptSuggestParams, PromptSuggestResult, PromptWaitKind,
+    ProtocolVersionMismatch, ProviderWireHints, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS,
+    ServiceRestartParams, ServiceRestartResult, SessionContextSnapshot, SessionMode,
+    StatsSummaryParams, StatsSummaryResult, StatsWindow, TaskCancelParams, TaskCancelResult,
+    TaskDetachParams, TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
+    WireAttachmentSource, WireContentBlock, WireMessage, WireRole, negotiate_protocol,
 };
 use crate::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use crate::tui::{
@@ -193,6 +194,31 @@ fn v1_wire_types_tolerate_unknown_fields() {
         "StatusLineInput",
         json!({ "model": { "id": "test-model" }, "context": { "used_tokens": 0 } }),
     );
+    assert_tolerates_unknown::<HostSelectParams>(
+        "HostSelectParams",
+        json!({ "title": "Pick", "items": [{ "id": "a", "label": "Alpha" }] }),
+    );
+    assert_tolerates_unknown::<HostSelectItem>(
+        "HostSelectItem",
+        json!({ "id": "a", "label": "Alpha" }),
+    );
+    assert_tolerates_unknown::<HostSelectResult>(
+        "HostSelectResult",
+        json!({ "selected_id": "a", "cancelled": false }),
+    );
+    assert_tolerates_unknown::<HostListCommandsParams>("HostListCommandsParams", json!({}));
+    assert_tolerates_unknown::<HostListCommandsResult>(
+        "HostListCommandsResult",
+        json!({ "commands": [], "actions": [] }),
+    );
+    assert_tolerates_unknown::<HostCommandInfo>(
+        "HostCommandInfo",
+        json!({ "name": "compact", "description": "Compact", "source": "built_in" }),
+    );
+    assert_tolerates_unknown::<HostActionInfo>(
+        "HostActionInfo",
+        json!({ "id": "toggle-expand", "description": "Toggle expand" }),
+    );
 }
 
 fn current_v1_wire_schema() -> Value {
@@ -228,9 +254,11 @@ fn insert_plugin_schemas(schemas: &mut BTreeMap<String, Value>) {
     insert_schema::<HookInput>(schemas, "HookInput");
     insert_schema::<HookSpecificOutput>(schemas, "HookSpecificOutput");
     insert_schema::<HookUsage>(schemas, "HookUsage");
+    insert_schema::<HostActionInfo>(schemas, "HostActionInfo");
     insert_schema::<HostAskPermissionParams>(schemas, "HostAskPermissionParams");
     insert_schema::<HostAskPermissionResult>(schemas, "HostAskPermissionResult");
     insert_schema::<HostCapabilities>(schemas, "HostCapabilities");
+    insert_schema::<HostCommandInfo>(schemas, "HostCommandInfo");
     insert_schema::<HostCompleteParams>(schemas, "HostCompleteParams");
     insert_schema::<HostCompleteResult>(schemas, "HostCompleteResult");
     insert_schema::<HostEmitHintResult>(schemas, "HostEmitHintResult");
@@ -238,11 +266,16 @@ fn insert_plugin_schemas(schemas: &mut BTreeMap<String, Value>) {
     insert_schema::<HostEnqueuePromptResult>(schemas, "HostEnqueuePromptResult");
     insert_schema::<HostInvokeToolParams>(schemas, "HostInvokeToolParams");
     insert_schema::<HostInvokeToolResult>(schemas, "HostInvokeToolResult");
+    insert_schema::<HostListCommandsParams>(schemas, "HostListCommandsParams");
+    insert_schema::<HostListCommandsResult>(schemas, "HostListCommandsResult");
     insert_schema::<HostListPeersParams>(schemas, "HostListPeersParams");
     insert_schema::<HostListPeersResult>(schemas, "HostListPeersResult");
     insert_schema::<HostLogLevel>(schemas, "HostLogLevel");
     insert_schema::<HostLogParams>(schemas, "HostLogParams");
     insert_schema::<HostNoticeParams>(schemas, "HostNoticeParams");
+    insert_schema::<HostSelectItem>(schemas, "HostSelectItem");
+    insert_schema::<HostSelectParams>(schemas, "HostSelectParams");
+    insert_schema::<HostSelectResult>(schemas, "HostSelectResult");
     insert_schema::<HostSendMessageParams>(schemas, "HostSendMessageParams");
     insert_schema::<HostSendMessageResult>(schemas, "HostSendMessageResult");
     insert_schema::<HostStandingStateParams>(schemas, "HostStandingStateParams");

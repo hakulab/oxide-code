@@ -606,7 +606,7 @@ impl App {
                 let mut selection_moved = false;
                 if let Some(active) = self.overlay.as_mut() {
                     match active.overlay {
-                        Overlay::Select { .. } | Overlay::Palette { .. } | Overlay::Help { .. } => {
+                        Overlay::Select { .. } | Overlay::Help { .. } => {
                             active.overlay.move_selection(if up { -1 } else { 1 });
                             selection_moved = true;
                         }
@@ -649,11 +649,7 @@ impl App {
                         Some(HitTarget::PermissionButton(choice)),
                     ) => overlay.permission_choice(choice),
                     (
-                        Some(
-                            overlay @ (Overlay::Select { .. }
-                            | Overlay::Palette { .. }
-                            | Overlay::Help { .. }),
-                        ),
+                        Some(overlay @ (Overlay::Select { .. } | Overlay::Help { .. })),
                         Some(HitTarget::OverlayListRow(idx)),
                     ) => overlay.select_filtered_row(idx),
                     (Some(Overlay::Inspector(state)), Some(HitTarget::OverlayListRow(idx))) => {

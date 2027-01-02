@@ -21,7 +21,7 @@ use std::ops::ControlFlow;
 use ox_protocol::display::{strip_ansi_and_controls_with, visit_plain_chars};
 use unicode_width::UnicodeWidthStr as _;
 
-pub use app::{App, LiveSessionBadge, SessionTarget, SessionViewState};
+pub use app::{App, LiveSessionBadge, PendingPluginUiRequest, SessionTarget, SessionViewState};
 pub use hints::{HintStore, sanitize_plugin_hint_text};
 pub use input::history::HistoryStore;
 pub use input::keymap::{Keymap, parse_keybindings_table};

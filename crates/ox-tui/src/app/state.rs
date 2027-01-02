@@ -30,7 +30,7 @@ pub(super) use self::transcript::TranscriptState;
 pub(crate) use self::transcript::format_injected_shell_body;
 pub use self::transcript::{ExpandOverrides, ExpandState, TrackedEntries};
 use super::theme_picker::TuiOverrideLayers;
-use super::{AppStatus, PluginLoadKind, PluginRestartStatus};
+use super::{AppStatus, PendingPluginUiRequest, PluginLoadKind, PluginRestartStatus};
 use crate::hints::HintStore;
 use crate::input::history::HistoryStore;
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
@@ -445,6 +445,7 @@ impl Default for ThemeState {
 #[derive(Debug, Default)]
 pub(super) struct PluginRuntimeState {
     pub(super) hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    pub(super) ui_rx: Option<mpsc::UnboundedReceiver<PendingPluginUiRequest>>,
     pub(super) lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     pub(super) task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
     pub(super) notice_rx: Option<mpsc::UnboundedReceiver<PluginNoticeEvent>>,

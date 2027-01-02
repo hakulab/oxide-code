@@ -49,6 +49,7 @@ use ratatui::text::Line;
 use tokio::sync::{Notify, mpsc};
 
 pub use self::diff_pane::DiffPaneState;
+pub(crate) use self::dispatch::MAX_PLUGIN_COMMAND_RECURSION_DEPTH;
 use self::doctor_inspector::DoctorInspectorState;
 #[cfg(test)]
 pub(crate) use self::entry_viewer::entry_viewer_copy_text;
@@ -77,9 +78,10 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
-    LiveSessionBadge, LocalNotice, NormalFocus, PendingSubmit, PluginRestartStatus,
-    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId,
-    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart,
+    LiveSessionBadge, LocalNotice, NormalFocus, PendingPluginUiRequest, PendingSubmit,
+    PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState, RewindMode,
+    RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    UserMessage, UserMessagePart,
 };
 #[cfg(test)]
 pub use self::types::{

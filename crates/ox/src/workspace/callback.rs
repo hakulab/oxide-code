@@ -17,8 +17,9 @@ use ox_core::hooks::HookRunner;
 use ox_core::mailbox::AgentMailbox;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    EnqueueDelivery, HostCallback, HostEmitHintResult, HostEnqueuePromptParams, HostLogLevel,
-    HostLogParams, HostNoticeParams, HostRequest, PluginClient, PluginHint, PluginNoticeEvent,
+    EnqueueDelivery, HostCallback, HostEmitHintResult, HostEnqueuePromptParams,
+    HostListCommandsParams, HostListCommandsResult, HostLogLevel, HostLogParams, HostNoticeParams,
+    HostRequest, HostSelectParams, HostSelectResult, PluginClient, PluginHint, PluginNoticeEvent,
     PluginNoticeSeverity, PluginTaskEvent, RpcError,
 };
 use ox_core::subagent::{AgentSpawner, ModelResolver, TeamHandle};
@@ -38,6 +39,22 @@ pub(crate) type EnqueuePromptFuture =
 /// Bridges `host/enqueue_prompt` requests to a live session host or standalone prompt queue.
 pub(crate) type EnqueuePromptHandler =
     Arc<dyn Fn(HostEnqueuePromptParams) -> EnqueuePromptFuture + Send + Sync>;
+
+/// Boxed future returned by a [`HostSelectHandler`].
+pub(crate) type HostSelectFuture =
+    Pin<Box<dyn Future<Output = Result<HostSelectResult, RpcError>> + Send>>;
+
+/// Bridges `host/select` requests to an interactive UI host.
+pub(crate) type HostSelectHandler =
+    Arc<dyn Fn(HostSelectParams, Option<CancellationToken>) -> HostSelectFuture + Send + Sync>;
+
+/// Boxed future returned by a [`HostListCommandsHandler`].
+pub(crate) type HostListCommandsFuture =
+    Pin<Box<dyn Future<Output = Result<HostListCommandsResult, RpcError>> + Send>>;
+
+/// Bridges `host/list_commands` requests to the live command and keymap action catalog.
+pub(crate) type HostListCommandsHandler =
+    Arc<dyn Fn(HostListCommandsParams) -> HostListCommandsFuture + Send + Sync>;
 
 const MAX_PLUGIN_STANDING_HOOKS: usize = 65_535;
 const UNSCOPED_INSTANCE_ID: u64 = 0;
@@ -66,6 +83,8 @@ struct WorkspaceState {
     workspace_standing_hooks: Option<WorkspaceStandingHooks>,
     shared_standing_hooks: Option<(Arc<AtomicUsize>, Arc<Notify>)>,
     enqueue_prompt_handler: Option<EnqueuePromptHandler>,
+    select_handler: Option<HostSelectHandler>,
+    list_commands_handler: Option<HostListCommandsHandler>,
     notice_tx: Option<mpsc::UnboundedSender<PluginNoticeEvent>>,
 }
 
@@ -223,6 +242,8 @@ impl WorkspaceHostCallback {
                 workspace_standing_hooks: None,
                 shared_standing_hooks: None,
                 enqueue_prompt_handler: None,
+                select_handler: None,
+                list_commands_handler: None,
                 notice_tx: None,
             }),
             sessions: RwLock::new(HashMap::new()),
@@ -390,6 +411,14 @@ impl WorkspaceHostCallback {
 
     pub(crate) fn set_enqueue_prompt_handler(&self, handler: Option<EnqueuePromptHandler>) {
         self.write_state().enqueue_prompt_handler = handler;
+    }
+
+    pub(crate) fn set_select_handler(&self, handler: Option<HostSelectHandler>) {
+        self.write_state().select_handler = handler;
+    }
+
+    pub(crate) fn set_list_commands_handler(&self, handler: Option<HostListCommandsHandler>) {
+        self.write_state().list_commands_handler = handler;
     }
 
     pub(crate) fn set_notice_sender(&self, tx: Option<mpsc::UnboundedSender<PluginNoticeEvent>>) {
@@ -608,6 +637,8 @@ impl WorkspaceHostCallback {
             Some(HostRequest::EnqueuePrompt(params)) => {
                 self.handle_enqueue_prompt(plugin_name, params).await
             }
+            Some(HostRequest::Select(params)) => self.handle_select(params, cancel).await,
+            Some(HostRequest::ListCommands(params)) => self.handle_list_commands(params).await,
             None => Err(RpcError::method_not_found(method)),
         }
     }

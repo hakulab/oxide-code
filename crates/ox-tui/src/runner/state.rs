@@ -24,7 +24,7 @@ use super::daemon_host::DaemonHostEvent;
 use super::events::{PromptSuggestTracker, request_today_cost_refresh, spawn_diff_refresh_if_open};
 use super::host::{CompactPrepared, PluginReloadOutcome, PreparedPlugins, RunnerHost};
 use super::statusline::StatuslineRefresher;
-use crate::app::{App, PluginLoadKind, SessionTarget};
+use crate::app::{App, PendingPluginUiRequest, PluginLoadKind, SessionTarget};
 use crate::diff::DiffSnapshot;
 use crate::permissions::PermissionRequestReceiver;
 use crate::render::plugin_view_types::CachedPluginView;
@@ -294,6 +294,7 @@ pub(super) struct PluginCommandOutcome {
     pub(super) args: String,
     pub(super) viewport: (u16, u16),
     pub(super) resize_generation: Option<u64>,
+    pub(super) recursion_depth: u8,
     pub(super) parsed_view: Option<CachedPluginView>,
     pub(super) refreshed_prompt_sections: Option<Vec<PromptSection>>,
     pub(super) result: Result<PluginCommandOutput, PluginError>,
@@ -463,6 +464,7 @@ pub(super) struct LoopState {
     pub(super) background_tx: mpsc::UnboundedSender<BackgroundEvent>,
     pub(super) background_rx: mpsc::UnboundedReceiver<BackgroundEvent>,
     pub(super) plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    pub(super) plugin_ui_rx: Option<mpsc::UnboundedReceiver<PendingPluginUiRequest>>,
     pub(super) plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     pub(super) plugin_task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
     pub(super) plugin_notice_rx: Option<mpsc::UnboundedReceiver<PluginNoticeEvent>>,
@@ -526,6 +528,7 @@ impl LoopState {
             background_tx,
             background_rx,
             plugin_hint_rx: app.take_plugin_hint_receiver(),
+            plugin_ui_rx: app.take_plugin_ui_receiver(),
             plugin_lifecycle_rx: app.take_plugin_lifecycle_receiver(),
             plugin_task_event_rx: app.take_plugin_task_event_receiver(),
             plugin_notice_rx: app.take_plugin_notice_receiver(),

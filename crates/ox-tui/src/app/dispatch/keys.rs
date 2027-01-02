@@ -567,10 +567,7 @@ impl App {
             }
             CommandId::Submit => self.handle_submit(),
             CommandId::SteerInterrupt => self.handle_steer_interrupt(),
-            CommandId::OpenPalette => {
-                self.open_palette();
-                None
-            }
+            CommandId::OpenPalette => self.dispatch_slash_command_by_name("palette"),
             CommandId::OpenEditor => {
                 if self.is_busy() {
                     None

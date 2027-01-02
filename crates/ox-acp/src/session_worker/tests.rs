@@ -1949,6 +1949,102 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
 }
 
 #[tokio::test]
+async fn headless_acp_handles_command_action_and_none_output_modes_inline_and_in_flight() {
+    let cases = [
+        ("command", "/compact", Some("`command`")),
+        ("action", "toggle-expand", Some("`action`")),
+        ("none", "", None),
+    ];
+
+    for (mode, content, expected_err_substr) in cases {
+        for in_flight in [false, true] {
+            let dir = TempDir::new().expect("tempdir");
+            let (mut worker, cmd_tx, mut out_rx, (writer, _), _perm_handler) =
+                make_worker(dir.path(), "s-output-modes", Vec::new(), None, false);
+
+            let mut manifest = PluginManifest::new("launcher", "0.1.0");
+            manifest.commands = vec![PluginCommand {
+                name: "pick".into(),
+                description: "Test picker".into(),
+                default_keybinding: None,
+                arguments: Vec::new(),
+                inline_trigger: None,
+            }];
+            let mode_str = mode.to_owned();
+            let content_str = content.to_owned();
+            let client = Arc::new(
+                ScriptedPlugin::new(manifest.clone())
+                    .on_request("command/invoke", move |_| {
+                        ox_core::test_support::ScriptedReply::Result(json!({
+                            "content": content_str.clone(),
+                            "mode": mode_str.clone(),
+                        }))
+                    })
+                    .connect()
+                    .await
+                    .expect("connect scripted plugin"),
+            );
+
+            let mut agent = AgentTestBuilder::new(dir.path()).build();
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                Arc::clone(&client),
+            ]))));
+            worker.session = AcpSession::new(agent);
+            worker.command_catalog =
+                HeadlessCommandCatalog::build(false, &[("launcher".to_owned(), manifest.commands)]);
+
+            let queued = QueuedPrompt {
+                client_id: 1,
+                id: Some(json!(99)),
+                reply_to: writer,
+                user_message: Message::user("/launcher:pick"),
+            };
+
+            if in_flight {
+                assert_ne!(
+                    worker.handle_prompt_submission_in_flight(queued).await,
+                    WriteStatus::Closed
+                );
+            } else {
+                assert!(
+                    !worker
+                        .execute_plugin_command_idle(queued, "launcher", "pick", "")
+                        .await
+                );
+            }
+
+            let mut chunks = String::new();
+            loop {
+                let msg = recv_json(&mut out_rx, "output mode frames").await;
+                if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk")
+                    && let Some(text) = msg["params"]["update"]["content"]["text"].as_str()
+                {
+                    chunks.push_str(text);
+                } else if msg["id"] == json!(99) {
+                    assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+                    break;
+                }
+            }
+
+            match expected_err_substr {
+                Some(substr) => assert!(
+                    chunks.contains(substr) && chunks.contains("not supported in headless ACP"),
+                    "mode={mode} in_flight={in_flight}: got `{chunks}`"
+                ),
+                None => assert_eq!(
+                    chunks, "",
+                    "mode=none in_flight={in_flight} should emit empty text"
+                ),
+            }
+
+            drop(cmd_tx);
+            drop(worker);
+            _ = client.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn idle_queued_manifest_refresh_updates_commands_and_invokes_callback() {
     let dir = TempDir::new().expect("tempdir");
     let (mut worker, _cmd_tx, mut out_rx, _permissions, _perm_handler) =

@@ -416,12 +416,12 @@ fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
         Some(Overlay::Select { title, list, .. })
             if title == "Copy code block"
                 && list.items.len() == 2
-                && list.items[0].contains("[rust]")
-                && list.items[0].contains("fn one() {}")
-                && list.items[0].contains("(1 line)")
-                && list.items[1].contains("[python]")
-                && list.items[1].contains("print(2)")
-                && list.items[1].contains("(2 lines)")
+                && list.items[0].label.contains("[rust]")
+                && list.items[0].label.contains("fn one() {}")
+                && list.items[0].label.contains("(1 line)")
+                && list.items[1].label.contains("[python]")
+                && list.items[1].label.contains("print(2)")
+                && list.items[1].label.contains("(2 lines)")
     ));
 
     assert_eq!(app.handle_key(key(KeyCode::Down)), None);
@@ -901,8 +901,8 @@ fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
             assert_eq!(title, "Switch model");
             assert_eq!(list.items.len(), 2);
             assert_eq!(list.selected, 0);
-            assert_eq!(list.items[0], "fast - Test Model (openai) (active)");
-            assert_eq!(list.items[1], "plain - Test Model Alt (anthropic)");
+            assert_eq!(list.items[0].label, "fast - Test Model (openai) (active)");
+            assert_eq!(list.items[1].label, "plain - Test Model Alt (anthropic)");
         }
         other => panic!("expected Overlay::Select for model picker, got {other:?}"),
     }
@@ -1007,7 +1007,8 @@ fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning(
     match app.overlay() {
         Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Reasoning effort");
-            assert_eq!(list.items, vec!["low (active)", "medium", "high"]);
+            let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(labels, vec!["low (active)", "medium", "high"]);
             assert_eq!(list.selected, 0);
         }
         other => panic!("expected Overlay::Select for effort picker, got {other:?}"),
@@ -1090,7 +1091,8 @@ fn mode_picker_and_shift_tab_hide_auto_without_permission_classifier() {
     assert!(matches!(
         no_classifier.overlay(),
         Some(Overlay::Select { list, .. })
-            if list.items.len() == 3 && !list.items.iter().any(|item| item.starts_with("Auto"))
+            if list.items.len() == 3
+                && !list.items.iter().any(|item| item.label.starts_with("Auto"))
     ));
 }
 
@@ -2048,12 +2050,10 @@ fn daemon_model_picker_opens_from_advertised_options_or_warns_when_empty() {
     };
     assert_eq!(title, "Switch model");
     assert_eq!(list.selected, 1);
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
     assert_eq!(
-        list.items,
-        vec![
-            "primary - Primary model".to_owned(),
-            "alt - Alt model (active)".to_owned(),
-        ]
+        labels,
+        vec!["primary - Primary model", "alt - Alt model (active)",]
     );
 
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
@@ -2120,8 +2120,9 @@ fn daemon_model_picker_falls_back_to_display_name_and_deduplicates_name() {
     let Some(Overlay::Select { list, .. }) = app.overlay() else {
         panic!("expected daemon model picker overlay");
     };
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
     assert_eq!(
-        list.items,
+        labels,
         vec![
             "trimmed - Primary (openai)",
             "provider/slug - Friendly Name",
@@ -2208,8 +2209,9 @@ fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider()
     let Some(Overlay::Select { list, .. }) = app.overlay() else {
         panic!("expected local model picker overlay");
     };
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
     assert_eq!(
-        list.items,
+        labels,
         vec![
             "Test Model - openai",
             "alias - Test Model (openai)",
@@ -2440,8 +2442,9 @@ fn profile_command_opens_picker_handles_none_and_rejects_while_busy() {
     let Some(Overlay::Select { list, .. }) = app.overlay() else {
         panic!("expected profile picker overlay");
     };
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
     assert_eq!(
-        list.items,
+        labels,
         vec![
             "none - base config",
             "coding - Coding workflow (active)",

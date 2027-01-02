@@ -28,7 +28,7 @@ use super::{
 };
 use crate::app::{App, PERMISSION_GUARD_WINDOW};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
-use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
+use crate::input::overlay::{Overlay, PermissionChoice, SelectItem};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::render::hit_map::HitTarget;
@@ -812,14 +812,13 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
     );
 
     app.set_active_trigger(None);
-    app.open_overlay(Overlay::palette(
+    app.open_overlay(Overlay::select_items(
         "Commands",
-        vec![crate::input::overlay::PaletteEntry {
-            name: "/pal\x1b[31m\tcmd\x1b[0m".into(),
-            description: "pal\x1b]0;pwn\x07\tdesc".into(),
-            shortcut: Some("Ctrl+P\x1b[32m".into()),
-            target: crate::input::overlay::PaletteTarget::SlashCommand("help".into()),
-        }],
+        vec![
+            SelectItem::new("/pal\x1b[31m\tcmd\x1b[0m")
+                .with_description("pal\x1b]0;pwn\x07\tdesc")
+                .with_shortcut("Ctrl+P\x1b[32m"),
+        ],
     ));
     let palette = render_to_string(&app, 100, 14);
     assert!(
@@ -1047,21 +1046,11 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
     );
 
     let mut palette_app = test_app();
-    palette_app.open_overlay(Overlay::palette(
+    palette_app.open_overlay(Overlay::select_items(
         "Command Palette",
         vec![
-            PaletteEntry {
-                name: "/help".into(),
-                description: "Show help".into(),
-                shortcut: None,
-                target: PaletteTarget::SlashCommand("help".into()),
-            },
-            PaletteEntry {
-                name: "/clear".into(),
-                description: "Clear transcript".into(),
-                shortcut: None,
-                target: PaletteTarget::SlashCommand("clear".into()),
-            },
+            SelectItem::new("/help").with_description("Show help"),
+            SelectItem::new("/clear").with_description("Clear transcript"),
         ],
     ));
     let (pbuf, p_empty_cursor) = render_frame(&palette_app, 80, 16);
@@ -1589,21 +1578,11 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool)> {
         ),
         (
             "palette",
-            Overlay::palette(
+            Overlay::select_items(
                 "Commands",
                 vec![
-                    PaletteEntry {
-                        name: "/help".into(),
-                        description: "Show help".into(),
-                        shortcut: None,
-                        target: PaletteTarget::SlashCommand("help".into()),
-                    },
-                    PaletteEntry {
-                        name: "/clear".into(),
-                        description: "Clear transcript".into(),
-                        shortcut: None,
-                        target: PaletteTarget::SlashCommand("clear".into()),
-                    },
+                    SelectItem::new("/help").with_description("Show help"),
+                    SelectItem::new("/clear").with_description("Clear transcript"),
                 ],
             ),
             false,

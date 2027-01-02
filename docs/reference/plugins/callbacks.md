@@ -19,6 +19,8 @@ Plugins can send standardized `host/*` JSON-RPC requests or notifications back t
 | [`host/standing_state`][host-standing-state] | Report the count of active standing hooks to keep the host alive                                     |
 | [`host/notice`][host-notice]                 | Update or clear a keyed plugin status notice                                                         |
 | [`host/enqueue_prompt`][host-enqueue-prompt] | Enqueue a prompt into a live or persisted session (waking idle, hydrating stopped, or steering busy) |
+| [`host/select`][host-select]                 | Present an interactive single-choice picker overlay in TUI hosts                                     |
+| [`host/list_commands`][host-list-commands]   | Query the live catalog of registered slash commands and keymap actions                               |
 | [`task/started`][task-started]               | Notify the host that a plugin background task has started                                            |
 | [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task                                     |
 | [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated                                         |
@@ -379,6 +381,106 @@ Response:
 }
 ```
 
+## `host/select`
+
+Presents an interactive single-choice filterable picker overlay in standalone (`--no-daemon`) TUI hosts without exposing terminal widget trees on the wire. While `host/select` (or `host/ask_permission`) awaits human input, the host pauses the active RPC timeout clock and resumes it once the callback returns.
+
+- **Standalone TUI hosts (`--no-daemon`)**: Renders an inline filterable picker above the input box. Dismissing with `Esc` returns `cancelled: true`, and setting `allow_custom: true` lets the user submit free-text input in `custom_value` when no item matches.
+- **Daemon-attached TUI, headless, and ACP hosts**: Returns `{ "cancelled": true, "unsupported": true }` cleanly.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 109,
+  "method": "host/select",
+  "params": {
+    "title": "Command Palette",
+    "items": [
+      {
+        "id": "cmd:compact",
+        "label": "/compact",
+        // Optional (omitted when unset)
+        "description": "Summarize earlier conversation turns",
+        "shortcut": null,
+        "group": "Commands"
+      }
+    ],
+    // Optional (omitted when unset)
+    "placeholder": "Type to filter...",
+    "allow_custom": false, // defaults to false, omitted when false
+    "session_id": "session-1" // routes to a specific session in multi-session hosts
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 109,
+  "result": {
+    "cancelled": false,
+    // Optional (omitted when unset)
+    "selected_id": "cmd:compact",
+    "custom_value": null,
+    // Present and true on hosts without interactive picker support (omitted when false)
+    "unsupported": false
+  }
+}
+```
+
+## `host/list_commands`
+
+Returns the host's live catalog of registered slash commands (built-ins, skills, and plugin commands) and allowlisted keymap actions in standalone (`--no-daemon`) TUI hosts. Accepts either `{}` or `null` for `params`, and returns an empty `commands` array when no UI catalog handler is attached (such as daemon-attached TUI, headless, or ACP hosts).
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 110,
+  "method": "host/list_commands",
+  "params": {
+    // Optional (omitted when unset)
+    "session_id": "session-1"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 110,
+  "result": {
+    "commands": [
+      {
+        "name": "compact",
+        "description": "Compact conversation history ([focus])",
+        "source": "built_in", // "built_in", "plugin:<name>", or "skill"
+        // Optional (omitted when unset or false)
+        "usage": "[focus]",
+        "requires_args": false,
+        "aliases": []
+      }
+    ],
+    // Optional (omitted when empty)
+    "actions": [
+      {
+        "id": "toggle-expand",
+        "description": "Toggle expanded thinking and tool output",
+        // Optional (omitted when unbound)
+        "shortcut": "Ctrl+O"
+      }
+    ]
+  }
+}
+```
+
 ## `task/started`
 
 Notification emitted by a plugin (without `id`) when a background task starts. The host attributes the task to the sending plugin, tracks it until `task/finished` or plugin disconnect, and surfaces it in the interactive [TUI background task strip][TUI Tasks].
@@ -450,9 +552,11 @@ Notification:
 [host-emit-hint]: #hostemit_hint
 [host-enqueue-prompt]: #hostenqueue_prompt
 [host-invoke-tool]: #hostinvoke_tool
+[host-list-commands]: #hostlist_commands
 [host-list-peers]: #hostlist_peers
 [host-log]: #hostlog
 [host-notice]: #hostnotice
+[host-select]: #hostselect
 [host-send-message]: #hostsend_message
 [host-standing-state]: #hoststanding_state
 [Permissions]: ../core/permissions.md

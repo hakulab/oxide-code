@@ -12,10 +12,12 @@ use ox_core::mailbox::{
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    EnqueueDelivery, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_LIST_PEERS,
-    HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
-    HostCallback as _, HostEnqueuePromptParams, HostEnqueuePromptResult, HostListPeersResult,
-    HostSendMessageResult, PluginNoticeSeverity, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
+    EnqueueDelivery, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_LIST_COMMANDS,
+    HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SELECT,
+    HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, HostCallback as _, HostCommandInfo,
+    HostEnqueuePromptParams, HostEnqueuePromptResult, HostListCommandsResult, HostListPeersResult,
+    HostSelectResult, HostSendMessageResult, PluginNoticeSeverity, RPC_INVALID_PARAMS,
+    RPC_METHOD_NOT_FOUND,
 };
 use ox_core::subagent::AgentSpawner;
 use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
@@ -982,6 +984,82 @@ async fn daemon_notice_forwarder_routes_targeted_session_id_and_clears_on_discon
     host.shutdown_all().await;
     _ = conn_task_a.await;
     _ = conn_task_b.await;
+}
+
+#[tokio::test]
+async fn workspace_callback_handles_host_select_and_list_commands_default_and_registered() {
+    let dir = TempDir::new().expect("create temp dir");
+    let cb = test_callback(dir.path());
+
+    // Without UI handlers, host/select returns unsupported and host/list_commands returns empty.
+    let select_reply = cb
+        .handle_request(
+            HOST_METHOD_SELECT,
+            json!({
+                "title": "Pick",
+                "items": [{ "id": "a", "label": "Alpha" }]
+            }),
+        )
+        .await
+        .expect("headless host/select should reply cleanly");
+    assert_eq!(
+        select_reply,
+        json!({ "cancelled": true, "unsupported": true })
+    );
+
+    let list_reply = cb
+        .handle_request(HOST_METHOD_LIST_COMMANDS, json!({}))
+        .await
+        .expect("headless host/list_commands should reply cleanly");
+    assert_eq!(list_reply, json!({ "commands": [] }));
+
+    // With handlers registered, both methods forward cleanly.
+    cb.set_select_handler(Some(Arc::new(|params, _| {
+        Box::pin(async move {
+            Ok(HostSelectResult {
+                selected_id: params.items.first().map(|item| item.id.clone()),
+                custom_value: None,
+                cancelled: false,
+                unsupported: false,
+            })
+        })
+    })));
+    cb.set_list_commands_handler(Some(Arc::new(|_| {
+        Box::pin(async {
+            Ok(HostListCommandsResult {
+                commands: vec![HostCommandInfo {
+                    name: "compact".into(),
+                    description: "Compact".into(),
+                    usage: None,
+                    requires_args: false,
+                    source: "built_in".into(),
+                    aliases: Vec::new(),
+                }],
+                actions: Vec::new(),
+            })
+        })
+    })));
+
+    let wired_select = cb
+        .handle_request(
+            HOST_METHOD_SELECT,
+            json!({
+                "title": "Pick",
+                "items": [{ "id": "cmd:compact", "label": "/compact" }]
+            }),
+        )
+        .await
+        .expect("wired host/select");
+    assert_eq!(
+        wired_select,
+        json!({ "selected_id": "cmd:compact", "cancelled": false })
+    );
+
+    let wired_list = cb
+        .handle_request(HOST_METHOD_LIST_COMMANDS, json!({}))
+        .await
+        .expect("wired host/list_commands");
+    assert_eq!(wired_list["commands"][0]["name"], json!("compact"));
 }
 
 fn dummy_session_context(workdir: &std::path::Path) -> SessionContextUpdate {

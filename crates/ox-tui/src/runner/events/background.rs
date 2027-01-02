@@ -40,6 +40,7 @@ pub(in crate::runner) async fn handle_background_event<B: Backend, H: RunnerHost
                 &mut state.active_turn,
                 &mut state.active_idle_compact,
                 host,
+                &state.background_tx,
             )
             .await;
             if applied_view && state.plugin_view_resize_deadline.is_none() {
@@ -228,6 +229,7 @@ pub(in crate::runner) fn flush_plugin_view_resize_debounce<B: Backend, H: Runner
             args,
             viewport: terminal_size,
             resize_generation: Some(generation),
+            recursion_depth: 0,
         },
     );
 }

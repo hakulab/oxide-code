@@ -226,7 +226,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     );
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Palette { list, .. }) if list.selected == 1
+        Some(Overlay::Select { list, .. }) if list.selected == 1
     ));
     assert_eq!(
         app.handle_mouse(wheel(
@@ -238,7 +238,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     );
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Palette { list, .. }) if list.selected == 0
+        Some(Overlay::Select { list, .. }) if list.selected == 0
     ));
 
     type_text(&mut app, "clear-screen");

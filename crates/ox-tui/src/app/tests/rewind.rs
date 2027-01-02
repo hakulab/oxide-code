@@ -784,8 +784,8 @@ fn rewind_conflict_overlay_dispatches_skip_overwrite_and_cancel() {
             ..
         }) => {
             assert!(title.contains("2 files"));
-            assert!(list.items[0].contains("no files will be restored"));
-            assert!(list.items[1].contains("overwrite or delete"));
+            assert!(list.items[0].label.contains("no files will be restored"));
+            assert!(list.items[1].label.contains("overwrite or delete"));
             assert!(
                 details
                     .iter()

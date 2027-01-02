@@ -270,6 +270,7 @@ pub(super) struct DaemonPluginCommandRequest {
     pub(super) render: Option<Value>,
     pub(super) viewport: (u16, u16),
     pub(super) resize_generation: Option<u64>,
+    pub(super) recursion_depth: u8,
 }
 
 pub(super) trait RunnerHost<B: Backend> {

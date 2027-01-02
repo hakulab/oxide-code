@@ -14,7 +14,7 @@ use ox_core::plugin::{
 use ox_protocol::plugin::PluginServiceState;
 use tokio::sync::mpsc;
 
-use super::types::{PendingSubmit, PluginLoadKind, PluginRestartStatus};
+use super::types::{PendingPluginUiRequest, PendingSubmit, PluginLoadKind, PluginRestartStatus};
 use super::{App, DebugOpaque, first_line_compact};
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
 use crate::runner::PluginReloader;
@@ -57,6 +57,15 @@ impl App {
     }
 
     #[must_use]
+    pub fn with_plugin_ui_receiver(
+        mut self,
+        rx: mpsc::UnboundedReceiver<PendingPluginUiRequest>,
+    ) -> Self {
+        self.plugins.ui_rx = Some(rx);
+        self
+    }
+
+    #[must_use]
     pub fn with_plugin_lifecycle_receiver(
         mut self,
         rx: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
@@ -87,6 +96,12 @@ impl App {
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<(String, PluginHint)>> {
         self.plugins.hint_rx.take()
+    }
+
+    pub(crate) fn take_plugin_ui_receiver(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<PendingPluginUiRequest>> {
+        self.plugins.ui_rx.take()
     }
 
     pub fn take_plugin_lifecycle_receiver(

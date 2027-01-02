@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use self::lists::{
     InputOverlayView, ListView, help_detail_lines, render_help_overlay, render_input_overlay,
-    render_palette_overlay, render_select_overlay, searchable_list_height,
+    render_select_overlay, searchable_list_height,
 };
 use self::prompts::{
     PreparedConfirm, PreparedPermission, confirm_button_rows, confirm_message_lines,
@@ -30,7 +30,7 @@ use super::primitives::{ScrollSummary, bordered_block};
 use crate::app::{App, TopScrollState};
 use crate::input::dismiss::DismissPolicy;
 use crate::input::inspector::InspectorState;
-use crate::input::overlay::{FilterableList, HelpEntry, Overlay, PaletteEntry, PermissionChoice};
+use crate::input::overlay::{FilterableList, HelpEntry, Overlay, PermissionChoice, SelectItem};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::RenderCtx;
@@ -63,21 +63,17 @@ enum PreparedOverlayKind<'a> {
         query: &'a str,
         cursor: usize,
         selected: usize,
-        items: Vec<&'a str>,
+        items: Vec<&'a SelectItem>,
         details: &'a [String],
         filterable: bool,
+        allow_custom: bool,
+        structured: bool,
+        placeholder: Option<&'a str>,
         extra_hint: Option<&'static str>,
     },
     Confirm(PreparedConfirm<'a>),
     Permission(PreparedPermission<'a>),
     Input(InputOverlayView<'a>),
-    Palette {
-        title: &'a str,
-        query: &'a str,
-        cursor: usize,
-        selected: usize,
-        items: Vec<&'a PaletteEntry>,
-    },
     Help {
         title: &'a str,
         query: &'a str,
@@ -111,6 +107,9 @@ impl PreparedOverlay<'_> {
                 items,
                 details,
                 filterable,
+                allow_custom,
+                structured,
+                placeholder,
                 extra_hint,
             } => {
                 let view = ListView {
@@ -122,7 +121,18 @@ impl PreparedOverlay<'_> {
                     details,
                     filterable,
                 };
-                render_select_overlay(view, extra_hint, ctx, chrome, frame, area, hits);
+                render_select_overlay(
+                    view,
+                    placeholder,
+                    allow_custom,
+                    structured,
+                    extra_hint,
+                    ctx,
+                    chrome,
+                    frame,
+                    area,
+                    hits,
+                );
             }
 
             PreparedOverlayKind::Confirm(confirm) => {
@@ -135,25 +145,6 @@ impl PreparedOverlay<'_> {
 
             PreparedOverlayKind::Input(view) => {
                 render_input_overlay(view, ctx, chrome, frame, area, hits);
-            }
-
-            PreparedOverlayKind::Palette {
-                title,
-                query,
-                cursor,
-                selected,
-                items,
-            } => {
-                let view = ListView {
-                    title,
-                    query,
-                    cursor,
-                    selected,
-                    items: &items,
-                    details: &[],
-                    filterable: true,
-                };
-                render_palette_overlay(view, ctx, chrome, frame, area, hits);
             }
 
             PreparedOverlayKind::Help {
@@ -217,13 +208,17 @@ pub(super) fn prepare_overlay<'a>(
             list,
             details,
             filterable,
+            allow_custom,
+            placeholder,
         } => prepare_select_overlay(
             prep,
             title,
             list,
-            overlay.filtered_items(),
+            overlay.filtered_select_items(),
             details,
             *filterable,
+            *allow_custom,
+            placeholder.as_deref(),
         ),
 
         Overlay::Input {
@@ -238,10 +233,6 @@ pub(super) fn prepare_overlay<'a>(
                 cursor: *cursor,
             }),
         ),
-
-        Overlay::Palette { title, list } => {
-            prepare_palette_overlay(prep, title, list, overlay.filtered_palette_entries())
-        }
 
         Overlay::Help { title, list, .. } => {
             prepare_help_overlay(prep, title, list, overlay.filtered_help_entries())
@@ -298,15 +289,22 @@ pub(super) fn prepare_overlay<'a>(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows select overlay state slices into PreparedOverlayKind without extra wrapper allocation"
+)]
 fn prepare_select_overlay<'a>(
     prep: OverlayPrepareCtx<'_>,
     title: &'a str,
-    list: &'a FilterableList<String>,
-    items: Vec<&'a str>,
+    list: &'a FilterableList<SelectItem>,
+    items: Vec<&'a SelectItem>,
     details: &'a [String],
     filterable: bool,
+    allow_custom: bool,
+    placeholder: Option<&'a str>,
 ) -> (u16, PreparedOverlayKind<'a>) {
     let height = searchable_list_height(items.len(), details.len(), filterable, prep.max_height);
+    let structured = list.items.iter().any(SelectItem::is_structured);
     (
         height,
         PreparedOverlayKind::Select {
@@ -317,26 +315,10 @@ fn prepare_select_overlay<'a>(
             items,
             details,
             filterable,
+            allow_custom,
+            structured,
+            placeholder,
             extra_hint: prep.app.is_reverse_search_overlay().then_some("Tab scope"),
-        },
-    )
-}
-
-fn prepare_palette_overlay<'a>(
-    prep: OverlayPrepareCtx<'_>,
-    title: &'a str,
-    list: &'a FilterableList<PaletteEntry>,
-    items: Vec<&'a PaletteEntry>,
-) -> (u16, PreparedOverlayKind<'a>) {
-    let height = searchable_list_height(items.len(), 0, true, prep.max_height);
-    (
-        height,
-        PreparedOverlayKind::Palette {
-            title,
-            query: &list.query,
-            cursor: list.cursor,
-            selected: list.selected,
-            items,
         },
     )
 }

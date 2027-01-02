@@ -15,13 +15,15 @@ use ox_core::session::{
     ConflictPolicy, FileRestorePlan, ForkPoint, SessionArchiveFilter, SessionEpoch, SessionSummary,
 };
 use ox_protocol::display::ToolDisplay;
+use ox_protocol::plugin::{HostListCommandsResult, HostSelectParams, HostSelectResult};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
+use tokio::sync::oneshot;
 
 use super::state::{ExpandState, ScrollState, TopScrollState};
 use crate::diff::DiffScope;
 use crate::input::keymap::{CommandId, KeyChord};
-use crate::input::overlay::Overlay;
+use crate::input::overlay::{Overlay, PaletteTarget};
 use crate::notices::NoticeSeverity;
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
@@ -877,9 +879,31 @@ pub(super) struct ThemeRestore {
     pub(super) tui_config: TuiConfig,
 }
 
-#[derive(Debug, Clone)]
+/// Interactive UI request forwarded from a plugin host callback (`host/select`,
+/// `host/list_commands`) to the TUI event loop.
+#[derive(Debug)]
+pub enum PendingPluginUiRequest {
+    /// Present an inline single-choice picker overlay and reply with the user's selection.
+    Select {
+        params: HostSelectParams,
+        reply_tx: oneshot::Sender<HostSelectResult>,
+    },
+    /// Return the live slash-command and keymap-action catalog.
+    ListCommands {
+        reply_tx: oneshot::Sender<HostListCommandsResult>,
+    },
+}
+
+#[derive(Debug)]
 pub(super) enum OverlayKind {
     Generic,
+    Palette {
+        targets: Vec<PaletteTarget>,
+    },
+    HostSelect {
+        item_ids: Vec<String>,
+        reply_tx: oneshot::Sender<HostSelectResult>,
+    },
     ReverseSearch {
         raw_entries: Vec<String>,
         all_projects: bool,
@@ -927,7 +951,7 @@ pub(super) enum OverlayKind {
     ContextBreakdown,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct ActiveOverlay {
     pub(super) overlay: Overlay,
     pub(super) kind: OverlayKind,

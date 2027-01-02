@@ -83,9 +83,11 @@ Request:
         "host/emit_hint",
         "host/enqueue_prompt",
         "host/invoke_tool",
+        "host/list_commands",
         "host/list_peers",
         "host/log",
         "host/notice",
+        "host/select",
         "host/send_message",
         "host/standing_state"
       ]
@@ -307,7 +309,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 
 While handling an in-flight host request or asynchronously after `initialize`, a plugin may send JSON-RPC requests or notifications back to the host on stdout.
 
-The host writes each callback response (`result` or `error`) to plugin stdin while continuing to await the original response. Unhandled methods return `-32601` (`method not found`), malformed parameters return `-32602` (`invalid params`), and notifications (no `id`) receive no reply.
+The host writes each callback response (`result` or `error`) to plugin stdin while continuing to await the original response. Unhandled methods return `-32601` (`method not found`), malformed parameters return `-32602` (`invalid params`), and notifications (no `id`) receive no reply. While an interactive callback (`host/select` or `host/ask_permission`) awaits human input, the host pauses the active request timeout clock and resumes it once the callback returns.
 
 Standardized `host/*` callback methods (see [Plugin Callbacks] for full request and response schemas):
 
@@ -323,6 +325,8 @@ Standardized `host/*` callback methods (see [Plugin Callbacks] for full request 
 | [`host/standing_state`][host-standing-state] | Report active standing hook count to keep daemons and workspaces alive                               |
 | [`host/notice`][host-notice]                 | Update or clear a keyed plugin status notice                                                         |
 | [`host/enqueue_prompt`][host-enqueue-prompt] | Enqueue a prompt into a live or persisted session (waking idle, hydrating stopped, or steering busy) |
+| [`host/select`][host-select]                 | Present an interactive single-choice picker overlay in TUI hosts                                     |
+| [`host/list_commands`][host-list-commands]   | Query the live catalog of registered slash commands and keymap actions                               |
 | [`task/started`][task-started]               | Notify the host that a plugin background task has started                                            |
 | [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task                                     |
 | [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated                                         |
@@ -393,9 +397,11 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [host-emit-hint]: callbacks.md#hostemit_hint
 [host-enqueue-prompt]: callbacks.md#hostenqueue_prompt
 [host-invoke-tool]: callbacks.md#hostinvoke_tool
+[host-list-commands]: callbacks.md#hostlist_commands
 [host-list-peers]: callbacks.md#hostlist_peers
 [host-log]: callbacks.md#hostlog
 [host-notice]: callbacks.md#hostnotice
+[host-select]: callbacks.md#hostselect
 [host-send-message]: callbacks.md#hostsend_message
 [host-standing-state]: callbacks.md#hoststanding_state
 [Permissions]: ../core/permissions.md#session-modes

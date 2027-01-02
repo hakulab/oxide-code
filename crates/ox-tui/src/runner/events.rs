@@ -67,7 +67,7 @@ where
     B::Error: Send + Sync + 'static,
     H: RunnerHost<B>,
 {
-    if app.expire_transients(app.task_clock_now()) {
+    if app.expire_transients(app.task_clock_now()) || app.prune_cancelled_host_select() {
         state.redraw.needs_redraw = true;
     }
     if state

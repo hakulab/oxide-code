@@ -40,7 +40,7 @@ Declare tools with JSON Schema `input_schema` entries in the manifest's `tools` 
 
 Declare slash commands in the manifest's `commands` array (with optional `default_keybinding`) or serve them dynamically via [`command/list`][proto-command-list].
 
-- Use [`command/invoke`][proto-command-invoke] to receive the raw argument string alongside runtime `context` and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
+- Use [`command/invoke`][proto-command-invoke] to receive the raw argument string alongside runtime `context` and return `{ content, description, mode, view? }` (see [`command/invoke`][proto-command-invoke] for supported `mode` values).
 - Return an optional `view` payload of ANSI SGR lines (multi-tab `tabs` or single-tab `{ title?, lines }`) to open the fullscreen interactive shell with tabs, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views].
 - Plugins that persist telemetry or local state subscribe to lifecycle hooks (`TurnEnd`, `PostToolUse`) and manage their own storage under `$XDG_STATE_HOME/ox/` or a path configured in `[[plugins]].config`.
 
