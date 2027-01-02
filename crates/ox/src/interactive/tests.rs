@@ -2302,13 +2302,6 @@ async fn workspace_doctor_runner_collects_checks_from_shared_doctor_module() {
         "{:?}",
         hooks_check.details
     );
-
-    let guard_check = report
-        .checks
-        .iter()
-        .find(|c| c.name == "guard")
-        .expect("expected guard check");
-    assert_eq!(guard_check.status, DoctorCheckStatus::Pass);
 }
 
 #[test]

@@ -18,16 +18,16 @@ use crate::plugin::{
     HostNoticeParams, HostSendMessageParams, HostSendMessageResult, HostStandingStateParams,
     InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
     PermissionDecision, PermissionHookStage, PluginCapabilities, PluginCommand, PluginCommandArg,
-    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
-    PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity,
-    PluginServiceState, PluginServiceStatus, PromptSection, PromptSectionsParams,
-    PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ProviderWireHints,
-    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow,
-    TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState,
-    TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams,
-    ToolCallResult, ToolDefinition, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
-    negotiate_protocol,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig,
+    PluginDiagnostic, PluginDiagnosticStatus, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PluginNoticeSeverity, PluginServiceState, PluginServiceStatus, PromptSection,
+    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
+    ProviderWireHints, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
+    ServiceRestartResult, SessionContextSnapshot, SessionMode, StatsSummaryParams,
+    StatsSummaryResult, StatsWindow, TaskCancelParams, TaskCancelResult, TaskDetachParams,
+    TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource,
+    WireContentBlock, WireMessage, WireRole, negotiate_protocol,
 };
 use crate::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use crate::tui::{
@@ -249,6 +249,8 @@ fn insert_plugin_schemas(schemas: &mut BTreeMap<String, Value>) {
     insert_schema::<PluginCommandOutput>(schemas, "PluginCommandOutput");
     insert_schema::<PluginCommandOutputMode>(schemas, "PluginCommandOutputMode");
     insert_schema::<PluginConfig>(schemas, "PluginConfig");
+    insert_schema::<PluginDiagnostic>(schemas, "PluginDiagnostic");
+    insert_schema::<PluginDiagnosticStatus>(schemas, "PluginDiagnosticStatus");
     insert_schema::<PluginHint>(schemas, "PluginHint");
     insert_schema::<PluginHookResult>(schemas, "PluginHookResult");
     insert_schema::<PluginHookSubscription>(schemas, "PluginHookSubscription");

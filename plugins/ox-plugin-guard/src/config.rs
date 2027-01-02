@@ -7,8 +7,8 @@ use std::sync::LazyLock;
 use anyhow::{Context as _, Result, bail};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use ox_protocol::plugin::{
-    HookErrorPolicy, HookEvent, PermissionHookStage, PluginHookSubscription, ReasoningEffort,
-    SessionMode,
+    HookErrorPolicy, HookEvent, PermissionHookStage, PluginDiagnostic, PluginDiagnosticStatus,
+    PluginHookSubscription, ReasoningEffort, SessionMode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,14 @@ impl GuardErrorPolicy {
         match self {
             Self::Block => HookErrorPolicy::Block,
             Self::Allow | Self::Ask => HookErrorPolicy::Allow,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Block => "block",
+            Self::Ask => "ask",
         }
     }
 }
@@ -570,6 +578,15 @@ pub enum GuardKind {
     Agent,
 }
 
+impl GuardKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Agent => "agent",
+        }
+    }
+}
+
 /// Configuration layer that declared a [`GuardRule`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum RuleOrigin {
@@ -578,6 +595,15 @@ pub enum RuleOrigin {
     Global,
     /// Declared in a Layer 2 project overlay (`.ox/guard.toml`).
     ProjectOverlay,
+}
+
+impl RuleOrigin {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::ProjectOverlay => "overlay",
+        }
+    }
 }
 
 /// Declarative guard rule evaluated when a matching lifecycle hook fires.
@@ -750,6 +776,123 @@ impl CompiledGuardConfig {
     pub fn subscriptions(&self) -> Vec<PluginHookSubscription> {
         self.config.subscriptions()
     }
+
+    /// Builds a [`PluginDiagnostic`] summarizing the effective guard policy in evaluation order
+    /// along with any Layer 2 overlay warnings.
+    #[must_use]
+    pub fn policy_diagnostic(&self, warnings: &[String]) -> PluginDiagnostic {
+        let mut details = Vec::new();
+        let mut active_count = 0usize;
+        let mut disabled_count = 0usize;
+
+        let file_edits = self.config.file_edits.as_ref();
+        let fe_modes = file_edits.map_or_else(
+            || format_session_modes(&FileEditsConfig::default().effective_session_modes()),
+            |cfg| format_session_modes(&cfg.effective_session_modes()),
+        );
+        if let Some(cfg) = file_edits
+            && cfg.is_enabled()
+        {
+            let allow = cfg.effective_allow_paths().len();
+            let ask = cfg.effective_ask_paths().len();
+            let deny = cfg.effective_deny_paths().len();
+            details.push(format!(
+                "[active] file-edits (PermissionRequest [edit, write], modes: {fe_modes}): allow {allow}, ask {ask}, deny {deny}"
+            ));
+            active_count += 1;
+        } else {
+            details.push(format!(
+                "[disabled] file-edits (PermissionRequest [edit, write], modes: {fe_modes}): disabled"
+            ));
+            disabled_count += 1;
+        }
+
+        for (idx, rule) in self.config.rules.iter().enumerate() {
+            let label = rule.label(idx);
+            let event = rule.event;
+            let matchers = format_matchers(&rule.matchers);
+            let modes = format_session_modes(&rule.session_modes);
+            let kind = rule.kind.label();
+            let on_error = rule.on_error.label();
+            let origin = rule.origin.label();
+            details.push(format!(
+                "[active] {label} ({event:?} [{matchers}], modes: {modes}): llm-{kind} (on_error: {on_error}) [{origin}]"
+            ));
+            active_count += 1;
+        }
+
+        if let Some(auto) = self.config.auto_classifier.as_ref()
+            && auto.is_enabled()
+        {
+            let on_error = auto.on_error.unwrap_or(GuardErrorPolicy::Ask).label();
+            details.push(format!(
+                "[active] auto-classifier (PermissionRequest [*], modes: auto): llm-classifier (on_error: {on_error})"
+            ));
+            active_count += 1;
+        } else {
+            details.push(
+                "[disabled] auto-classifier (PermissionRequest [*], modes: auto): disabled"
+                    .to_owned(),
+            );
+            disabled_count += 1;
+        }
+
+        for warning in warnings {
+            details.push(format!("[warn] {warning}"));
+        }
+
+        let status = if warnings.is_empty() {
+            PluginDiagnosticStatus::Pass
+        } else {
+            PluginDiagnosticStatus::Warn
+        };
+
+        let mut summary_parts = vec![format!("{active_count} active guard rule(s)")];
+        if disabled_count > 0 {
+            summary_parts.push(format!("{disabled_count} disabled"));
+        }
+        let mut summary = summary_parts.join(", ");
+        if !warnings.is_empty() {
+            let warning_count = warnings.len();
+            summary = format!("{summary} ({warning_count} warning(s))");
+        }
+
+        PluginDiagnostic {
+            name: "policy".to_owned(),
+            status,
+            summary,
+            details,
+        }
+    }
+}
+
+fn format_matchers(raw: &[String]) -> String {
+    if raw.is_empty() || raw.iter().any(|matcher| matcher == "*") {
+        return "*".to_owned();
+    }
+    let mut normalized = raw.to_vec();
+    normalized.sort();
+    normalized.dedup();
+    normalized.join(", ")
+}
+
+fn format_session_modes(raw: &[SessionMode]) -> String {
+    if raw.is_empty() {
+        return "all".to_owned();
+    }
+    let mut modes = raw.to_vec();
+    modes.sort_by_key(|mode| match mode {
+        SessionMode::Auto => 0,
+        SessionMode::Plan => 1,
+        SessionMode::Manual => 2,
+        SessionMode::Yolo => 3,
+    });
+    modes.dedup();
+    modes
+        .into_iter()
+        .map(SessionMode::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Top-level configuration loaded from `guard.toml` or `[[plugins]].config`.

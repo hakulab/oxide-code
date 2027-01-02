@@ -13,9 +13,9 @@ use super::{
     HostCompleteParams, HostEnqueuePromptParams, HostInvokeToolParams, HostListPeersParams,
     HostLogLevel, HostLogParams, HostNoticeParams, HostRequest, HostSendMessageParams,
     HostStandingStateParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginConfig,
-    PluginHint, PluginNoticeSeverity, PluginServiceState, ProviderWireHints, ReasoningEffort,
-    ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams,
-    WireContentBlock, WireMessage, WireRole,
+    PluginDiagnostic, PluginDiagnosticStatus, PluginHint, PluginManifest, PluginNoticeSeverity,
+    PluginServiceState, ProviderWireHints, ReasoningEffort, ReconciledSessionContext,
+    SessionContextSnapshot, SessionMode, ToolCallParams, WireContentBlock, WireMessage, WireRole,
 };
 
 #[test]
@@ -269,6 +269,47 @@ fn plugin_service_state_deserializes_unrecognized_variants_as_unknown() {
     let parsed: PluginServiceState =
         serde_json::from_value(json!("warming_up")).expect("deserialize unknown state");
     assert_eq!(parsed, PluginServiceState::Unknown);
+}
+
+#[test]
+fn plugin_diagnostic_status_and_manifest_wire_compatibility() {
+    let parsed_status: PluginDiagnosticStatus =
+        serde_json::from_value(json!("degraded")).expect("deserialize unknown status");
+    assert_eq!(parsed_status, PluginDiagnosticStatus::Unknown);
+
+    let tolerant: PluginDiagnostic = serde_json::from_value(json!({
+        "name": "policy",
+        "status": "pass",
+        "summary": "2 active guard rule(s)",
+        "_future_field": { "extra": true }
+    }))
+    .expect("PluginDiagnostic must ignore unknown fields");
+    assert_eq!(
+        tolerant,
+        PluginDiagnostic {
+            name: "policy".to_owned(),
+            status: PluginDiagnosticStatus::Pass,
+            summary: "2 active guard rule(s)".to_owned(),
+            details: Vec::new(),
+        }
+    );
+
+    let empty_manifest = PluginManifest::new("demo", "0.1.0");
+    let empty_json = serde_json::to_value(&empty_manifest).expect("serialize empty manifest");
+    assert!(
+        empty_json.get("diagnostics").is_none(),
+        "empty diagnostics must be omitted from PluginManifest JSON: {empty_json}"
+    );
+
+    let populated_manifest = PluginManifest {
+        diagnostics: vec![tolerant],
+        ..empty_manifest
+    };
+    let populated_json =
+        serde_json::to_value(&populated_manifest).expect("serialize populated manifest");
+    assert_eq!(populated_json["diagnostics"][0]["name"], "policy");
+    assert_eq!(populated_json["diagnostics"][0]["status"], "pass");
+    assert!(populated_json["diagnostics"][0].get("details").is_none());
 }
 
 #[test]

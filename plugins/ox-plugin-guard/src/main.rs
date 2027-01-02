@@ -25,17 +25,23 @@ struct Cli {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let base = GuardConfig::from_override_files(&cli.config)?;
-    let overlays = cli
-        .overlay
-        .iter()
-        .map(|path| {
-            let cfg = GuardConfig::from_file(path)?;
-            for warning in cfg.overlay_warnings(path) {
-                eprintln!("{warning}");
-            }
-            Ok(cfg)
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut overlays = Vec::with_capacity(cli.overlay.len());
+    let mut overlay_warnings = Vec::new();
+    for path in &cli.overlay {
+        let cfg = GuardConfig::from_file(path)?;
+        for warning in cfg.overlay_warnings(path) {
+            eprintln!("{warning}");
+            overlay_warnings.push(warning);
+        }
+        overlays.push(cfg);
+    }
 
-    serve_with_overlays(tokio::io::stdin(), tokio::io::stdout(), base, overlays).await
+    serve_with_overlays(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        base,
+        overlays,
+        overlay_warnings,
+    )
+    .await
 }

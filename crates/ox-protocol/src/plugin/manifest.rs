@@ -216,6 +216,37 @@ pub struct ServiceRestartResult {
     pub manifest: Option<PluginManifest>,
 }
 
+/// Outcome severity for a plugin-reported diagnostic check in [`PluginManifest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDiagnosticStatus {
+    /// Diagnostic check passed with no issues.
+    Pass,
+    /// Diagnostic check completed with non-fatal warnings.
+    Warn,
+    /// Diagnostic check failed and requires attention.
+    Fail,
+    /// Unrecognized diagnostic status emitted by a newer plugin.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Single diagnostic check reported by a plugin in its [`PluginManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PluginDiagnostic {
+    /// Stable diagnostic identifier within the plugin (for example `policy`).
+    pub name: String,
+    /// Outcome severity of the diagnostic check.
+    pub status: PluginDiagnosticStatus,
+    /// One-line summary of the diagnostic outcome.
+    pub summary: String,
+    /// Supporting detail lines (paths, rules, or warnings).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+}
+
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -258,6 +289,9 @@ pub struct PluginManifest {
     /// Status of sub-services managed by this plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<PluginServiceStatus>,
+    /// Diagnostic checks reported by this plugin (surfaced by `ox doctor`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<PluginDiagnostic>,
 }
 
 impl PluginManifest {
@@ -279,6 +313,7 @@ impl PluginManifest {
             hints: Vec::new(),
             compaction: false,
             services: Vec::new(),
+            diagnostics: Vec::new(),
         }
     }
 }

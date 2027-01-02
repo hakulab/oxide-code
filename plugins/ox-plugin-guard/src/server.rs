@@ -54,11 +54,12 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_with_overlays(reader, writer, initial_config, Vec::new()).await
+    serve_with_overlays(reader, writer, initial_config, Vec::new(), Vec::new()).await
 }
 
-/// Serves NDJSON-RPC 2.0 plugin requests with a Layer 0 / 1 `base_config` and separate Layer 2
-/// non-weakening `overlay_configs`.
+/// Serves NDJSON-RPC 2.0 plugin requests with a Layer 0 / 1 `base_config`, separate Layer 2
+/// non-weakening `overlay_configs`, and any startup `overlay_warnings` surfaced in manifest
+/// diagnostics.
 ///
 /// Inline `config` received on `initialize` merges onto `base_config` with override semantics
 /// (Layer 1) and then re-applies `overlay_configs` with non-weakening semantics (Layer 2).
@@ -67,6 +68,7 @@ pub async fn serve_with_overlays<R, W>(
     writer: W,
     base_config: GuardConfig,
     overlay_configs: Vec<GuardConfig>,
+    overlay_warnings: Vec<String>,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -77,6 +79,7 @@ where
         writer,
         base_config,
         overlay_configs,
+        overlay_warnings,
         RuleCircuitBreaker::default(),
     )
     .await
@@ -87,6 +90,7 @@ pub(crate) async fn serve_with_circuit_breaker<R, W>(
     writer: W,
     startup_base: GuardConfig,
     overlay_configs: Vec<GuardConfig>,
+    overlay_warnings: Vec<String>,
     circuit_breaker: RuleCircuitBreaker,
 ) -> Result<()>
 where
@@ -112,6 +116,7 @@ where
                     params,
                     &startup_base,
                     &overlay_configs,
+                    &overlay_warnings,
                     &mut active_config,
                     &mut circuit_breaker,
                 ) {
@@ -155,6 +160,7 @@ fn handle_initialize(
     params: Value,
     startup_base: &GuardConfig,
     overlay_configs: &[GuardConfig],
+    overlay_warnings: &[String],
     active_config: &mut Arc<CompiledGuardConfig>,
     circuit_breaker: &mut Arc<Mutex<RuleCircuitBreaker>>,
 ) -> std::result::Result<PluginManifest, RpcError> {
@@ -181,6 +187,7 @@ fn handle_initialize(
             ..PluginCapabilities::default()
         },
         hooks: active_config.subscriptions(),
+        diagnostics: vec![active_config.policy_diagnostic(overlay_warnings)],
         ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
     })
 }
