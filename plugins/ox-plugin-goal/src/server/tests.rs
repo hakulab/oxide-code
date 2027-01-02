@@ -1,9 +1,7 @@
 use std::time::Duration;
 
-use ox_jsonrpc::{
-    INVALID_PARAMS, Notification, ParsedFrame, REQUEST_CANCELLED, Request, Response, RpcError,
-    parse_frame, read_line, write_message,
-};
+use ox_jsonrpc::testing::DuplexRpcClient;
+use ox_jsonrpc::{INVALID_PARAMS, ParsedFrame, REQUEST_CANCELLED, Request, Response, RpcError};
 use ox_protocol::plugin::{
     CommandInvokeParams, CommandListResult, EnqueueDelivery, HOST_METHOD_COMPLETE,
     HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE,
@@ -15,17 +13,14 @@ use ox_protocol::plugin::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{BufReader, DuplexStream, duplex};
 
 use super::{GoalServerOptions, MAX_CONSECUTIVE_VERIFIER_ERRORS, serve};
 use crate::config::{CompletenessGateConfig, GoalConfig};
 use crate::state::{GoalBudgetOverrides, GoalState, GoalStatus, GoalStore, now_epoch_ms};
 
 struct TestHarness {
-    writer: DuplexStream,
-    reader: BufReader<DuplexStream>,
+    rpc: DuplexRpcClient,
     server: tokio::task::JoinHandle<anyhow::Result<()>>,
-    next_id: u64,
     notices: Vec<HostNoticeParams>,
     standing_states: Vec<HostStandingStateParams>,
     logs: Vec<Value>,
@@ -35,15 +30,12 @@ struct TestHarness {
 
 impl TestHarness {
     fn from_parts(
-        writer: DuplexStream,
-        reader: DuplexStream,
+        rpc: DuplexRpcClient,
         server: tokio::task::JoinHandle<anyhow::Result<()>>,
     ) -> Self {
         Self {
-            writer,
-            reader: BufReader::new(reader),
+            rpc: rpc.with_timeout(Duration::from_secs(30)),
             server,
-            next_id: 1,
             notices: Vec::new(),
             standing_states: Vec::new(),
             logs: Vec::new(),
@@ -60,17 +52,15 @@ impl TestHarness {
     }
 
     fn spawn_serve(config: GoalConfig) -> Self {
-        let (client_tx, server_rx) = duplex(64 * 1024);
-        let (server_tx, client_rx) = duplex(64 * 1024);
+        let (rpc, server_rx, server_tx) = DuplexRpcClient::pair();
         let server = tokio::spawn(async move {
             serve(server_rx, server_tx, GoalServerOptions::new(config)).await
         });
-        Self::from_parts(client_tx, client_rx, server)
+        Self::from_parts(rpc, server)
     }
 
     fn spawn_with_overlays(base: GoalConfig, overlays: Vec<GoalConfig>) -> Self {
-        let (client_tx, server_rx) = duplex(64 * 1024);
-        let (server_tx, client_rx) = duplex(64 * 1024);
+        let (rpc, server_rx, server_tx) = DuplexRpcClient::pair();
         let server = tokio::spawn(async move {
             serve(
                 server_rx,
@@ -79,24 +69,20 @@ impl TestHarness {
             )
             .await
         });
-        Self::from_parts(client_tx, client_rx, server)
+        Self::from_parts(rpc, server)
     }
 
     async fn send_request(&mut self, method: &str, params: Value) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        let req = Request::new(id, method, params);
-        write_message(&mut self.writer, &req)
+        self.rpc
+            .send_request(method, params)
             .await
-            .expect("write request");
-        id
+            .expect("write request")
+            .as_u64()
+            .expect("numeric request id")
     }
 
     async fn send_cancel(&mut self, id: u64) {
-        let notification = Notification::cancel_request(id);
-        write_message(&mut self.writer, &notification)
-            .await
-            .expect("write cancel");
+        self.rpc.send_cancel(id).await.expect("write cancel");
     }
 
     async fn call<T: serde::de::DeserializeOwned>(&mut self, method: &str, params: Value) -> T {
@@ -167,12 +153,7 @@ impl TestHarness {
         >,
     ) -> Response {
         loop {
-            let line = tokio::time::timeout(Duration::from_secs(30), read_line(&mut self.reader))
-                .await
-                .expect("timed out reading frame")
-                .expect("read line")
-                .expect("unexpected EOF");
-            match parse_frame(&line).expect("parse frame") {
+            match self.rpc.read_parsed_frame().await.expect("read frame") {
                 ParsedFrame::Response(resp) => {
                     if resp.id == json!(expected_id) {
                         return resp;
@@ -197,7 +178,8 @@ impl TestHarness {
                                 Ok(res) => Response::ok_serialize(req_id, &res),
                                 Err(msg) => Response::err(req_id, RpcError::internal_error(msg)),
                             };
-                            write_message(&mut self.writer, &resp)
+                            self.rpc
+                                .write_frame(&resp)
                                 .await
                                 .expect("write host/complete response");
                         }
@@ -212,7 +194,8 @@ impl TestHarness {
                                     Response::err(req_id, RpcError::internal_error(msg.clone()))
                                 }
                             };
-                            write_message(&mut self.writer, &resp)
+                            self.rpc
+                                .write_frame(&resp)
                                 .await
                                 .expect("write host/enqueue_prompt response");
                         }
@@ -243,12 +226,11 @@ impl TestHarness {
         }
     }
 
-    async fn shutdown(mut self) {
-        let _: Value = self.call("shutdown", json!({})).await;
-        drop(self.writer);
-        self.server
+    async fn shutdown(self) {
+        _ = self
+            .rpc
+            .shutdown(self.server)
             .await
-            .expect("join server task")
             .expect("server exited cleanly");
     }
 }
@@ -1044,12 +1026,7 @@ async fn cancel_request_during_enqueue_prompt_preserves_active_goal_state() {
 
     let mut saw_outbound_cancel = false;
     let stop_resp = loop {
-        let line = tokio::time::timeout(Duration::from_secs(5), read_line(&mut harness.reader))
-            .await
-            .expect("timed out reading frame")
-            .expect("read line")
-            .expect("unexpected EOF");
-        match parse_frame(&line).expect("parse frame") {
+        match harness.rpc.read_parsed_frame().await.expect("read frame") {
             ParsedFrame::Response(resp) => {
                 assert_eq!(resp.id, json!(stop_id));
                 break resp;
@@ -1073,7 +1050,9 @@ async fn cancel_request_during_enqueue_prompt_preserves_active_goal_state() {
                                 stop_reason: Some("end_turn".to_owned()),
                             },
                         );
-                        write_message(&mut harness.writer, &reply)
+                        harness
+                            .rpc
+                            .write_frame(&reply)
                             .await
                             .expect("write host/complete response");
                     }

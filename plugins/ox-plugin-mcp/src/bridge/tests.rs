@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ox_jsonrpc::IncomingRequest;
+use ox_jsonrpc::testing::DuplexRpcClient;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -66,59 +66,43 @@ impl TestBridge {
 }
 
 struct TestStdioClient {
-    reader: BufReader<tokio::io::ReadHalf<DuplexStream>>,
-    writer: tokio::io::WriteHalf<DuplexStream>,
+    rpc: DuplexRpcClient,
     server_task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl TestStdioClient {
     fn spawn(config: McpConfig) -> Self {
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let (client_read, client_write) = tokio::io::split(client_io);
-        let (server_read, server_write) = tokio::io::split(server_io);
+        let (rpc, server_read, server_write) = DuplexRpcClient::pair();
         let server_task =
             tokio::spawn(async move { serve(server_read, server_write, config, None).await });
-        Self {
-            reader: BufReader::new(client_read),
-            writer: client_write,
-            server_task,
-        }
+        Self { rpc, server_task }
     }
 
     async fn send_line(&mut self, line: &str) {
-        self.writer
-            .write_all(format!("{line}\n").as_bytes())
+        self.rpc
+            .write_raw(format!("{line}\n").as_bytes())
             .await
             .expect("write stdio line");
-        self.writer.flush().await.expect("flush stdio line");
     }
 
     async fn send_json(&mut self, frame: &Value) {
-        self.send_line(&frame.to_string()).await;
+        self.rpc.write_frame(frame).await.expect("write stdio json");
     }
 
     async fn read_json(&mut self) -> Value {
-        let mut line = String::new();
-        let bytes = self
-            .reader
-            .read_line(&mut line)
+        self.rpc
+            .read_frame()
             .await
-            .expect("read stdio line");
-        assert!(bytes > 0, "unexpected EOF reading stdio JSON-RPC frame");
-        serde_json::from_str(line.trim()).expect("parse stdio JSON-RPC frame")
+            .expect("read stdio JSON-RPC frame")
     }
 
     async fn shutdown_and_join(mut self, id: u64) -> Value {
-        self.send_json(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "shutdown",
-            "params": {},
-        }))
-        .await;
+        self.rpc
+            .send_request_with_id(json!(id), "shutdown", json!({}))
+            .await
+            .expect("write shutdown");
         let resp = self.read_json().await;
-        drop(self.writer);
-        drop(self.reader);
+        drop(self.rpc);
         self.server_task
             .await
             .expect("join serve task")

@@ -1,15 +1,11 @@
-use std::time::Duration;
-
 use indoc::indoc;
-use ox_jsonrpc::{
-    Notification, REQUEST_CANCELLED, Request, Response, RpcError, read_line, write_message,
-};
+use ox_jsonrpc::testing::DuplexRpcClient;
+use ox_jsonrpc::{Notification, REQUEST_CANCELLED, Response, RpcError};
 use ox_protocol::plugin::{
     CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
     HostCompleteResult, PROTOCOL_VERSION, PluginManifest, WireContentBlock, WireMessage, WireRole,
 };
 use serde_json::{Value, json};
-use tokio::io::{BufReader, duplex};
 
 use super::serve;
 
@@ -98,67 +94,59 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
 
 #[tokio::test]
 async fn serve_propagates_host_complete_error() {
-    let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
+    let (mut rpc, server) = spawn_initialized_plugin(None).await;
 
     let params = sample_compaction_params(vec![user_text("Compact this")], "manual");
-    write_message(
-        &mut client_tx,
-        &Request::new(
-            4,
-            "compaction/compact",
-            serde_json::to_value(&params).expect("params should serialize"),
-        ),
+    rpc.send_request_with_id(
+        json!(4),
+        "compaction/compact",
+        serde_json::to_value(&params).expect("params should serialize"),
     )
     .await
     .expect("write error-path compaction should succeed");
 
-    let host_req: Request = read_json(&mut client_rx).await;
+    let host_req = rpc.read_request().await.expect("read host request");
     let host_err = Response::err(
         host_req.id.expect("host request should have id"),
         RpcError::internal_error("provider rate limited"),
     );
-    write_message(&mut client_tx, &host_err)
+    rpc.write_frame(&host_err)
         .await
         .expect("write host error should succeed");
 
-    let err_resp: Response = read_json(&mut client_rx).await;
+    let err_resp = rpc.read_response().await.expect("read error response");
     let rpc_err = err_resp.error.expect("host error should propagate");
     assert!(rpc_err.message.contains("provider rate limited"));
 
-    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+    let shutdown_resp = rpc.shutdown(server).await.expect("shutdown should succeed");
+    assert!(shutdown_resp.error.is_none());
 }
 
 #[tokio::test]
 async fn serve_cancels_in_flight_compaction_forwards_cancel_to_host_and_stays_healthy() {
-    let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
+    let (mut rpc, server) = spawn_initialized_plugin(None).await;
 
     let params = sample_compaction_params(vec![user_text("Slow compaction")], "manual");
-    write_message(
-        &mut client_tx,
-        &Request::new(
-            10,
-            "compaction/compact",
-            serde_json::to_value(&params).expect("params should serialize"),
-        ),
+    rpc.send_request_with_id(
+        json!(10),
+        "compaction/compact",
+        serde_json::to_value(&params).expect("params should serialize"),
     )
     .await
     .expect("write compaction request should succeed");
 
-    let host_req: Request = read_json(&mut client_rx).await;
+    let host_req = rpc.read_request().await.expect("read host request");
     assert_eq!(host_req.method, HOST_METHOD_COMPLETE);
     let host_req_id = host_req.id.expect("host request should have id");
 
-    write_message(
-        &mut client_tx,
-        &Notification::new("$/cancelRequest", json!({ "id": 10 })),
-    )
-    .await
-    .expect("write $/cancelRequest should succeed");
+    rpc.send_cancel(10)
+        .await
+        .expect("write $/cancelRequest should succeed");
 
     let mut saw_forwarded_cancel = false;
     let mut saw_cancelled_response = false;
     while !saw_forwarded_cancel || !saw_cancelled_response {
-        let frame: Value = read_json(&mut client_rx).await;
+        let frame = rpc.read_frame().await.expect("read frame");
         if frame.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
             let note: Notification =
                 serde_json::from_value(frame).expect("cancel notification should deserialize");
@@ -180,50 +168,44 @@ async fn serve_cancels_in_flight_compaction_forwards_cancel_to_host_and_stays_he
     }
 
     let follow_up_params = sample_compaction_params(vec![user_text("Follow-up turn")], "manual");
-    write_message(
-        &mut client_tx,
-        &Request::new(
-            11,
-            "compaction/compact",
-            serde_json::to_value(&follow_up_params).expect("follow-up params should serialize"),
-        ),
+    rpc.send_request_with_id(
+        json!(11),
+        "compaction/compact",
+        serde_json::to_value(&follow_up_params).expect("follow-up params should serialize"),
     )
     .await
     .expect("write follow-up compaction should succeed");
 
-    let follow_up_host_req: Request = read_json(&mut client_rx).await;
+    let follow_up_host_req = rpc
+        .read_request()
+        .await
+        .expect("read follow-up host request");
     assert_eq!(follow_up_host_req.method, HOST_METHOD_COMPLETE);
-    write_message(
-        &mut client_tx,
-        &Response::ok(
-            follow_up_host_req.id.expect("follow-up host id"),
-            serde_json::to_value(HostCompleteResult {
-                content: "## Goal\nRecovered cleanly.".to_owned(),
-                stop_reason: None,
-            })
-            .expect("follow-up result should serialize"),
-        ),
-    )
+    rpc.write_frame(&Response::ok(
+        follow_up_host_req.id.expect("follow-up host id"),
+        serde_json::to_value(HostCompleteResult {
+            content: "## Goal\nRecovered cleanly.".to_owned(),
+            stop_reason: None,
+        })
+        .expect("follow-up result should serialize"),
+    ))
     .await
     .expect("write follow-up host response should succeed");
 
-    let follow_up_resp: Response = read_json(&mut client_rx).await;
+    let follow_up_resp = rpc.read_response().await.expect("read follow-up response");
     assert_eq!(follow_up_resp.id, json!(11));
     let follow_up_result: CompactionRpcResult =
         serde_json::from_value(follow_up_resp.result.expect("follow-up should succeed"))
             .expect("follow-up result should deserialize");
     assert_eq!(follow_up_result.summary, "## Goal\nRecovered cleanly.");
 
-    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+    let shutdown_resp = rpc.shutdown(server).await.expect("shutdown should succeed");
+    assert!(shutdown_resp.error.is_none());
 }
 
 #[tokio::test]
 async fn serve_rejects_invalid_rpc_requests() {
-    let (client_io, server_io) = duplex(4 * 1024);
-    let (server_rx, server_tx) = tokio::io::split(server_io);
-    let (client_rx, mut client_tx) = tokio::io::split(client_io);
-    let mut client_rx = BufReader::new(client_rx);
-
+    let (mut rpc, server_rx, server_tx) = DuplexRpcClient::pair();
     let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
 
     let cases = [
@@ -272,17 +254,18 @@ async fn serve_rejects_invalid_rpc_requests() {
     ];
 
     for (name, id, method, params, expected_code) in cases {
-        write_message(&mut client_tx, &Request::new(id, method, params))
+        rpc.send_request_with_id(json!(id), method, params)
             .await
             .expect("write request should succeed");
-        let resp: Response = read_json(&mut client_rx).await;
+        let resp = rpc.read_response().await.expect("read response");
         let err = resp
             .error
             .unwrap_or_else(|| panic!("case `{name}` should return error"));
         assert_eq!(err.code, expected_code, "case `{name}`");
     }
 
-    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+    let shutdown_resp = rpc.shutdown(server).await.expect("shutdown should succeed");
+    assert!(shutdown_resp.error.is_none());
 }
 
 struct CompactionServeCase {
@@ -428,20 +411,17 @@ fn sample_compaction_params(messages: Vec<WireMessage>, trigger: &str) -> Compac
 async fn run_compaction_serve_case(case: CompactionServeCase) {
     let case_name = case.name;
     let sys_needle = case.sys_needle;
-    let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(case.max_tokens).await;
+    let (mut rpc, server) = spawn_initialized_plugin(case.max_tokens).await;
 
-    write_message(
-        &mut client_tx,
-        &Request::new(
-            case.req_id,
-            "compaction/compact",
-            serde_json::to_value(&case.params).expect("params should serialize"),
-        ),
+    rpc.send_request_with_id(
+        json!(case.req_id),
+        "compaction/compact",
+        serde_json::to_value(&case.params).expect("params should serialize"),
     )
     .await
     .expect("write compaction request should succeed");
 
-    let host_req: Request = read_json(&mut client_rx).await;
+    let host_req = rpc.read_request().await.expect("read host request");
     assert_eq!(host_req.method, HOST_METHOD_COMPLETE, "case `{case_name}`");
     let complete_params: HostCompleteParams =
         serde_json::from_value(host_req.params.expect("host/complete params should exist"))
@@ -477,11 +457,11 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
         })
         .expect("result should serialize"),
     );
-    write_message(&mut client_tx, &host_resp)
+    rpc.write_frame(&host_resp)
         .await
         .expect("write host/complete response should succeed");
 
-    let compact_resp: Response = read_json(&mut client_rx).await;
+    let compact_resp = rpc.read_response().await.expect("read compaction response");
     let compact_result: CompactionRpcResult =
         serde_json::from_value(compact_resp.result.expect("compaction should succeed"))
             .expect("compaction result should deserialize");
@@ -498,37 +478,26 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
         "case `{case_name}`"
     );
 
-    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+    let shutdown_resp = rpc.shutdown(server).await.expect("shutdown should succeed");
+    assert!(shutdown_resp.error.is_none());
 }
 
 async fn spawn_initialized_plugin(
     max_tokens: Option<u32>,
-) -> (
-    tokio::io::WriteHalf<tokio::io::DuplexStream>,
-    BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
-    tokio::task::JoinHandle<anyhow::Result<()>>,
-) {
-    let (client_io, server_io) = duplex(16 * 1024);
-    let (server_rx, server_tx) = tokio::io::split(server_io);
-    let (client_rx, mut client_tx) = tokio::io::split(client_io);
-    let mut client_rx = BufReader::new(client_rx);
-
+) -> (DuplexRpcClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    let (mut rpc, server_rx, server_tx) = DuplexRpcClient::pair();
     let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
 
-    write_message(
-        &mut client_tx,
-        &Request::new(
-            1,
+    let init_resp = rpc
+        .call(
             "initialize",
             json!({
                 "protocol_version": PROTOCOL_VERSION,
                 "config": { "max_tokens": max_tokens }
             }),
-        ),
-    )
-    .await
-    .expect("write initialize should succeed");
-    let init_resp: Response = read_json(&mut client_rx).await;
+        )
+        .await
+        .expect("initialize should succeed");
     let manifest: PluginManifest =
         serde_json::from_value(init_resp.result.expect("initialize should succeed"))
             .expect("manifest should deserialize");
@@ -537,33 +506,5 @@ async fn spawn_initialized_plugin(
     assert!(manifest.compaction);
     assert!(manifest.capabilities.cancellation);
 
-    (client_tx, client_rx, server)
-}
-
-async fn shutdown_plugin(
-    client_tx: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
-    client_rx: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
-    server: tokio::task::JoinHandle<anyhow::Result<()>>,
-) {
-    write_message(client_tx, &Request::new(99, "shutdown", json!({})))
-        .await
-        .expect("write shutdown should succeed");
-    let shutdown_resp: Response = read_json(client_rx).await;
-    assert!(shutdown_resp.error.is_none());
-
-    server
-        .await
-        .expect("server task should join")
-        .expect("server should exit cleanly");
-}
-
-async fn read_json<T: serde::de::DeserializeOwned>(
-    reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
-) -> T {
-    let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader))
-        .await
-        .expect("read line should not time out")
-        .expect("read line should succeed")
-        .expect("line should be present");
-    serde_json::from_str(&line).expect("payload should deserialize")
+    (rpc, server)
 }

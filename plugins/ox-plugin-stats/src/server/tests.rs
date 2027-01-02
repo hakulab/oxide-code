@@ -6,7 +6,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use ox_jsonrpc::{Request, Response, read_line, write_message};
+use ox_jsonrpc::Response;
+use ox_jsonrpc::testing::DuplexRpcClient;
 use ox_protocol::plugin::{
     HookEvent, HookInput, HookUsage, METHOD_STATS_SUMMARY, PluginCommandOutput,
     PluginCommandOutputMode, PluginManifest, SessionContextSnapshot, StatsSummaryResult,
@@ -14,7 +15,6 @@ use ox_protocol::plugin::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
 use super::{
     ParsedStatsCommand, ServerClock, derive_project_root, parse_command_args, serve_inner,
@@ -1259,8 +1259,7 @@ fn seed_state_store() -> (TempDir, PathBuf) {
 }
 
 struct StatsTestClient {
-    tx: WriteHalf<DuplexStream>,
-    rx: BufReader<ReadHalf<DuplexStream>>,
+    rpc: DuplexRpcClient,
     server: tokio::task::JoinHandle<Result<()>>,
 }
 
@@ -1278,28 +1277,21 @@ impl StatsTestClient {
     }
 
     fn spawn_with<L: ReportLauncher + 'static>(launcher: Arc<L>, clock: ServerClock) -> Self {
-        let (client_io, server_io) = duplex(64 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, client_tx) = tokio::io::split(client_io);
+        let (rpc, server_rx, server_tx) = DuplexRpcClient::pair();
         let server =
             tokio::spawn(async move { serve_inner(server_rx, server_tx, launcher, clock).await });
-        Self {
-            tx: client_tx,
-            rx: BufReader::new(client_rx),
-            server,
-        }
+        Self { rpc, server }
     }
 
     async fn rpc(&mut self, id: i64, method: &str, params: Value) -> Response {
-        let req = Request::new(id, method, params);
-        write_message(&mut self.tx, &req)
+        self.rpc
+            .send_request_with_id(json!(id), method, params)
             .await
             .expect("write request should succeed");
-        let line = read_line(&mut self.rx)
+        self.rpc
+            .read_response()
             .await
-            .expect("read response line should succeed")
-            .expect("response line should be present");
-        serde_json::from_str(&line).expect("response should be valid JSON-RPC")
+            .expect("read response should succeed")
     }
 
     async fn initialize(&mut self, db_path: &Path) -> Response {

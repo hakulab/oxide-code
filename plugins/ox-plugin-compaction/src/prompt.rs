@@ -4,6 +4,7 @@ use std::path::Path;
 
 use indoc::{formatdoc, indoc};
 use ox_jsonrpc::RpcError;
+use ox_protocol::prompt::render_template;
 
 const COMPACTION_SECTIONS: &str = indoc! {"
     ## Goal
@@ -127,66 +128,15 @@ fn read_prompt_file(path: &Path) -> Result<Option<String>, RpcError> {
     Ok((!template.trim().is_empty()).then_some(template))
 }
 
-fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut i = 0;
-
-    while i < template.len() {
-        let rest = &template[i..];
-
-        if let Some(after_escape) = rest.strip_prefix(r"\{{")
-            && let Some((_, consumed)) = parse_placeholder(after_escape)
-        {
-            out.push_str(&rest[1..3 + consumed]);
-            i += 3 + consumed;
-            continue;
-        }
-
-        if let Some(after_open) = rest.strip_prefix("{{")
-            && let Some((name, consumed)) = parse_placeholder(after_open)
-        {
-            if let Some((_, value)) = vars.iter().find(|(key, _)| *key == name) {
-                out.push_str(value);
-            } else {
-                out.push_str(&rest[..2 + consumed]);
-            }
-            i += 2 + consumed;
-            continue;
-        }
-
-        let ch = rest
-            .chars()
-            .next()
-            .expect("i is strictly less than template.len()");
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-
-    out
-}
-
-fn parse_placeholder(rest: &str) -> Option<(&str, usize)> {
-    let close = rest.find("}}")?;
-    let inner = &rest[..close];
-    let name = inner.trim_matches(' ');
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return None;
-    }
-    Some((name, close + 2))
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use indoc::{formatdoc, indoc};
+    use ox_protocol::prompt::render_template;
     use tempfile::tempdir;
 
-    use super::{PromptInputs, render_template, resolve_compaction_prompt};
+    use super::{PromptInputs, resolve_compaction_prompt};
 
     #[test]
     fn resolve_compaction_prompt_follows_precedence_and_workspace_trust() {

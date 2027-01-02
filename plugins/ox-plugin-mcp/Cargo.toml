@@ -36,6 +36,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 ox-core.workspace = true
+ox-jsonrpc = { workspace = true, features = ["test-support"] }
 ox-sys = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "test-util"] }

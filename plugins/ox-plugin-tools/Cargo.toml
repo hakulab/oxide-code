@@ -33,3 +33,4 @@ tokio-util.workspace = true
 [dev-dependencies]
 insta.workspace = true
 ox-core = { workspace = true, features = ["test-support"] }
+ox-jsonrpc = { workspace = true, features = ["test-support"] }

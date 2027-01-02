@@ -32,4 +32,5 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+ox-jsonrpc = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

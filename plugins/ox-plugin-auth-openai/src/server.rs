@@ -183,10 +183,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use ox_jsonrpc::{
-        INVALID_PARAMS, Notification, ParsedFrame, REQUEST_CANCELLED, Request, Response,
-        parse_frame, read_line, write_message,
-    };
+    use ox_jsonrpc::testing::DuplexRpcClient;
+    use ox_jsonrpc::{INVALID_PARAMS, ParsedFrame, REQUEST_CANCELLED, Request, Response};
     use ox_protocol::plugin::{
         AUTH_REQUIRED_ERROR_CODE, AuthChallengeParams, AuthLoginResult, AuthLogoutResult,
         AuthResolveResult, AuthStatusResult, HOST_METHOD_NOTICE, METHOD_AUTH_CHALLENGE,
@@ -196,7 +194,6 @@ mod tests {
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
     use tempfile::TempDir;
-    use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
     use wiremock::matchers::{body_json, body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTemplate};
 
@@ -204,51 +201,32 @@ mod tests {
     use crate::test_support::make_jwt;
 
     struct TestHarness {
-        reader: BufReader<ReadHalf<DuplexStream>>,
-        writer: WriteHalf<DuplexStream>,
+        rpc: DuplexRpcClient,
         server: tokio::task::JoinHandle<anyhow::Result<()>>,
-        next_id: u64,
     }
 
     impl TestHarness {
         fn spawn() -> Self {
-            let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-            let (client_read, client_write) = tokio::io::split(client_io);
-            let (server_read, server_write) = tokio::io::split(server_io);
+            let (rpc, server_read, server_write) = DuplexRpcClient::pair();
             let server = tokio::spawn(serve(server_read, server_write));
-            Self {
-                reader: BufReader::new(client_read),
-                writer: client_write,
-                server,
-                next_id: 1,
-            }
+            Self { rpc, server }
         }
 
         async fn send_request(&mut self, method: &str, params: Value) -> u64 {
-            let id = self.next_id;
-            self.next_id += 1;
-            write_message(&mut self.writer, &Request::new(id, method, params))
+            self.rpc
+                .send_request(method, params)
                 .await
-                .expect("write request");
-            id
+                .expect("write request")
+                .as_u64()
+                .expect("numeric request id")
         }
 
         async fn send_cancel(&mut self, id: u64) {
-            write_message(&mut self.writer, &Notification::cancel_request(id))
-                .await
-                .expect("write cancel");
-        }
-
-        async fn next_frame(&mut self) -> ParsedFrame {
-            let line = read_line(&mut self.reader)
-                .await
-                .expect("read line")
-                .expect("expected NDJSON frame before EOF");
-            parse_frame(&line).expect("valid JSON-RPC frame")
+            self.rpc.send_cancel(id).await.expect("write cancel");
         }
 
         async fn next_notification(&mut self) -> Request {
-            match self.next_frame().await {
+            match self.rpc.read_parsed_frame().await.expect("read frame") {
                 ParsedFrame::Request(req) => req,
                 ParsedFrame::Response(resp) => {
                     panic!("expected notification, got response: {resp:?}")
@@ -257,7 +235,7 @@ mod tests {
         }
 
         async fn next_response(&mut self) -> Response {
-            match self.next_frame().await {
+            match self.rpc.read_parsed_frame().await.expect("read frame") {
                 ParsedFrame::Response(resp) => resp,
                 ParsedFrame::Request(req) => {
                     panic!("expected response, got request/notification: {req:?}")
@@ -290,10 +268,8 @@ mod tests {
             .await
         }
 
-        async fn shutdown(mut self) {
-            _ = self.send_request("shutdown", json!({})).await;
-            _ = self.next_response().await;
-            self.server.await.expect("server join").expect("server ok");
+        async fn shutdown(self) {
+            _ = self.rpc.shutdown(self.server).await.expect("shutdown ok");
         }
     }
 

@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use ox_core::agent::Agent;
 use ox_core::config::lookup_profile;
-use ox_core::prompt::{prompt_prefix_cache_invalidated, render_template};
+use ox_core::prompt::prompt_prefix_cache_invalidated;
 use ox_core::subagent::{ConfigModelResolver, filter_tool_registry};
 use ox_core::tools::ToolRegistry;
+use ox_protocol::prompt::render_template;
 use ratatui::backend::Backend;
 
 use super::model::upsert_model_notice;

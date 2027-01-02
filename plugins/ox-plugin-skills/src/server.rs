@@ -577,33 +577,25 @@ mod tests {
     use std::path::Path;
 
     use indoc::indoc;
+    use ox_jsonrpc::testing::DuplexRpcClient;
     use ox_protocol::plugin::{HookInput, PluginCommandOutputMode};
     use serde_json::{Value, json};
     use tempfile::TempDir;
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
     use super::serve;
 
     async fn rpc_roundtrip(requests: Vec<Value>) -> Vec<Value> {
-        let (client_read, server_write) = tokio::io::duplex(64 * 1024);
-        let (server_read, mut client_write) = tokio::io::duplex(64 * 1024);
+        let (mut rpc, server_read, server_write) = DuplexRpcClient::pair();
 
         let client_fut = async move {
             for req in &requests {
-                let line = serde_json::to_string(req).expect("serialize request");
-                client_write
-                    .write_all(line.as_bytes())
-                    .await
-                    .expect("write request");
-                client_write.write_all(b"\n").await.expect("write newline");
+                rpc.write_frame(req).await.expect("write request");
             }
-            client_write.flush().await.expect("flush");
-            drop(client_write);
+            rpc.close_writer().await.expect("close writer");
 
-            let mut reader = BufReader::new(client_read).lines();
             let mut responses = Vec::new();
-            while let Some(line) = reader.next_line().await.expect("read response") {
-                responses.push(serde_json::from_str(&line).expect("parse response"));
+            while let Some(frame) = rpc.read_frame_opt().await.expect("read response") {
+                responses.push(frame);
             }
             responses
         };

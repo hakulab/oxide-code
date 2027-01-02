@@ -660,8 +660,7 @@ async fn serve_shutdown_cancels_in_flight_tool_call_promptly() {
     let (call_resp, shutdown_resp) = tokio::time::timeout(Duration::from_secs(5), async {
         let call_resp = client.read_json().await;
         let shutdown_resp = client.read_json().await;
-        drop(client.writer);
-        drop(client.reader);
+        drop(client.rpc);
         client
             .server_task
             .await
@@ -757,8 +756,7 @@ async fn serve_shutdown_cancels_in_flight_initialize_promptly() {
             let id = frame["id"].as_u64().expect("response id");
             replies.insert(id, frame);
         }
-        drop(init_client.writer);
-        drop(init_client.reader);
+        drop(init_client.rpc);
         init_client
             .server_task
             .await

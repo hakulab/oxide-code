@@ -7,34 +7,6 @@ use super::*;
 use crate::test_support::TEST_MODEL;
 
 #[test]
-fn render_template_substitutes_known_placeholders_and_preserves_unknown_or_invalid() {
-    let rendered = render_template(
-        "cwd={{cwd}}, spaced={{  model  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x",
-        &[("cwd", "/repo"), ("model", TEST_MODEL)],
-    );
-
-    assert_eq!(
-        rendered,
-        format!(
-            "cwd=/repo, spaced={TEST_MODEL}, unknown={{{{unknown}}}}, dotted={{{{ matrix.os }}}}, upper={{{{UPPER}}}}, unclosed={{{{x"
-        )
-    );
-}
-
-#[test]
-fn render_template_handles_escaping_and_non_recursive_values() {
-    let rendered = render_template(
-        r"escaped=\{{cwd}}, spaced=\{{ model }}, invalid_esc=\{{UPPER}}, nonrec={{default}}",
-        &[("default", "keep {{cwd}} literal"), ("cwd", "/repo")],
-    );
-
-    assert_eq!(
-        rendered,
-        r"escaped={{cwd}}, spaced={{ model }}, invalid_esc=\{{UPPER}}, nonrec=keep {{cwd}} literal"
-    );
-}
-
-#[test]
 fn with_section_preserves_order_and_replaces_duplicates_in_place() {
     let builder = SystemPromptBuilder::new()
         .with_section("identity", "v1")
