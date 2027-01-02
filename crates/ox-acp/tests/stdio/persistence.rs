@@ -34,6 +34,7 @@ async fn persistent_server_persists_turns_replays_on_session_load_and_continues(
             ResponseEvent::ReasoningDelta {
                 text: "checked file".to_owned(),
                 signature: None,
+                wire: None,
             },
             ResponseEvent::TextDelta("first answer".to_owned()),
             ResponseEvent::Done(StopReason::EndTurn),

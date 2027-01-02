@@ -1807,7 +1807,7 @@ async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mo
             )
             .expect("create archived-root");
         let child = guard
-            .fork_session("archived-root", ox_core::session::ForkPoint::Head)
+            .fork_session("archived-root", ox_core::session::ForkPoint::Head, None)
             .expect("fork child");
         guard
             .archive_session("archived-root")

@@ -33,6 +33,7 @@ async fn initialize_session_prompt_and_shutdown_over_duplex() -> Result<()> {
         ResponseEvent::ReasoningDelta {
             text: "plan".to_owned(),
             signature: None,
+            wire: None,
         },
         ResponseEvent::TextDelta("hello ".to_owned()),
         ResponseEvent::TextDelta("world".to_owned()),

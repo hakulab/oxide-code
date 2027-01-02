@@ -103,23 +103,13 @@ impl SessionStore {
     }
 
     /// Creates a new session forked from `source_id` at `at`, copying metadata and messages up to
-    /// that point and returning the newly created [`SessionRecord`].
+    /// that point and optionally overriding the forked session's `title` inside the atomic fork
+    /// transaction.
     ///
-    /// Content-addressed blob references are preserved without duplicating rows in `blobs`.
-    /// Tool-result-only user messages are excluded from [`ForkPoint::UserTurn`] counts.
+    /// When `title` is `None`, the source session's title is copied verbatim. Content-addressed
+    /// blob references are preserved without duplicating rows in `blobs`, and tool-result-only
+    /// user messages are excluded from [`ForkPoint::UserTurn`] counts.
     pub fn fork_session(
-        &self,
-        source_id: &str,
-        at: ForkPoint,
-    ) -> Result<SessionRecord, SessionError> {
-        self.fork_session_with_title(source_id, at, None)
-    }
-
-    /// Creates a new session forked from `source_id` at `at`, optionally overriding the forked
-    /// session's `title` inside the atomic fork transaction.
-    ///
-    /// When `title` is `None`, the source session's title is copied verbatim.
-    pub fn fork_session_with_title(
         &self,
         source_id: &str,
         at: ForkPoint,

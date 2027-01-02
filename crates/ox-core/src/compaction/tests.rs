@@ -45,15 +45,18 @@ fn estimate_text_and_message_tokens_handle_cjk_scripts_mixed_text_and_blocks() {
             ContentBlock::Reasoning {
                 text: "plan".into(),
                 signature: None,
+                wire: None,
             },
             ContentBlock::RedactedReasoning {
                 data: "data".into(),
+                wire: None,
             },
             ContentBlock::ToolCall {
                 id: "c1".into(),
                 name: "read".into(),
                 arguments: json!({ "q": "世界" }),
                 thought_signature: None,
+                wire: None,
             },
             ContentBlock::ToolResult {
                 call_id: "c1".into(),
@@ -115,6 +118,7 @@ fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
                 name: "read".into(),
                 arguments: json!({ "path": "a.rs" }),
                 thought_signature: None,
+                wire: None,
             }],
         ),
         Message::new(
@@ -280,7 +284,7 @@ async fn compact_messages_wraps_bare_plugin_summary() {
         ..CompactionConfig::default()
     };
     let req = CompactRequest {
-        model: "mock-model",
+        model: TEST_MODEL,
         cwd: dir.path(),
         trusted: false,
         session_id: None,
@@ -334,7 +338,7 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
     };
     let preserved_tags = vec!["skill:rust-style".to_owned()];
     let req = CompactRequest {
-        model: "mock-model",
+        model: TEST_MODEL,
         cwd: dir.path(),
         trusted: true,
         session_id: Some("session-compact-1"),
@@ -421,7 +425,7 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
 }
 
 fn assert_incremental_rpc_params(sent: &Value, cwd: &Path) {
-    assert_eq!(sent["model"], "mock-model");
+    assert_eq!(sent["model"], TEST_MODEL);
     assert_eq!(sent["trigger"], "auto");
     assert_eq!(sent["focus"], "keep errors");
     assert_eq!(sent["hook_guidance"], "preserve paths");
@@ -457,7 +461,7 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     };
 
     let base_req = CompactRequest {
-        model: "mock-model",
+        model: TEST_MODEL,
         cwd: dir.path(),
         trusted: false,
         session_id: None,
@@ -551,12 +555,14 @@ fn collect_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_a
                     name: "invoke_subagent".into(),
                     arguments: json!({ "prompt": "Failing task" }),
                     thought_signature: None,
+                    wire: None,
                 },
                 ContentBlock::ToolCall {
                     id: "sub-empty".into(),
                     name: "invoke_subagent".into(),
                     arguments: json!({ "prompt": "Empty task" }),
                     thought_signature: None,
+                    wire: None,
                 },
                 ContentBlock::ToolCall {
                     id: "sub-1".into(),
@@ -566,12 +572,14 @@ fn collect_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_a
                         "prompt": "Check \"auth\" & <tls>"
                     }),
                     thought_signature: None,
+                    wire: None,
                 },
                 ContentBlock::ToolCall {
                     id: "sub-2".into(),
                     name: "invoke_subagent".into(),
                     arguments: json!({ "prompt": "Long output task" }),
                     thought_signature: None,
+                    wire: None,
                 },
             ],
         ),
@@ -640,7 +648,7 @@ async fn compact_messages_wraps_preserved_context_and_subagent_outputs_in_host_e
     };
     let preserved_tags = vec!["skill:rust".to_owned()];
     let req = CompactRequest {
-        model: "mock-model",
+        model: TEST_MODEL,
         cwd: dir.path(),
         trusted: false,
         session_id: None,
@@ -662,6 +670,7 @@ async fn compact_messages_wraps_preserved_context_and_subagent_outputs_in_host_e
                 name: "invoke_subagent".into(),
                 arguments: json!({ "profile": "reviewer", "prompt": "Audit diff" }),
                 thought_signature: None,
+                wire: None,
             }],
         ),
         Message::new(

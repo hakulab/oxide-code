@@ -1687,7 +1687,7 @@ async fn fork_persisted_session(
 ) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
     let source_id = source_id.to_owned();
     with_session_store(store, move |guard| {
-        let forked = match guard.fork_session(&source_id, fork_point) {
+        let forked = match guard.fork_session(&source_id, fork_point, None) {
             Ok(record) => record,
             Err(SessionError::NotFound { .. }) => {
                 return Err(RpcError::invalid_params(format!(

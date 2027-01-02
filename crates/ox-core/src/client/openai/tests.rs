@@ -7,8 +7,9 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::config::ProviderWire;
-use crate::test_support::{StubTool, test_provider_config};
+use crate::client::Wire as _;
+use crate::config::{ProviderConfig, ProviderWire};
+use crate::test_support::{StubTool, TEST_MODEL, test_provider_config};
 use crate::tools::Tool as _;
 
 fn test_config(base_url: String) -> ProviderConfig {
@@ -86,8 +87,12 @@ async fn streams_reasoning_text_tool_call_and_usage() {
             ResponseEvent::ReasoningDelta {
                 text: "Thinking...".into(),
                 signature: None,
+                wire: Some(ProviderWire::OpenAi),
             },
-            ResponseEvent::RedactedReasoning("enc-blob-123".into()),
+            ResponseEvent::RedactedReasoning {
+                data: "enc-blob-123".into(),
+                wire: Some(ProviderWire::OpenAi),
+            },
             ResponseEvent::TextDelta("Hello ".into()),
             ResponseEvent::TextDelta("world!".into()),
             ResponseEvent::ToolCall {
@@ -95,6 +100,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "README.md"}),
                 thought_signature: None,
+                wire: Some(ProviderWire::OpenAi),
             },
             ResponseEvent::Usage(Usage {
                 input_tokens: 5,
@@ -324,12 +330,14 @@ fn replay_request() -> Request {
                 vec![
                     ContentBlock::RedactedReasoning {
                         data: "enc-replay-blob".into(),
+                        wire: None,
                     },
                     ContentBlock::ToolCall {
                         id: "call_99".into(),
                         name: "read_file".into(),
                         arguments: serde_json::json!({"path": "Cargo.toml"}),
                         thought_signature: None,
+                        wire: None,
                     },
                 ],
             ),
@@ -609,6 +617,7 @@ fn flushes_attachment_parts_around_non_message_blocks() {
                 },
                 ContentBlock::RedactedReasoning {
                     data: "enc-mid".into(),
+                    wire: None,
                 },
                 ContentBlock::text("After reasoning"),
                 ContentBlock::ToolCall {
@@ -616,6 +625,7 @@ fn flushes_attachment_parts_around_non_message_blocks() {
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "a.rs"}),
                     thought_signature: None,
+                    wire: None,
                 },
             ],
         )],
@@ -919,7 +929,7 @@ fn serializes_server_tools_extra_body_and_omits_stateless_server_tool_history() 
     // Under store: false stateless requests, server-tool items are omitted even when
     // server_tools is enabled so server-generated IDs never trigger HTTP 400.
     let enabled_req = Request {
-        model: crate::test_support::TEST_MODEL.into(),
+        model: TEST_MODEL.into(),
         system: None,
         messages: history,
         tools: Vec::new(),
@@ -951,4 +961,76 @@ fn serializes_server_tools_extra_body_and_omits_stateless_server_tool_history() 
             Err(ClientError::InvalidExtraBodyKey(ref got)) if got == key
         ));
     }
+}
+
+#[tokio::test]
+async fn malformed_function_call_item_emits_stream_parse_error() {
+    let chunk = indoc! {r#"
+        data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":123,"name":"read","arguments":"{}"}}
+
+        data: {"type":"response.completed","response":{}}
+
+    "#};
+
+    let events = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        OpenAiSseParser::default(),
+    )
+    .await;
+
+    assert_eq!(events.len(), 2, "unexpected events: {events:?}");
+    assert!(
+        matches!(
+            &events[0],
+            Err(ClientError::StreamParse(msg)) if msg.contains("failed to parse function_call item")
+        ),
+        "expected StreamParse error first, got {:?}",
+        events[0]
+    );
+    assert_eq!(
+        events[1].as_ref().unwrap(),
+        &ResponseEvent::Done(StopReason::EndTurn)
+    );
+}
+
+#[test]
+fn cross_provider_replay_omits_foreign_redacted_reasoning_blobs() {
+    let req = Request {
+        model: TEST_MODEL.into(),
+        system: None,
+        messages: vec![Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::RedactedReasoning {
+                    data: "openai-blob".into(),
+                    wire: Some(ProviderWire::OpenAi),
+                },
+                ContentBlock::RedactedReasoning {
+                    data: "legacy-blob".into(),
+                    wire: None,
+                },
+                ContentBlock::RedactedReasoning {
+                    data: "anthropic-blob".into(),
+                    wire: Some(ProviderWire::Anthropic),
+                },
+                ContentBlock::text("answer"),
+            ],
+        )],
+        tools: Vec::new(),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+
+    let body: Value = serde_json::from_str(&serialize_request_json(&req).unwrap()).unwrap();
+    assert_eq!(
+        body["input"],
+        json!([
+            { "type": "reasoning", "summary": [], "encrypted_content": "openai-blob" },
+            { "type": "reasoning", "summary": [], "encrypted_content": "legacy-blob" },
+            { "type": "message", "role": "assistant", "content": "answer" }
+        ])
+    );
 }

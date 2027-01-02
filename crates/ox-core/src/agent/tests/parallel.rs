@@ -1539,6 +1539,7 @@ fn tool_call(id: &str, name: &str, arguments: Value) -> ResponseEvent {
         name: name.into(),
         arguments,
         thought_signature: None,
+        wire: None,
     }
 }
 

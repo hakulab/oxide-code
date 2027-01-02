@@ -474,6 +474,7 @@ mod tests {
                     name: "write".into(),
                     arguments: serde_json::json!({ "path": "changed.txt" }),
                     thought_signature: None,
+                    wire: None,
                 }],
             ),
             Message::assistant("done"),

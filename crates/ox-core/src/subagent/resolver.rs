@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::SpawnError;
 use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing, ResolvedModelMetadata};
-use crate::client::{AuthPluginRegistry, ReasoningEffort, Wire, build_wire_with_auth};
+use crate::client::{AuthPluginRegistry, ReasoningEffort, Wire, build_wire};
 use crate::config::{
     AgentProfile, ModelConfig, ProviderConfig, merge_extra_body, merge_server_tools,
     resolve_model_role,
@@ -465,7 +465,7 @@ impl ConfigModelResolver {
             return Ok(Arc::clone(cached));
         }
 
-        let built = build_wire_with_auth(
+        let built = build_wire(
             Some(provider_name.to_owned()),
             provider_cfg.clone(),
             self.auth_registry.clone(),

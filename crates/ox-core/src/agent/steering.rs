@@ -45,14 +45,10 @@ pub enum SteeringOrigin {
 /// User steering payload submitted while an [`Agent`](super::Agent) turn is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteeringMessage {
-    /// Ordered prompt text and attachment blocks submitted by the user.
-    pub content: Vec<ContentBlock>,
+    /// Wire-neutral user message payload and host-tracked metadata.
+    message: Message,
     /// Source of this steering message.
     pub origin: SteeringOrigin,
-    /// Host-tracked context tags introduced by this steering message.
-    pub context_tags: Vec<String>,
-    /// Host-tracked display metadata for rendering or recalling this steering message.
-    pub display: Option<Box<MessageDisplay>>,
 }
 
 impl SteeringMessage {
@@ -60,10 +56,8 @@ impl SteeringMessage {
     #[must_use]
     pub fn blocks(content: Vec<ContentBlock>) -> Self {
         Self {
-            content: Message::user_blocks(content).content,
+            message: Message::user_blocks(content),
             origin: SteeringOrigin::User,
-            context_tags: Vec::new(),
-            display: None,
         }
     }
 
@@ -77,10 +71,8 @@ impl SteeringMessage {
     #[must_use]
     pub fn new(text: impl Into<String>, attachments: Vec<ContentBlock>) -> Self {
         Self {
-            content: Message::user_with_attachments(text, attachments).content,
+            message: Message::user_with_attachments(text, attachments),
             origin: SteeringOrigin::User,
-            context_tags: Vec::new(),
-            display: None,
         }
     }
 
@@ -95,63 +87,61 @@ impl SteeringMessage {
     /// Attaches host-tracked context tags introduced by this steering message.
     #[must_use]
     pub fn with_context_tags(mut self, context_tags: Vec<String>) -> Self {
-        self.context_tags = context_tags;
+        self.message = self.message.with_context_tags(context_tags);
         self
     }
 
     /// Attaches host-tracked display metadata to this steering message.
     #[must_use]
     pub fn with_display(mut self, display: MessageDisplay) -> Self {
-        self.display = Some(Box::new(display));
+        self.message = self.message.with_display(display);
         self
+    }
+
+    /// Returns the underlying wire-neutral user [`Message`].
+    #[must_use]
+    pub const fn message(&self) -> &Message {
+        &self.message
+    }
+
+    /// Returns the ordered content blocks carried by this steering message.
+    #[must_use]
+    pub fn content(&self) -> &[ContentBlock] {
+        &self.message.content
     }
 
     /// Returns the host-tracked display metadata attached to this steering message, if any.
     #[must_use]
     pub fn display_metadata(&self) -> Option<&MessageDisplay> {
-        self.display.as_deref()
+        self.message.display_metadata()
     }
 
     /// Returns the user-facing content blocks for rendering or recalling this steering message,
-    /// falling back to [`Self::content`] without a [`MessageDisplay::UserPrompt`] override.
+    /// falling back to [`Message::content`] without a [`MessageDisplay::UserPrompt`] override.
     #[must_use]
     pub fn display_content(&self) -> &[ContentBlock] {
-        self.display
-            .as_deref()
-            .and_then(MessageDisplay::as_user_prompt)
-            .unwrap_or(&self.content)
+        self.message.display_content()
     }
 
     /// Consumes this steering message and returns its user-facing content blocks, falling back to
-    /// [`Self::content`] without a [`MessageDisplay::UserPrompt`] override.
+    /// [`Message::content`] without a [`MessageDisplay::UserPrompt`] override.
     #[must_use]
     pub fn into_display_content(self) -> Vec<ContentBlock> {
-        self.display
-            .and_then(|display| display.into_user_prompt())
-            .unwrap_or(self.content)
+        self.message.into_display_content()
     }
 
     /// Returns `true` when the message contains neither non-whitespace text nor attachments.
     pub fn is_empty(&self) -> bool {
-        self.content
+        self.message
+            .content
             .iter()
             .all(|block| matches!(block, ContentBlock::Text { text, .. } if text.trim().is_empty()))
     }
 
-    /// Converts this steering payload into a wire-neutral user [`Message`].
-    pub fn to_message(&self) -> Message {
-        let mut message =
-            Message::user_blocks(self.content.clone()).with_context_tags(self.context_tags.clone());
-        message.display.clone_from(&self.display);
-        message
-    }
-
-    /// Consumes this steering payload and converts it into a wire-neutral user [`Message`].
+    /// Consumes this steering payload and returns its wire-neutral user [`Message`].
     #[must_use]
     pub fn into_message(self) -> Message {
-        let mut message = Message::user_blocks(self.content).with_context_tags(self.context_tags);
-        message.display = self.display;
-        message
+        self.message
     }
 }
 
@@ -290,6 +280,7 @@ impl Drop for SteeringReceiver {
 
 impl SteeringReceiver {
     /// Removes and returns the next queued steering message, if any.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn try_recv(&mut self) -> Option<(SteeringMessage, SteeringMode)> {
         lock_unpoisoned(&self.state).queue.pop_front()
     }

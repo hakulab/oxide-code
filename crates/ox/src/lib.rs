@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::parser::ValueSource;
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use ox_core::client::{ReasoningEffort, Request, build_wire_with_auth};
+use ox_core::client::{ReasoningEffort, Request, build_wire};
 use ox_core::message::Message;
 use ox_core::session::SessionArchiveFilter;
 use ox_core::trust::TrustDecision;
@@ -709,7 +709,7 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
     } else {
         None
     };
-    let wire = build_wire_with_auth(
+    let wire = build_wire(
         runtime.subagent.active_provider.clone(),
         runtime.model.provider,
         Some(runtime.auth_registry),

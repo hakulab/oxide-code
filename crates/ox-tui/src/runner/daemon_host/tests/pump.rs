@@ -2855,7 +2855,7 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
         panic!("expected SteeringRecalled, got {recalled:?}");
     };
     assert_eq!(
-        message.content,
+        message.content(),
         vec![
             ContentBlock::Attachment {
                 media_type: "image/png".to_owned(),

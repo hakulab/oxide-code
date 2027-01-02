@@ -119,7 +119,7 @@ impl SessionStore {
     /// Sessions listed in `policy.exclude_session_ids` are never deleted. When `policy.dry_run`
     /// is `true`, no rows are deleted and the returned [`PruneReport`] reflects the exact rows
     /// that would be removed.
-    pub fn prune_sessions_at(
+    pub(crate) fn prune_sessions_at(
         &self,
         policy: &PrunePolicy,
         now_ms: i64,

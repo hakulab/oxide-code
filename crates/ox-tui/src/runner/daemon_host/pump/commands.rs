@@ -153,7 +153,7 @@ impl DaemonPump {
     async fn cmd_steer(&mut self, session_id: String, action: DaemonSteeringAction) -> bool {
         match action {
             DaemonSteeringAction::Send { message, mode } => {
-                let blocks = encode_content_blocks(&message.content);
+                let blocks = encode_content_blocks(message.content());
                 self.send_notification_or_disconnect(
                     SESSION_STEERING_METHOD,
                     json!({ "sessionId": session_id, "mode": mode.as_str(), "prompt": blocks }),

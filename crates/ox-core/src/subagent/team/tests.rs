@@ -1630,6 +1630,7 @@ async fn assert_forked_persistent_compacted_followup_persists(
                 name: "read".into(),
                 arguments: json!({}),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Usage(Usage {
                 input_tokens: 9_000,

@@ -292,7 +292,7 @@ async fn execute_complete_stream(
                 *stage = CompleteStage::Streaming;
                 content.push_str(&delta);
             }
-            ResponseEvent::ReasoningDelta { .. } | ResponseEvent::RedactedReasoning(_) => {
+            ResponseEvent::ReasoningDelta { .. } | ResponseEvent::RedactedReasoning { .. } => {
                 *stage = CompleteStage::Streaming;
             }
             ResponseEvent::Done(reason) => {

@@ -193,6 +193,7 @@ pub fn tool_call_turn(
             name: name.into(),
             arguments,
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Done(StopReason::ToolUse),
     ])

@@ -830,6 +830,7 @@ impl Wire for HangingSecondTurnWire {
                     name: "gated_ro".to_owned(),
                     arguments: json!({}),
                     thought_signature: None,
+                    wire: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]))),

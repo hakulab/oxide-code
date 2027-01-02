@@ -2,86 +2,46 @@
 
 use std::collections::VecDeque;
 
-use async_trait::async_trait;
 use futures_util::Stream;
 use ox_protocol::plugin::ProviderWireHints;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
-    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, serialize_with_extra_body,
-    sse_event_stream_from_bytes,
+    ClientError, EventStream, HttpWire, ReasoningEffort, Request, ResponseEvent, SseParser,
+    StopReason, Usage, WireCodec, extract_base64_attachment, serialize_with_extra_body,
+    sse_event_stream, sse_event_stream_from_bytes, wire_matches,
 };
-use crate::config::{ProviderConfig, ProviderWire};
+use crate::config::ProviderWire;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the OpenAI API.
-pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 const DEFAULT_REQUIRED_INSTRUCTIONS: &str = "You are a helpful assistant.";
 
+/// Codec for the OpenAI Responses API.
+pub(crate) struct OpenAiCodec;
+
+impl WireCodec for OpenAiCodec {
+    const DEFAULT_BASE_URL: &'static str = DEFAULT_BASE_URL;
+
+    fn endpoint(base_url: &str, _req: &Request) -> Result<String, ClientError> {
+        Ok(format!("{base_url}/responses"))
+    }
+
+    fn encode_body(req: &Request, hints: ProviderWireHints) -> Result<Value, ClientError> {
+        let wire_req = ResponsesRequest::from_request(req, hints)?;
+        serialize_with_extra_body(wire_req, &req.extra_body)
+    }
+
+    fn decode_stream(response: reqwest::Response, provider_name: Option<String>) -> EventStream {
+        sse_event_stream(response, OpenAiSseParser::default(), provider_name)
+    }
+}
+
 /// Streaming client for the OpenAI Responses API.
-#[derive(Debug, Clone)]
-pub struct OpenAiWire {
-    http: reqwest::Client,
-    config: ProviderConfig,
-    credentials: CredentialCache,
-}
-
-impl OpenAiWire {
-    /// Creates a new [`OpenAiWire`] from a [`ProviderConfig`].
-    #[cfg(test)]
-    pub(super) fn new(config: ProviderConfig) -> Result<Self, ClientError> {
-        Self::with_auth(None, config, None)
-    }
-
-    /// Creates a new [`OpenAiWire`] with an optional provider name and [`AuthPluginRegistry`].
-    pub(super) fn with_auth(
-        provider_name: Option<String>,
-        config: ProviderConfig,
-        auth_registry: Option<AuthPluginRegistry>,
-    ) -> Result<Self, ClientError> {
-        let http = build_http_client(&config)
-            .map_err(|err| err.with_provider(provider_name.as_deref()))?;
-        Ok(Self {
-            http,
-            config,
-            credentials: CredentialCache::with_auth(provider_name, auth_registry),
-        })
-    }
-
-    fn endpoint(&self, dynamic_base_url: Option<&str>) -> String {
-        let base = self
-            .config
-            .base_url
-            .as_deref()
-            .or(dynamic_base_url)
-            .unwrap_or(DEFAULT_BASE_URL)
-            .trim_end_matches('/');
-        format!("{base}/responses")
-    }
-}
-
-#[async_trait]
-impl Wire for OpenAiWire {
-    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        post_sse(
-            &self.http,
-            &self.config,
-            &self.credentials,
-            |auth| {
-                let url = self.endpoint(auth.base_url.as_deref());
-                let wire_req = ResponsesRequest::from_request(&req, auth.wire_hints)?;
-                let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
-                Ok((url, body))
-            },
-            OpenAiSseParser::default(),
-        )
-        .await
-    }
-}
+pub(crate) type OpenAiWire = HttpWire<OpenAiCodec>;
 
 /// Parses a byte chunk stream of OpenAI Responses SSE frames into [`ResponseEvent`] items.
 pub fn parse_sse_stream<S, B, E>(byte_stream: S) -> EventStream
@@ -196,6 +156,7 @@ impl OpenAiSseParser {
             pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                 text: delta,
                 signature: None,
+                wire: Some(ProviderWire::OpenAi),
             }));
         }
     }
@@ -216,11 +177,12 @@ impl OpenAiSseParser {
             return;
         };
         match kind.as_str() {
-            "function_call" => {
-                if let Ok(parsed) = serde_json::from_value::<ResponsesOutputItem>(raw_item) {
-                    self.emit_function_call(parsed, pending);
-                }
-            }
+            "function_call" => match serde_json::from_value::<ResponsesOutputItem>(raw_item) {
+                Ok(parsed) => self.emit_function_call(parsed, pending),
+                Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
+                    "failed to parse function_call item: {err}"
+                )))),
+            },
             "reasoning" => {
                 if let Ok(parsed) = serde_json::from_value::<ResponsesOutputItem>(raw_item) {
                     Self::emit_reasoning(parsed, pending);
@@ -343,6 +305,7 @@ impl OpenAiSseParser {
             name,
             arguments,
             thought_signature: None,
+            wire: Some(ProviderWire::OpenAi),
         }));
     }
 
@@ -353,7 +316,10 @@ impl OpenAiSseParser {
         if let Some(data) = item.encrypted_content
             && !data.is_empty()
         {
-            pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
+            pending.push_back(Ok(ResponseEvent::RedactedReasoning {
+                data,
+                wire: Some(ProviderWire::OpenAi),
+            }));
         }
     }
 
@@ -600,12 +566,14 @@ fn push_message_items<'a>(
             | ContentBlock::ServerToolUse { .. }
             | ContentBlock::ServerToolResult { .. } => {}
 
-            ContentBlock::RedactedReasoning { data } => {
-                flush_parts(role, &mut parts, out);
-                out.push(ResponsesInputItem::Reasoning {
-                    summary: Vec::new(),
-                    encrypted_content: data.as_str(),
-                });
+            ContentBlock::RedactedReasoning { data, wire } => {
+                if wire_matches(*wire, ProviderWire::OpenAi) {
+                    flush_parts(role, &mut parts, out);
+                    out.push(ResponsesInputItem::Reasoning {
+                        summary: Vec::new(),
+                        encrypted_content: data.as_str(),
+                    });
+                }
             }
 
             ContentBlock::ToolCall {
@@ -613,6 +581,7 @@ fn push_message_items<'a>(
                 name,
                 arguments,
                 thought_signature: _,
+                wire: _,
             } => {
                 flush_parts(role, &mut parts, out);
                 out.push(ResponsesInputItem::FunctionCall {
@@ -841,8 +810,7 @@ fn non_empty(value: &str) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
-    let wire_req = ResponsesRequest::from_request(req, ProviderWireHints::default())?;
-    let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
+    let body = OpenAiCodec::encode_body(req, ProviderWireHints::default())?;
     serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

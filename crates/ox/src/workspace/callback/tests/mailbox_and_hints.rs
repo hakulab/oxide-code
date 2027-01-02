@@ -376,7 +376,7 @@ async fn workspace_host_callback_cross_process_list_peers_and_send_message() {
     let (steering_msg, mode) = rx_b.try_recv().expect("steering message queued");
     assert_eq!(mode, SteeringMode::Queue);
     assert!(matches!(
-        steering_msg.content.as_slice(),
+        steering_msg.content(),
         [ContentBlock::Text { text, .. }] if text.contains("sync schema")
     ));
     assert_eq!(mailbox_b.drain_inbox(ROOT_PEER_ID).len(), 1);

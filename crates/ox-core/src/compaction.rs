@@ -8,14 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::attachments::decoded_base64_len;
 use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use crate::config::CompactionConfig;
 use crate::escape_xml_attr;
-use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
+use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::{
-    CompactionRpcParams, PluginError, PluginManager, WireAttachmentSource, WireContentBlock,
-    WireMessage, WireRole,
+    CompactionRpcParams, PluginError, PluginManager, WireAttachmentPolicy, WireProjectionOptions,
+    project_message_to_wire,
 };
 use crate::session::{SessionError, is_user_turn};
 use crate::subagent::INVOKE_SUBAGENT_TOOL_NAME;
@@ -28,13 +27,13 @@ pub const SUMMARY_OPEN_TAG: &str = "<compaction-summary>";
 pub const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
 
 /// Maximum number of recent subagent outputs preserved across compaction.
-pub const MAX_PRESERVED_SUBAGENT_OUTPUTS: usize = 3;
+pub(crate) const MAX_PRESERVED_SUBAGENT_OUTPUTS: usize = 3;
 
 /// Maximum total characters of subagent outputs preserved across compaction.
-pub const MAX_PRESERVED_SUBAGENT_CHARS: usize = 8_000;
+pub(crate) const MAX_PRESERVED_SUBAGENT_CHARS: usize = 8_000;
 
 /// Maximum total characters of active deferred tool schemas preserved across compaction.
-pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
+pub(crate) const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 
 const MODIFIED_FILES_OPEN_TAG: &str = "<modified-files>";
 const MODIFIED_FILES_CLOSE_TAG: &str = "</modified-files>";
@@ -60,7 +59,7 @@ pub enum CompactionTrigger {
 
 impl CompactionTrigger {
     /// Returns the lowercase wire / persistence name for this trigger.
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Manual => "manual",
             Self::Auto => "auto",
@@ -201,7 +200,7 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
                 add_text(text);
             }
 
-            ContentBlock::RedactedReasoning { data } => {
+            ContentBlock::RedactedReasoning { data, .. } => {
                 add_text(data);
             }
 
@@ -323,7 +322,7 @@ pub(crate) fn collect_prefix_context_tags(prefix: &[Message]) -> BTreeSet<String
 /// Collects recent non-error subagent outputs from `prior_outputs` and `prefix`, retaining at most
 /// [`MAX_PRESERVED_SUBAGENT_OUTPUTS`] entries.
 #[must_use]
-pub fn collect_subagent_outputs(
+pub(crate) fn collect_subagent_outputs(
     prefix: &[Message],
     prior_outputs: &[CompactedSubagentOutput],
 ) -> Vec<CompactedSubagentOutput> {
@@ -341,7 +340,7 @@ pub fn collect_subagent_outputs(
 /// Formats `entries` into a `<subagent-outputs>` block budgeted fairly within
 /// [`MAX_PRESERVED_SUBAGENT_CHARS`].
 #[must_use]
-pub fn format_subagent_outputs_block(entries: &[CompactedSubagentOutput]) -> Option<String> {
+pub(crate) fn format_subagent_outputs_block(entries: &[CompactedSubagentOutput]) -> Option<String> {
     format_subagent_outputs_block_with_budget(entries, MAX_PRESERVED_SUBAGENT_CHARS)
 }
 
@@ -494,7 +493,7 @@ fn format_subagent_entry(profile: Option<&str>, task: &str, body: &str) -> Strin
 /// Each tool whose serialized schema fits within the remaining `max_chars` budget is preserved,
 /// while evicted tools return to the compact deferred index and can be reloaded via
 /// `load_tool_schemas`.
-pub fn prune_deferred_tools(
+pub(crate) fn prune_deferred_tools(
     active: &BTreeMap<String, usize>,
     tools: &ToolRegistry,
     max_chars: usize,
@@ -598,10 +597,15 @@ pub(crate) async fn compact_messages(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
+    let mut projection = WireProjectionOptions {
+        attachment_policy: WireAttachmentPolicy::PreserveBlobRefs,
+        preserve_signatures: true,
+        budget: None,
+    };
     let params = CompactionRpcParams {
         messages: messages_to_summarize
             .iter()
-            .map(project_compaction_message)
+            .map(|msg| project_message_to_wire(msg, &mut projection))
             .collect(),
         previous_summary,
         previous_modified_files,
@@ -657,97 +661,6 @@ pub(crate) async fn compact_messages(
         next_messages,
         outcome,
     })
-}
-
-fn project_compaction_message(message: &Message) -> WireMessage {
-    let role = match message.role {
-        Role::User => WireRole::User,
-        Role::Assistant => WireRole::Assistant,
-    };
-    let content = message
-        .content
-        .iter()
-        .map(project_compaction_block)
-        .collect();
-    WireMessage { role, content }
-}
-
-fn project_compaction_block(block: &ContentBlock) -> WireContentBlock {
-    match block {
-        ContentBlock::Text { text, .. } => WireContentBlock::Text { text: text.clone() },
-
-        ContentBlock::Attachment {
-            media_type,
-            filename,
-            source,
-        } => {
-            let wire_source = match source {
-                AttachmentSource::Base64 { data } => WireAttachmentSource::Omitted {
-                    size_bytes: Some(u64::try_from(decoded_base64_len(data)).unwrap_or(u64::MAX)),
-                },
-                AttachmentSource::BlobRef { sha256, size_bytes } => WireAttachmentSource::BlobRef {
-                    sha256: sha256.clone(),
-                    size_bytes: *size_bytes,
-                },
-            };
-            WireContentBlock::Attachment {
-                media_type: media_type.clone(),
-                filename: filename.clone(),
-                source: Some(wire_source),
-            }
-        }
-
-        ContentBlock::Reasoning { text, signature } => WireContentBlock::Reasoning {
-            text: text.clone(),
-            signature: signature.clone(),
-        },
-
-        ContentBlock::RedactedReasoning { data } => {
-            WireContentBlock::RedactedReasoning { data: data.clone() }
-        }
-
-        ContentBlock::ToolCall {
-            id,
-            name,
-            arguments,
-            thought_signature,
-        } => WireContentBlock::ToolCall {
-            id: id.clone(),
-            name: name.clone(),
-            arguments: arguments.clone(),
-            thought_signature: thought_signature.clone(),
-        },
-
-        ContentBlock::ToolResult {
-            call_id,
-            content,
-            is_error,
-        } => WireContentBlock::ToolResult {
-            call_id: call_id.clone(),
-            content: content.clone(),
-            is_error: *is_error,
-        },
-
-        ContentBlock::ServerToolUse {
-            id, name, input, ..
-        } => WireContentBlock::ToolCall {
-            id: id.clone(),
-            name: name.clone(),
-            arguments: input.clone(),
-            thought_signature: None,
-        },
-
-        ContentBlock::ServerToolResult {
-            tool_use_id,
-            content,
-            is_error,
-            ..
-        } => WireContentBlock::ToolResult {
-            call_id: tool_use_id.clone(),
-            content: crate::message::format_server_tool_result(content, *is_error),
-            is_error: *is_error,
-        },
-    }
 }
 
 /// Renders a `<compaction-summary>` XML envelope one-way from structured [`CompactionMetadata`].

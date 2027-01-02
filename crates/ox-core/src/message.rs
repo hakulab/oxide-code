@@ -66,11 +66,17 @@ pub enum ContentBlock {
         /// Optional opaque signature required to replay reasoning on subsequent turns.
         #[serde(skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
+        /// Provider wire that emitted this block, used to guard cross-provider replay.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wire: Option<ProviderWire>,
     },
     /// Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.
     RedactedReasoning {
         /// Provider-specific opaque payload.
         data: String,
+        /// Provider wire that emitted this block, used to guard cross-provider replay.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wire: Option<ProviderWire>,
     },
     /// A tool invocation requested by the model.
     ToolCall {
@@ -83,6 +89,9 @@ pub enum ContentBlock {
         /// Optional opaque signature required to replay the tool call on subsequent turns.
         #[serde(skip_serializing_if = "Option::is_none")]
         thought_signature: Option<String>,
+        /// Provider wire that emitted `thought_signature`, used to guard cross-provider replay.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wire: Option<ProviderWire>,
     },
     /// The result of executing a [`ContentBlock::ToolCall`].
     ToolResult {
@@ -103,7 +112,7 @@ pub enum ContentBlock {
         /// JSON input arguments passed to the server tool.
         input: Value,
         /// Provider wire that emitted this block, used to guard cross-provider replay.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         wire: Option<ProviderWire>,
         /// Additional provider-specific wire fields preserved verbatim for multi-turn replay.
         #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -119,7 +128,7 @@ pub enum ContentBlock {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_error: bool,
         /// Provider wire that emitted this block, used to guard cross-provider replay.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         wire: Option<ProviderWire>,
         /// Additional provider-specific wire fields preserved verbatim for multi-turn replay.
         #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -204,14 +213,14 @@ pub fn format_server_tool_result(content: &Value, is_error: bool) -> String {
             }
         }
         if !lines.is_empty() {
-            let suffix = if items.len() > lines.len() {
-                format!("\n... (+{} more)", items.len() - lines.len())
-            } else {
-                String::new()
-            };
-            return format!("{}{suffix}", lines.join("\n"));
+            if items.len() > lines.len() {
+                let remaining = items.len() - lines.len();
+                lines.push(format!("... (+{remaining} more)"));
+            }
+            return lines.join("\n");
         }
-        return format!("{} result(s)", items.len());
+        let count = items.len();
+        return format!("{count} result(s)");
     }
 
     if let Some(chunks) = content.get("grounding_chunks").and_then(Value::as_array) {
@@ -265,28 +274,14 @@ fn format_result_item(item: &Value) -> Option<String> {
     }
 }
 
-/// Formats a single provider-native citation object into a concise Markdown source label
-/// (`[title](url)` or bare URL / title), returning `None` when the citation carries no
-/// displayable reference.
+/// Renders assistant `text` followed by a deduplicated Markdown `Sources:` footer when
+/// `citations` contains displayable entries.
 #[must_use]
-pub fn format_citation_entry(citation: &Value) -> Option<String> {
-    let url = citation
-        .get("url")
-        .or_else(|| citation.get("uri"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let title = citation
-        .get("title")
-        .or_else(|| citation.get("document_title"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    match (title, url) {
-        (Some(title), Some(url)) => Some(format!("[{title}]({url})")),
-        (None, Some(url)) => Some(url.to_owned()),
-        (Some(title), None) => Some(title.to_owned()),
-        (None, None) => None,
+pub fn render_text_with_citations(text: &str, citations: &[Value]) -> String {
+    match format_citations_footer(citations) {
+        Some(footer) if text.is_empty() => footer,
+        Some(footer) => format!("{text}\n\n{footer}"),
+        None => text.to_owned(),
     }
 }
 
@@ -309,17 +304,28 @@ pub fn format_citations_footer(citations: &[Value]) -> Option<String> {
         .into_iter()
         .map(|entry| format!("- {entry}"))
         .collect();
-    Some(format!("Sources:\n{}", lines.join("\n")))
+    let body = lines.join("\n");
+    Some(format!("Sources:\n{body}"))
 }
 
-/// Renders assistant `text` followed by a deduplicated Markdown `Sources:` footer when
-/// `citations` contains displayable entries.
-#[must_use]
-pub fn render_text_with_citations(text: &str, citations: &[Value]) -> String {
-    match format_citations_footer(citations) {
-        Some(footer) if text.is_empty() => footer,
-        Some(footer) => format!("{text}\n\n{footer}"),
-        None => text.to_owned(),
+fn format_citation_entry(citation: &Value) -> Option<String> {
+    let url = citation
+        .get("url")
+        .or_else(|| citation.get("uri"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let title = citation
+        .get("title")
+        .or_else(|| citation.get("document_title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (title, url) {
+        (Some(title), Some(url)) => Some(format!("[{title}]({url})")),
+        (None, Some(url)) => Some(url.to_owned()),
+        (Some(title), None) => Some(title.to_owned()),
+        (None, None) => None,
     }
 }
 
@@ -601,7 +607,236 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn format_server_tool_summary_cases() {
+        let cases = [
+            (
+                "query",
+                json!({ "query": "  rust serde  " }),
+                Some("rust serde"),
+            ),
+            (
+                "url",
+                json!({ "url": "https://example.com" }),
+                Some("https://example.com"),
+            ),
+            (
+                "queries capped at three",
+                json!({ "queries": [" alpha ", "", "beta", "gamma", "delta"] }),
+                Some("alpha, beta, gamma"),
+            ),
+            (
+                "nested action",
+                json!({ "action": { "query": "nested lookup" } }),
+                Some("nested lookup"),
+            ),
+            (
+                "blank query falls through to url",
+                json!({ "query": "   ", "url": "https://example.com/a" }),
+                Some("https://example.com/a"),
+            ),
+            ("empty object", json!({}), None),
+        ];
+
+        for (label, input, expected) in cases {
+            assert_eq!(
+                format_server_tool_summary(&input).as_deref(),
+                expected,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn format_server_tool_result_cases() {
+        let overflow_items: Vec<Value> = (1..=10)
+            .map(|i| json!({ "title": format!("Item {i}"), "url": format!("https://example.com/{i}") }))
+            .collect();
+        let expected_overflow = [
+            "- Item 1 (https://example.com/1)",
+            "- Item 2 (https://example.com/2)",
+            "- Item 3 (https://example.com/3)",
+            "- Item 4 (https://example.com/4)",
+            "- Item 5 (https://example.com/5)",
+            "- Item 6 (https://example.com/6)",
+            "- Item 7 (https://example.com/7)",
+            "- Item 8 (https://example.com/8)",
+            "... (+2 more)",
+        ]
+        .join("\n");
+
+        let cases = [
+            (
+                "error_code preferred",
+                json!({ "error_code": "rate_limited", "message": "ignored" }),
+                true,
+                "server tool error: rate_limited".to_owned(),
+            ),
+            (
+                "error message fallback",
+                json!({ "message": "timed out" }),
+                true,
+                "server tool error: timed out".to_owned(),
+            ),
+            (
+                "error bare fallback",
+                json!({}),
+                true,
+                "server tool error".to_owned(),
+            ),
+            (
+                "array of mixed items",
+                json!([
+                    { "title": "Docs", "url": "https://example.com/docs" },
+                    { "uri": "https://example.com/raw" },
+                    { "title": "Title Only" }
+                ]),
+                false,
+                indoc! {"
+                    - Docs (https://example.com/docs)
+                    - https://example.com/raw
+                    - Title Only"
+                }
+                .to_owned(),
+            ),
+            (
+                "array overflow suffix",
+                Value::Array(overflow_items),
+                false,
+                expected_overflow,
+            ),
+            (
+                "array without displayable items",
+                json!([{ "id": 1 }, { "id": 2 }]),
+                false,
+                "2 result(s)".to_owned(),
+            ),
+            (
+                "grounding_chunks",
+                json!({ "grounding_chunks": [{ "title": "Guide", "uri": "https://example.com/g" }] }),
+                false,
+                "- Guide (https://example.com/g)".to_owned(),
+            ),
+            (
+                "single item object",
+                json!({ "title": "Single", "url": "https://example.com/s" }),
+                false,
+                "- Single (https://example.com/s)".to_owned(),
+            ),
+            (
+                "status string",
+                json!({ "status": "ok" }),
+                false,
+                "ok".to_owned(),
+            ),
+            ("plain text", json!("  done  "), false, "done".to_owned()),
+            (
+                "unknown payload fallback",
+                json!({ "count": 3 }),
+                false,
+                "completed".to_owned(),
+            ),
+        ];
+
+        for (label, content, is_error, expected) in cases {
+            assert_eq!(
+                format_server_tool_result(&content, is_error),
+                expected,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn render_text_with_citations_and_footer_cases() {
+        let dup_citations = vec![
+            json!({ "title": "One", "url": "https://example.com/1" }),
+            json!({ "title": "One", "url": "https://example.com/1" }),
+            json!({ "title": "", "url": "" }),
+            json!({ "url": "https://example.com/2" }),
+        ];
+        let expected_footer = indoc! {"
+            Sources:
+            - [One](https://example.com/1)
+            - https://example.com/2"
+        };
+
+        assert_eq!(format_citations_footer(&[]), None);
+        assert_eq!(format_citations_footer(&[json!({ "title": "  " })]), None);
+        assert_eq!(
+            format_citations_footer(&dup_citations).as_deref(),
+            Some(expected_footer)
+        );
+
+        let render_cases = [
+            (
+                "text without citations",
+                "Answer",
+                &[][..],
+                "Answer".to_owned(),
+            ),
+            (
+                "text with citations",
+                "Answer",
+                dup_citations.as_slice(),
+                format!("Answer\n\n{expected_footer}"),
+            ),
+            (
+                "empty text with citations",
+                "",
+                dup_citations.as_slice(),
+                expected_footer.to_owned(),
+            ),
+        ];
+
+        for (label, text, citations, expected) in render_cases {
+            assert_eq!(
+                render_text_with_citations(text, citations),
+                expected,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn format_citation_entry_cases() {
+        let cases = [
+            (
+                "title and url",
+                json!({ "title": "Spec", "url": "https://example.com/spec" }),
+                Some("[Spec](https://example.com/spec)"),
+            ),
+            (
+                "document_title and uri",
+                json!({ "document_title": "Handbook", "uri": "https://example.com/hb" }),
+                Some("[Handbook](https://example.com/hb)"),
+            ),
+            (
+                "url only",
+                json!({ "url": "https://example.com/only" }),
+                Some("https://example.com/only"),
+            ),
+            (
+                "title only",
+                json!({ "title": "Local Note" }),
+                Some("Local Note"),
+            ),
+            ("blank fields", json!({ "title": "   ", "url": "" }), None),
+        ];
+
+        for (label, citation, expected) in cases {
+            assert_eq!(
+                format_citation_entry(&citation).as_deref(),
+                expected,
+                "case `{label}`"
+            );
+        }
+    }
 
     #[test]
     fn attachment_blocks_round_trip_json() {

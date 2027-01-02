@@ -626,7 +626,7 @@ fn fork_rewind_and_blob_gc_preserve_and_reclaim_snapshot_blobs() {
         .expect("a2");
 
     let forked = store
-        .fork_session("s1", ForkPoint::Seq(1))
+        .fork_session("s1", ForkPoint::Seq(1), None)
         .expect("fork at seq 1");
     let forked_snaps = store.list_file_snapshots(&forked.id).expect("forked snaps");
     assert_eq!(forked_snaps.len(), 1);
@@ -719,6 +719,7 @@ fn assistant_with_tool_calls(calls: Vec<(&str, &str, serde_json::Value)>) -> Mes
                 name: name.to_owned(),
                 arguments,
                 thought_signature: None,
+                wire: None,
             })
             .collect(),
     )

@@ -38,6 +38,7 @@ pub struct CompactionInsert<'a> {
 impl SessionStore {
     /// Records a non-destructive compaction summary covering messages up to and including
     /// `up_to_seq`, bumping the session's `updated_at` timestamp.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn record_compaction(
         &self,
         session_id: &str,
@@ -58,6 +59,7 @@ impl SessionStore {
 
     /// Records a non-destructive compaction boundary with full structured metadata covering
     /// messages up to and including `up_to_seq`, bumping the session's `updated_at` timestamp.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn record_compaction_structured(
         &self,
         session_id: &str,

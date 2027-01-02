@@ -66,6 +66,7 @@ fn high_usage_write_turn(path: &str) -> ScriptedTurn {
             name: "write".into(),
             arguments: json!({ "path": path, "content": "hi\n" }),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Usage(Usage {
             input_tokens: 9_000,

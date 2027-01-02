@@ -186,7 +186,7 @@ async fn live_streaming_cancellation() {
                 break;
             }
             ResponseEvent::Done(_) => break,
-            ResponseEvent::RedactedReasoning(_)
+            ResponseEvent::RedactedReasoning { .. }
             | ResponseEvent::ToolCall { .. }
             | ResponseEvent::Usage(_)
             | ResponseEvent::Citation(_)
@@ -294,7 +294,7 @@ fn load_live_target() -> LiveTarget {
         .get(&model_cfg.provider)
         .unwrap_or_else(|| panic!("provider `{}` not found in config", model_cfg.provider));
 
-    let wire = build_wire(provider_cfg.clone())
+    let wire = build_wire(None, provider_cfg.clone(), None)
         .unwrap_or_else(|err| panic!("failed to build wire for `{}`: {err}", model_cfg.provider));
 
     LiveTarget {
@@ -318,7 +318,7 @@ async fn collect_response_with_usage(mut stream: EventStream, label: &str) -> (S
             ResponseEvent::Usage(u) => usage += u,
             ResponseEvent::Done(_) => done = true,
             ResponseEvent::ReasoningDelta { .. }
-            | ResponseEvent::RedactedReasoning(_)
+            | ResponseEvent::RedactedReasoning { .. }
             | ResponseEvent::ToolCall { .. }
             | ResponseEvent::Citation(_)
             | ResponseEvent::ServerToolUse { .. }
@@ -336,23 +336,35 @@ fn push_coalesced_event(
     event: ResponseEvent,
 ) {
     match event {
-        ResponseEvent::ReasoningDelta { text, signature } => {
+        ResponseEvent::ReasoningDelta {
+            text,
+            signature,
+            wire,
+        } => {
             if let Some(ContentBlock::Reasoning {
                 text: existing_text,
                 signature: existing_sig,
+                wire: existing_wire,
             }) = assistant_blocks.last_mut()
             {
                 existing_text.push_str(&text);
                 if signature.is_some() {
                     *existing_sig = signature;
                 }
+                if wire.is_some() {
+                    *existing_wire = wire;
+                }
             } else {
-                assistant_blocks.push(ContentBlock::Reasoning { text, signature });
+                assistant_blocks.push(ContentBlock::Reasoning {
+                    text,
+                    signature,
+                    wire,
+                });
             }
         }
 
-        ResponseEvent::RedactedReasoning(data) => {
-            assistant_blocks.push(ContentBlock::RedactedReasoning { data });
+        ResponseEvent::RedactedReasoning { data, wire } => {
+            assistant_blocks.push(ContentBlock::RedactedReasoning { data, wire });
         }
 
         ResponseEvent::TextDelta(text) => {
@@ -375,6 +387,7 @@ fn push_coalesced_event(
             name,
             arguments,
             thought_signature,
+            wire,
         } => {
             assert_eq!(name, "get_weather");
             *tool_call_id = Some(id.clone());
@@ -383,6 +396,7 @@ fn push_coalesced_event(
                 name,
                 arguments,
                 thought_signature,
+                wire,
             });
         }
 

@@ -1933,7 +1933,7 @@ fn daemon_pending_steering_strip_recall_promote_restore_and_clear() {
         panic!("expected resubmitted Steer action, got {resubmitted:?}");
     };
     assert!(
-        message.content.iter().any(|block| matches!(
+        message.content().iter().any(|block| matches!(
             block,
             ContentBlock::Attachment { media_type, .. } if media_type == "image/png"
         )),

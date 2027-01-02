@@ -137,7 +137,7 @@ pub fn accumulate_messages_into_snapshot(
                         .saturating_add(estimate_text_tokens(text));
                 }
 
-                ContentBlock::RedactedReasoning { data } => {
+                ContentBlock::RedactedReasoning { data, .. } => {
                     snapshot.reasoning_tokens = snapshot
                         .reasoning_tokens
                         .saturating_add(estimate_text_tokens(data));

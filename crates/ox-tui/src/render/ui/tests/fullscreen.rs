@@ -517,7 +517,10 @@ fn open_ascii_resume_app() -> (App, String) {
     ]);
     let fork_id = {
         let guard = store.lock().unwrap();
-        let fork_id = guard.fork_session("s-active", ForkPoint::Head).unwrap().id;
+        let fork_id = guard
+            .fork_session("s-active", ForkPoint::Head, None)
+            .unwrap()
+            .id;
         guard.set_updated_at(&fork_id, TEST_WALL_CLOCK_MS).unwrap();
         fork_id
     };

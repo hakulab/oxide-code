@@ -679,10 +679,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
             Message::new(
                 Role::User,
                 vec![
-                    ContentBlock::Text {
-                        text: "0123456789ab".into(),
-                        citations: Vec::new(),
-                    },
+                    ContentBlock::text("0123456789ab"),
                     ContentBlock::Attachment {
                         media_type: "image/png".into(),
                         filename: Some("shot.png".into()),
@@ -698,22 +695,22 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
                     ContentBlock::Reasoning {
                         text: "01234567".into(),
                         signature: None,
+                        wire: None,
                     },
-                    ContentBlock::Text {
-                        text: "0123456789abcdef".into(),
-                        citations: Vec::new(),
-                    },
+                    ContentBlock::text("0123456789abcdef"),
                     ContentBlock::ToolCall {
                         id: "c1".into(),
                         name: LOAD_TOOL_SCHEMAS_NAME.into(),
                         arguments: serde_json::json!({ "names": ["mcp__a", "mcp__b"] }),
                         thought_signature: None,
+                        wire: None,
                     },
                     ContentBlock::ToolCall {
                         id: "c2".into(),
                         name: "bash".into(),
                         arguments: serde_json::json!({ "command": "ls" }),
                         thought_signature: None,
+                        wire: None,
                     },
                 ],
             ),
@@ -1946,8 +1943,7 @@ fn user_steering_recall_hides_peer_mail_and_preserves_display_content() {
     app.set_active_steering(Some(tx.clone()));
     let message =
         SteeringMessage::text("also $review that").with_context_tags(vec!["skill:review".into()]);
-    assert_eq!(message.context_tags, vec!["skill:review"]);
-    assert_eq!(message.to_message().context_tags, vec!["skill:review"]);
+    assert_eq!(message.message().context_tags, vec!["skill:review"]);
     tx.send(message, SteeringMode::Queue)
         .expect("queue user steering");
     tx.send(
