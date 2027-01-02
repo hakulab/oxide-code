@@ -8,11 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Highlights
 
-- The interactive TUI moves to a unified 2D dock and pane layout supporting `Agents`, `SideChat`, `Diff`, `Sessions`, and `PluginView` across left, right, and bottom docks with responsive `side_breakpoint` projection, mouse divider dragging with double-click reset, `/layout` management, and atomic state persistence at `$XDG_STATE_HOME/ox/ui-state.toml`.
-- Skill discovery, `/skills` and `/<skill>` commands, inline `$skill` expansion, conditional tool / file auto-activation, and compaction preservation move out of `ox-core` into the standalone official `ox-plugin-skills` plugin, paired with a bundled static model catalog and `ox models sync` / `list` / `info` CLI commands.
-- Switchable prompt profiles (`default_profile`, `--no-profile`, `/profile`, and `@<role>` model role aliases), deterministic `ox-plugin-guard` `[commands]` and `[mcp]` policy rules, and provider-native `server_tools`, `extra_body`, citations, and `pause_turn` continuations expand workspace control.
-- Interactive TUI and plugin extensibility add pluggable `/palette` overrides backed by `host/select` and `host/list_commands`, two-tier inline composer ghost text with the `prompt/suggest` RPC, `?` shortcut access to `/help`, and clickable `SurfaceHitRegion` interactivity in plugin views such as `/stats`.
-- Operational ergonomics improve with stdio `env_commands` in `ox-plugin-mcp`, per-provider `proxy_url` / `proxy_url_file` configuration, automatic idle daemon restarts on binary or version mismatch, and a refreshed docs site featuring tactile `<kbd>` keycaps, collapsible sidebar groups, reference IA upgrades, and `/llms.txt`.
+- The interactive TUI adopts a unified 2D dock and pane layout around the conversation canvas, hosting `Agents`, `SideChat`, `Diff`, `Sessions`, and `PluginView` across left, right, and bottom docks with responsive narrow-terminal projection, mouse divider dragging, `/layout` commands, and persisted layout state.
+- Skills move out of `ox-core` into the standalone auto-enabled `ox-plugin-skills` plugin (retaining `/skills`, `/<skill>`, inline `$skill` expansion, conditional auto-activation, and compaction preservation), paired with a bundled static model catalog and `ox models sync` / `list` / `info` commands.
+- Workspace and model control expand with switchable prompt profiles (`/profile` and `@<role>` model aliases), deterministic `ox-plugin-guard` `[commands]` and `[mcp]` policy rules, and provider-native `server_tools`, `extra_body`, inline citations, and `pause_turn` continuations.
+- TUI and plugin UI extensibility add pluggable `/palette` selection overrides, two-tier inline composer ghost text (`PromptHistory` plus `prompt/suggest`), `?` shortcut access to `/help`, and clickable `SurfaceHitRegion` interactivity in plugin views such as `/stats`.
+- Operational ergonomics improve with dynamic stdio `env_commands` in `ox-plugin-mcp`, per-provider HTTP proxy configuration, automatic idle daemon restarts on binary or config mismatch, and a refreshed docs site with tactile `<kbd>` keycaps, collapsible sidebar groups, and `/llms.txt`.
 
 ### Added
 
@@ -20,7 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - _(tui)_ Implement a unified 2D dock and pane layout around the primary conversation canvas:
 
-  - Add configurable `left`, `right`, and `bottom` docks under `[tui.layout.docks]` and `[tui.layout.panes]` hosting `Agents`, `SideChat`, `Diff`, `Sessions`, and `PluginView`, with clickable tabs, close buttons, mouse divider dragging and double-click ratio reset, responsive side-to-bottom demotion below `side_breakpoint`, keyboard focus cycling (`Alt+[` / `Alt+]`, `Ctrl+X [` / `Ctrl+X ]`) and resizing (`Alt+Shift+Left` / `Alt+Shift+Right`, `Ctrl+X <` / `Ctrl+X >`), and `/layout` slash commands ([#2231](https://github.com/hakulab/oxide-code/pull/2231), [#2234](https://github.com/hakulab/oxide-code/pull/2234))
+  - Add configurable `left`, `right`, and `bottom` docks under `[tui.layout.docks]` and `[tui.layout.panes]` hosting `Agents`, `SideChat`, `Diff`, `Sessions`, and `PluginView`, with clickable tabs, close buttons, mouse divider dragging, double-click ratio reset, and responsive side-to-bottom demotion below `side_breakpoint` ([#2231](https://github.com/hakulab/oxide-code/pull/2231), [#2234](https://github.com/hakulab/oxide-code/pull/2234))
+  - Add keyboard focus cycling (`Alt+[` / `Alt+]`, `Ctrl+X [` / `Ctrl+X ]`), pane resizing (`Alt+Shift+Left` / `Alt+Shift+Right`, `Ctrl+X <` / `Ctrl+X >`), and `/layout` slash commands ([#2231](https://github.com/hakulab/oxide-code/pull/2231), [#2234](https://github.com/hakulab/oxide-code/pull/2234))
   - Add the dockable `Agents` pane (`Alt+A` / `Ctrl+X Ctrl+A`) tracking the root session, attached sessions, active subagents, plugin tasks, unread badges, and a collapsible finished group, while persisting runtime dock geometry and slot overrides atomically to `$XDG_STATE_HOME/ox/ui-state.toml` ([#2231](https://github.com/hakulab/oxide-code/pull/2231), [#2234](https://github.com/hakulab/oxide-code/pull/2234))
 
 - _(tui,plugins)_ Add pluggable `/palette` overrides, `host/select`, and `host/list_commands` so plugins can present structured filterable selection pickers, inspect available commands, and return `command`, `action`, or `none` outputs while pausing active RPC timeouts during interactive human prompts ([#2210](https://github.com/hakulab/oxide-code/pull/2210))
@@ -41,7 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 #### Providers, MCP, and Daemon
 
 - _(client,tui,acp)_ Support provider-native `server_tools` and `extra_body` configuration on providers and models with inline `citations` (`Sources:` footers buffered cleanly during streaming) and automatic `pause_turn` continuation across Anthropic, OpenAI Responses, and Google Gemini wires ([#2214](https://github.com/hakulab/oxide-code/pull/2214))
-- _(config,mcp)_ Add `env_commands` to `ox-plugin-mcp` stdio server configs for resolving dynamic environment variables without shell wrappers, and add per-provider `proxy_url` and `proxy_url_file` configuration with credential redaction and `ox doctor` validation ([#2217](https://github.com/hakulab/oxide-code/pull/2217))
+- _(mcp)_ Add `env_commands` to `ox-plugin-mcp` stdio server configs to resolve dynamic environment variables without shell wrappers ([#2217](https://github.com/hakulab/oxide-code/pull/2217))
+- _(config,doctor)_ Add per-provider `proxy_url` and `proxy_url_file` configuration with credential redaction and `ox doctor` validation ([#2217](https://github.com/hakulab/oxide-code/pull/2217))
 - _(daemon)_ Detect binary path, version, and `OX_CONFIG` mismatches against a running `ox daemon` and automatically restart idle daemons (`onlyIfIdle`), while preserving active sessions with a warning and standalone fallback in `"auto"` mode ([#2216](https://github.com/hakulab/oxide-code/pull/2216))
 
 ### Changed
@@ -51,10 +53,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- _(guard,mcp)_ Harden `ox-plugin-guard` shell parsing against ANSI-C quoting (`$'...'`) so escaped executables and heredoc delimiters cannot bypass rules and `allow` fails closed on ANSI-C constructs, and race `$/cancelRequest` against `ox-plugin-mcp` `command/list` prompt fetches ([#2226](https://github.com/hakulab/oxide-code/pull/2226))
-- _(tui)_ Gate queued Root prompt dispatch on Root busy state when a focused subagent is running, install replacement overlays before closing fullscreen views so queued permissions do not surface underneath, and track Root busy state in `PromptWaitTracker` so subagent focus changes do not trigger spurious `IdlePrompt` hooks ([#2222](https://github.com/hakulab/oxide-code/pull/2222))
-- _(daemon,acp,ox)_ Prevent dropped `CheckAutoClose` wakeups and leaked hydrated sessions on failed `session/load` attaches, await plugin manifest refresh completion before returning RPC responses, guard `daemon/shutdown` against concurrent disconnect races, initialize `ox attach` with the daemon session's working directory, and standardize `ox models` catalog loading on `$XDG_CONFIG_HOME/ox/models.toml` ([#2221](https://github.com/hakulab/oxide-code/pull/2221), [#2225](https://github.com/hakulab/oxide-code/pull/2225))
-- _(core,nix)_ Stamp provider wire provenance on reasoning and tool-call blocks so cross-provider replay omits incompatible opaque signatures, surface malformed OpenAI Responses `function_call` frames as stream parse errors, require exact model ID matches in catalog overlays, check cancellation before mutating `PreToolUse` arguments, preserve system `XDG_DATA_DIRS` defaults in the Nix wrapper, and harden `ox-jsonrpc` panic replies and `ox-oauth` loopback callback validation and lock-drop unblocking ([#2220](https://github.com/hakulab/oxide-code/pull/2220), [#2223](https://github.com/hakulab/oxide-code/pull/2223), [#2224](https://github.com/hakulab/oxide-code/pull/2224), [#2225](https://github.com/hakulab/oxide-code/pull/2225))
+- _(guard,mcp)_ Harden plugin shell parsing and prompt-fetch cancellation:
+
+  - Harden `ox-plugin-guard` shell parsing against ANSI-C quoting (`$'...'`) so escaped executables and heredoc delimiters cannot bypass rules and `allow` fails closed on ANSI-C constructs ([#2226](https://github.com/hakulab/oxide-code/pull/2226))
+  - Race `$/cancelRequest` against `ox-plugin-mcp` `command/list` prompt fetches so cancellation unwinds promptly ([#2226](https://github.com/hakulab/oxide-code/pull/2226))
+
+- _(tui)_ Fix subagent focus gating and fullscreen overlay transitions:
+
+  - Gate queued Root prompt dispatch on Root busy state when a focused subagent is running ([#2222](https://github.com/hakulab/oxide-code/pull/2222))
+  - Install replacement overlays before closing fullscreen views so queued permissions do not surface underneath ([#2222](https://github.com/hakulab/oxide-code/pull/2222))
+  - Track Root busy state in `PromptWaitTracker` so subagent focus changes do not trigger spurious `IdlePrompt` hooks ([#2222](https://github.com/hakulab/oxide-code/pull/2222))
+
+- _(daemon,acp,ox)_ Fix daemon lifecycle races, attach defaults, and CLI catalog loading:
+
+  - Prevent dropped `CheckAutoClose` wakeups and leaked hydrated sessions on failed `session/load` attaches ([#2221](https://github.com/hakulab/oxide-code/pull/2221))
+  - Await plugin manifest refresh completion before returning RPC responses and guard `daemon/shutdown` against concurrent disconnect races ([#2221](https://github.com/hakulab/oxide-code/pull/2221))
+  - Initialize `ox attach` with the daemon session's working directory and standardize `ox models` catalog loading on `$XDG_CONFIG_HOME/ox/models.toml` ([#2225](https://github.com/hakulab/oxide-code/pull/2225))
+
+- _(core,nix)_ Harden provider replay, catalog overlays, cancellation, protocol crates, and Nix packaging:
+
+  - Stamp provider wire provenance on reasoning and tool-call blocks so cross-provider replay omits incompatible opaque signatures, and surface malformed OpenAI Responses `function_call` frames as stream parse errors ([#2224](https://github.com/hakulab/oxide-code/pull/2224))
+  - Require exact model ID matches in catalog overlays and check cancellation before mutating `PreToolUse` arguments ([#2223](https://github.com/hakulab/oxide-code/pull/2223))
+  - Harden `ox-jsonrpc` panic replies and `ox-oauth` loopback callback validation and lock-drop unblocking ([#2220](https://github.com/hakulab/oxide-code/pull/2220))
+  - Preserve system `XDG_DATA_DIRS` defaults in the Nix wrapper ([#2225](https://github.com/hakulab/oxide-code/pull/2225))
 
 [0.5.0]: https://github.com/hakulab/oxide-code/compare/v0.4.2...v0.5.0
 
