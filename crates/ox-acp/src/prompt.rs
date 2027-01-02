@@ -298,7 +298,8 @@ mod tests {
         let path = dir.path().join("chart.png");
         std::fs::write(&path, b"\x89PNG\r\n\x1a\nfake").expect("write png");
 
-        let uri = format!("file://{}", path.display());
+        let path_display = path.display();
+        let uri = format!("file://{path_display}");
         let with_overrides: PromptBlock = serde_json::from_value(json!({
             "type": "resource_link",
             "uri": uri,
@@ -336,7 +337,9 @@ mod tests {
             "unexpected size error: {size_err}"
         );
 
-        let missing_uri = format!("file://{}", dir.path().join("missing.png").display());
+        let missing_path = dir.path().join("missing.png");
+        let missing_display = missing_path.display();
+        let missing_uri = format!("file://{missing_display}");
         let missing: PromptBlock = serde_json::from_value(json!({
             "type": "resource_link",
             "uri": missing_uri

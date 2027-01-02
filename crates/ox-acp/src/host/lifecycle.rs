@@ -1,6 +1,6 @@
 //! Session hydration, worker registration, activation locks, and exit hooks for [`SessionHost`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -12,23 +12,25 @@ use ox_core::message::Message;
 use ox_core::session::{
     SessionError, SessionLease, SessionRecord, SessionStore, with_session_store,
 };
+use ox_jsonrpc::RpcError;
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
-use super::{DEFAULT_ACP_SESSION_TITLE, HostedSession, SessionHost};
+use super::{DEFAULT_ACP_SESSION_TITLE, HostedSession, SessionHost, canonical_workdir};
 use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
 use crate::client_router::{AttachMode, AttachedClientRouter, SessionElicitationHandler};
 use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
 use crate::commands::build_session_commands;
 use crate::config::{build_config_options, build_mode_state};
 use crate::event_bus::{ClientId, SessionEventBus};
-use crate::permissions::{PendingAcpPermission, permission_channel_with_router};
+use crate::permissions::{PendingAcpPermission, permission_channel};
 use crate::server::protocol::AcpClientCapabilities;
+use crate::server::replay::replay_session_history;
 use crate::session_worker::{
     AutoCloseClaimFn, SessionCommand, SessionRuntimeMeta, SessionWorkerInit, spawn_session_worker,
 };
-use crate::writer::OutboundWriter;
+use crate::writer::{OutboundWriter, WriteStatus};
 use crate::{AcpMcpServer, AcpSession, AcpSessionRequest};
 
 pub(super) struct SessionActivationGuard {
@@ -88,37 +90,92 @@ pub(super) struct InitialClientAttach<'a> {
     pub(super) client_rpc: &'a Arc<PendingClientRpcRegistry>,
 }
 
-pub(super) struct RegisteredSession {
-    pub(super) event_bus: Arc<SessionEventBus>,
+struct RegisteredSession {
+    event_bus: Arc<SessionEventBus>,
     cmd_tx: mpsc::UnboundedSender<SessionCommand>,
 }
 
-pub(super) struct BuiltSessionRequest {
-    pub(super) req: AcpSessionRequest,
-    pub(super) permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
-    pub(super) client_router: Arc<AttachedClientRouter>,
-    pub(super) capability_router: Arc<CapabilityRouter>,
+struct BuiltSessionRequest {
+    req: AcpSessionRequest,
+    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
 }
 
-pub(super) struct SessionRegistration {
+struct SessionRegistration {
+    session_id: String,
+    session: AcpSession,
+    messages: Vec<Message>,
+    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
+    needs_title_update: bool,
+    title: Option<String>,
+    session_lease: Option<SessionLease>,
+    initial_cost_micros: Option<i64>,
+    created_at_ms: i64,
+    auto_close_when_idle_detached: bool,
+}
+
+struct SessionUiSnapshot {
+    modes_json: Value,
+    config_options_json: Value,
+    available_commands_update: Value,
+}
+
+pub(super) enum SessionStoreBootstrap {
+    None,
+    CreateNew {
+        store: Arc<Mutex<SessionStore>>,
+    },
+    AttachExisting {
+        store: Arc<Mutex<SessionStore>>,
+        delete_on_lease_err: bool,
+        update_workdir_from: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionAutoClosePolicy {
+    Persistent,
+    AutoCloseWhenIdleDetached,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionHistoryReplay {
+    Skip,
+    Replay,
+}
+
+pub(super) struct SessionBootstrapParams {
     pub(super) session_id: String,
-    pub(super) session: AcpSession,
+    pub(super) cwd: Option<PathBuf>,
+    pub(super) mcp_servers: Vec<AcpMcpServer>,
+    pub(super) read_only: bool,
+    pub(super) untrusted: bool,
     pub(super) messages: Vec<Message>,
-    pub(super) permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
-    pub(super) client_router: Arc<AttachedClientRouter>,
-    pub(super) capability_router: Arc<CapabilityRouter>,
     pub(super) needs_title_update: bool,
     pub(super) title: Option<String>,
-    pub(super) session_lease: Option<SessionLease>,
     pub(super) initial_cost_micros: Option<i64>,
     pub(super) created_at_ms: i64,
-    pub(super) auto_close_when_idle_detached: bool,
+    pub(super) auto_close: SessionAutoClosePolicy,
+    pub(super) store: SessionStoreBootstrap,
+    pub(super) replay_history: SessionHistoryReplay,
 }
 
-pub(super) struct SessionUiSnapshot {
+pub(super) struct BootstrappedSession {
+    pub(super) event_bus: Arc<SessionEventBus>,
+    pub(super) cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     pub(super) modes_json: Value,
     pub(super) config_options_json: Value,
     pub(super) available_commands_update: Value,
+}
+
+pub(super) enum BootstrapError {
+    FactoryFailed(RpcError),
+    Rpc(RpcError),
+    ClientClosed,
+    ShuttingDown,
 }
 
 enum HydrationLookup {
@@ -138,6 +195,183 @@ impl SessionHost {
             .await
     }
 
+    pub(super) async fn bootstrap_session(
+        self: &Arc<Self>,
+        params: SessionBootstrapParams,
+        initial_client: Option<InitialClientAttach<'_>>,
+    ) -> std::result::Result<BootstrappedSession, BootstrapError> {
+        self.bootstrap_session_inner(params, initial_client, None)
+            .await
+    }
+
+    async fn bootstrap_session_inner(
+        self: &Arc<Self>,
+        params: SessionBootstrapParams,
+        initial_client: Option<InitialClientAttach<'_>>,
+        hydration_guard: Option<&mut HydrationGuard<'_>>,
+    ) -> std::result::Result<BootstrappedSession, BootstrapError> {
+        let SessionBootstrapParams {
+            session_id,
+            cwd,
+            mcp_servers,
+            read_only,
+            untrusted,
+            messages,
+            needs_title_update,
+            title,
+            initial_cost_micros,
+            created_at_ms,
+            auto_close,
+            store,
+            replay_history,
+        } = params;
+
+        let built = self
+            .build_session_request(
+                session_id.clone(),
+                cwd,
+                mcp_servers,
+                read_only,
+                untrusted,
+                initial_client.as_ref(),
+            )
+            .await;
+
+        let mut session = self
+            .factory
+            .create_session(built.req)
+            .await
+            .map_err(|err| {
+                BootstrapError::FactoryFailed(crate::internal_error(format!(
+                    "failed to create agent: {err:#}"
+                )))
+            })?;
+        attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
+        if read_only {
+            session.restrict_to_read_only();
+        }
+        if lock_unpoisoned(&self.state).shutting_down {
+            session.run_shutdown().await;
+            return Err(BootstrapError::ShuttingDown);
+        }
+
+        let session_lease = self
+            .attach_session_store(&mut session, &session_id, store)
+            .await?;
+        if replay_history == SessionHistoryReplay::Replay
+            && let Some(client) = &initial_client
+        {
+            replay_initial_history(&mut session, client.writer, &session_id, &messages).await?;
+        }
+
+        let (modes_json, config_options_json) = match serialize_session_ui_state(&session) {
+            Ok(values) => values,
+            Err(err) => {
+                session.run_shutdown().await;
+                return Err(BootstrapError::Rpc(crate::internal_error(format!(
+                    "failed to serialize session state: {err:#}"
+                ))));
+            }
+        };
+        let (command_catalog, available_commands_update) = build_session_commands(&session).await;
+
+        let reg = SessionRegistration {
+            session_id,
+            session,
+            messages,
+            permission_rx: built.permission_rx,
+            client_router: built.client_router,
+            capability_router: built.capability_router,
+            needs_title_update,
+            title,
+            session_lease,
+            initial_cost_micros,
+            created_at_ms,
+            auto_close_when_idle_detached: auto_close
+                == SessionAutoClosePolicy::AutoCloseWhenIdleDetached,
+        };
+        let ui_snapshot = SessionUiSnapshot {
+            modes_json: modes_json.clone(),
+            config_options_json: config_options_json.clone(),
+            available_commands_update: available_commands_update.clone(),
+        };
+        let registered = self
+            .register_session_inner(
+                reg,
+                command_catalog,
+                ui_snapshot,
+                initial_client,
+                hydration_guard,
+            )
+            .await
+            .ok_or(BootstrapError::ShuttingDown)?;
+
+        Ok(BootstrappedSession {
+            event_bus: registered.event_bus,
+            cmd_tx: registered.cmd_tx,
+            modes_json,
+            config_options_json,
+            available_commands_update,
+        })
+    }
+
+    async fn attach_session_store(
+        &self,
+        session: &mut AcpSession,
+        session_id: &str,
+        store: SessionStoreBootstrap,
+    ) -> std::result::Result<Option<SessionLease>, BootstrapError> {
+        match store {
+            SessionStoreBootstrap::None => {
+                session.agent_mut().set_session_id(session_id);
+                Ok(None)
+            }
+            SessionStoreBootstrap::CreateNew { store } => {
+                let model = session.agent().config().model.clone();
+                let workdir = canonical_workdir(session.agent().workdir());
+                let sid = session_id.to_owned();
+                let created = with_session_store(&store, move |guard| {
+                    guard.create_session(&sid, DEFAULT_ACP_SESSION_TITLE, &model, &workdir)
+                })
+                .await;
+                if let Err(err) = created {
+                    session.run_shutdown().await;
+                    return Err(BootstrapError::Rpc(crate::internal_error(format!(
+                        "failed to persist session: {err}"
+                    ))));
+                }
+                let lease = acquire_session_lease(session, &store, session_id, true).await?;
+                session
+                    .agent_mut()
+                    .set_session_async(store, session_id)
+                    .await;
+                Ok(lease)
+            }
+            SessionStoreBootstrap::AttachExisting {
+                store,
+                delete_on_lease_err,
+                update_workdir_from,
+            } => {
+                if let Some(prev_workdir) = update_workdir_from {
+                    update_session_working_dir(
+                        &store,
+                        session_id,
+                        &prev_workdir,
+                        session.agent().workdir(),
+                    )
+                    .await;
+                }
+                let lease =
+                    acquire_session_lease(session, &store, session_id, delete_on_lease_err).await?;
+                session
+                    .agent_mut()
+                    .set_session_async(store, session_id)
+                    .await;
+                Ok(lease)
+            }
+        }
+    }
+
     async fn hydrate_persisted_session_for_enqueue_locked(
         self: &Arc<Self>,
         store: &Arc<Mutex<SessionStore>>,
@@ -154,108 +388,52 @@ impl SessionHost {
 
         let mut hydration_guard = HydrationGuard::enter(self)?;
         let (record, messages, workdir) = load_hydratable_session(store, session_id).await?;
-        let built = self
-            .build_session_request(
-                session_id.to_owned(),
-                Some(workdir),
-                Vec::new(),
-                false,
-                false,
-                None,
-            )
-            .await;
-
-        let mut session = match self.factory.create_session(built.req).await {
-            Ok(session) => session,
-            Err(err) => {
-                tracing::warn!(
-                    session_id,
-                    error = %format_args!("{err:#}"),
-                    "failed to create session during plugin prompt hydration"
-                );
-                return None;
-            }
-        };
-        attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
-
-        if lock_unpoisoned(&self.state).shutting_down {
-            session.run_shutdown().await;
-            return None;
-        }
-
-        let sid = session_id.to_owned();
-        let session_lease =
-            match with_session_store(store, move |guard| guard.acquire_lease(&sid)).await {
-                Ok(lease) => lease,
-                Err(err) => {
-                    session.run_shutdown().await;
-                    tracing::warn!(
-                        session_id,
-                        error = %err,
-                        "failed to acquire session lease during plugin prompt hydration"
-                    );
-                    return None;
-                }
-            };
-        session
-            .agent_mut()
-            .set_session_async(Arc::clone(store), session_id)
-            .await;
-
-        let (modes_json, config_options_json) = match serialize_session_ui_state(&session) {
-            Ok(values) => values,
-            Err(err) => {
-                session.run_shutdown().await;
-                tracing::warn!(
-                    session_id,
-                    error = %format_args!("{err:#}"),
-                    "failed to serialize session state during plugin prompt hydration"
-                );
-                return None;
-            }
-        };
-        let (command_catalog, available_commands_update) = build_session_commands(&session).await;
-
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         let title = (!record.title.is_empty()).then_some(record.title);
-        let registered = self
-            .register_session_inner(
-                SessionRegistration {
-                    session_id: session_id.to_owned(),
-                    session,
-                    messages,
-                    permission_rx: built.permission_rx,
-                    client_router: built.client_router,
-                    capability_router: built.capability_router,
-                    needs_title_update,
-                    title,
-                    session_lease,
-                    initial_cost_micros: record.cost_micros,
-                    created_at_ms: record.created_at,
-                    auto_close_when_idle_detached: true,
-                },
-                command_catalog,
-                SessionUiSnapshot {
-                    modes_json,
-                    config_options_json,
-                    available_commands_update,
-                },
-                None,
-                Some(&mut hydration_guard),
-            )
-            .await?;
-
-        Some(registered.cmd_tx)
+        let params = SessionBootstrapParams {
+            session_id: session_id.to_owned(),
+            cwd: Some(workdir),
+            mcp_servers: Vec::new(),
+            read_only: false,
+            untrusted: false,
+            messages,
+            needs_title_update,
+            title,
+            initial_cost_micros: record.cost_micros,
+            created_at_ms: record.created_at,
+            auto_close: SessionAutoClosePolicy::AutoCloseWhenIdleDetached,
+            store: SessionStoreBootstrap::AttachExisting {
+                store: Arc::clone(store),
+                delete_on_lease_err: false,
+                update_workdir_from: None,
+            },
+            replay_history: SessionHistoryReplay::Skip,
+        };
+        match self
+            .bootstrap_session_inner(params, None, Some(&mut hydration_guard))
+            .await
+        {
+            Ok(bootstrapped) => Some(bootstrapped.cmd_tx),
+            Err(BootstrapError::FactoryFailed(err) | BootstrapError::Rpc(err)) => {
+                tracing::warn!(
+                    session_id,
+                    error = %err.message,
+                    "failed to hydrate persisted session for plugin prompt"
+                );
+                None
+            }
+            Err(BootstrapError::ClientClosed | BootstrapError::ShuttingDown) => None,
+        }
     }
 
-    pub(super) async fn build_session_request(
+    async fn build_session_request(
         &self,
         session_id: String,
         cwd: Option<PathBuf>,
         mcp_servers: Vec<AcpMcpServer>,
         read_only: bool,
         untrusted: bool,
-        initial_client: Option<InitialClientAttach<'_>>,
+        initial_client: Option<&InitialClientAttach<'_>>,
     ) -> BuiltSessionRequest {
         if let Some(client) = &initial_client {
             client.client_rpc.reopen_session(&session_id);
@@ -297,7 +475,7 @@ impl SessionHost {
 
         // Standalone stdio ACP clients manage unspecified read-only tool permissions, while
         // multi-client daemon sessions pass them through to match standalone TUI behavior.
-        let (permission_handler, permission_rx) = permission_channel_with_router(
+        let (permission_handler, permission_rx) = permission_channel(
             Arc::downgrade(&capability_router),
             self.config.single_connection_mode,
         );
@@ -351,17 +529,6 @@ impl SessionHost {
             client_router,
             capability_router,
         }
-    }
-
-    pub(super) async fn register_session(
-        self: &Arc<Self>,
-        reg: SessionRegistration,
-        command_catalog: HeadlessCommandCatalog,
-        ui_snapshot: SessionUiSnapshot,
-        initial_client: Option<InitialClientAttach<'_>>,
-    ) -> Option<RegisteredSession> {
-        self.register_session_inner(reg, command_catalog, ui_snapshot, initial_client, None)
-            .await
     }
 
     async fn register_session_inner(
@@ -608,16 +775,79 @@ async fn load_hydratable_session(
     Some((record, messages, workdir))
 }
 
-pub(super) fn attach_terminal_shutdown(
+async fn replay_initial_history(
     session: &mut AcpSession,
-    capability_router: Arc<CapabilityRouter>,
+    writer: &OutboundWriter,
+    session_id: &str,
+    messages: &[Message],
+) -> std::result::Result<(), BootstrapError> {
+    let tools = Arc::clone(session.agent().tools());
+    let workdir = session.agent().workdir().to_path_buf();
+    if replay_session_history(writer, session_id, &tools, &workdir, messages).await
+        == WriteStatus::Closed
+    {
+        session.run_shutdown().await;
+        return Err(BootstrapError::ClientClosed);
+    }
+    Ok(())
+}
+
+async fn acquire_session_lease(
+    session: &mut AcpSession,
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+    delete_on_err: bool,
+) -> std::result::Result<Option<SessionLease>, BootstrapError> {
+    let sid = session_id.to_owned();
+    let acquired = with_session_store(store, move |guard| {
+        let acquired = guard.acquire_lease(&sid);
+        if acquired.is_err() && delete_on_err {
+            _ = guard.delete_session(&sid);
+        }
+        acquired
+    })
+    .await;
+    match acquired {
+        Ok(lease) => Ok(lease),
+        Err(err) => {
+            session.run_shutdown().await;
+            Err(BootstrapError::Rpc(crate::internal_error(format!(
+                "failed to acquire session lease: {err}"
+            ))))
+        }
+    }
+}
+
+async fn update_session_working_dir(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+    previous_workdir: &str,
+    workdir: &Path,
 ) {
+    let normalized = canonical_workdir(workdir);
+    if normalized != previous_workdir {
+        let id = session_id.to_owned();
+        if let Err(err) = with_session_store(store, move |guard| {
+            guard.update_working_dir(&id, &normalized)
+        })
+        .await
+        {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to update forked ACP session working directory"
+            );
+        }
+    }
+}
+
+fn attach_terminal_shutdown(session: &mut AcpSession, capability_router: Arc<CapabilityRouter>) {
     session.push_on_shutdown(move || async move {
         capability_router.release_all_terminals().await;
     });
 }
 
-pub(super) fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value, Value)> {
+fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value, Value)> {
     let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
     let config_options_json = serde_json::to_value(build_config_options(session))?;
     Ok((modes_json, config_options_json))

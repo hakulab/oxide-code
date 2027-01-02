@@ -1825,14 +1825,16 @@ async fn invoke_plugin_command(
     command: &str,
     args: &str,
 ) -> SessionInvokePluginCommandResult {
+    let params = serde_json::to_value(SessionInvokePluginCommandParams {
+        session_id: session_id.to_owned(),
+        plugin: plugin.to_owned(),
+        command: command.to_owned(),
+        args: args.to_owned(),
+        render: None,
+    })
+    .expect("serialize invoke plugin command params");
     client
-        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-            session_id: session_id.to_owned(),
-            plugin: plugin.to_owned(),
-            command: command.to_owned(),
-            args: args.to_owned(),
-            render: None,
-        })
+        .call_typed(ox_daemon::SESSION_INVOKE_PLUGIN_COMMAND_METHOD, params)
         .await
         .unwrap_or_else(|err| panic!("invoke /{command} failed: {err}"))
 }

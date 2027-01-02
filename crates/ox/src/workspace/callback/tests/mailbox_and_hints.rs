@@ -734,7 +734,7 @@ async fn workspace_scoped_enqueue_prompt_rejects_foreign_sessions() {
 
     drop(client_in);
     drop(reader);
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = conn_task.await;
 }
 
@@ -879,7 +879,7 @@ async fn session_host_notice_forwarder_isolates_workspaces_broadcasts_globals_an
 
     drop(client_in);
     drop(reader);
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = conn_task.await;
 }
 
@@ -981,7 +981,7 @@ async fn daemon_notice_forwarder_routes_targeted_session_id_and_clears_on_discon
     drop(reader_a);
     drop(client_in_b);
     drop(reader_b);
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = conn_task_a.await;
     _ = conn_task_b.await;
 }

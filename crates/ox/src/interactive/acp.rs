@@ -103,7 +103,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     let host = SessionHost::new(host_config, Arc::clone(&factory) as Arc<dyn SessionFactory>);
     pooled_plugins.attach_session_host(&host);
     if let Err(err) = pooled_plugins.start_global_plugins(&factory.base_ws).await {
-        host.shutdown_all().await;
+        host.shutdown_all(false).await;
         pooled_plugins.shutdown().await;
         return Err(err);
     }
@@ -120,7 +120,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     {
         Ok(lease) => lease,
         Err(err) => {
-            host.shutdown_all().await;
+            host.shutdown_all(false).await;
             shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
             return Err(err);
         }
@@ -136,7 +136,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
         ),
     ) {
         drop(startup_lease);
-        host.shutdown_all().await;
+        host.shutdown_all(false).await;
         shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
         return Err(err);
     }
@@ -144,7 +144,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     let result = host
         .serve_connection(tokio::io::stdin(), tokio::io::stdout(), None)
         .await;
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 
     drop(startup_lease);
     shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;

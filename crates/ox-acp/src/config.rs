@@ -18,10 +18,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::AcpSession;
 
-const fn default_proxy_client_capabilities() -> bool {
-    true
-}
-
 /// Frontend configuration decoded from `[acp]` in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +26,10 @@ pub struct AcpConfig {
     /// when the client advertises the corresponding capabilities during `initialize`.
     #[serde(default = "default_proxy_client_capabilities")]
     pub proxy_client_capabilities: bool,
+}
+
+const fn default_proxy_client_capabilities() -> bool {
+    true
 }
 
 impl Default for AcpConfig {
@@ -740,12 +740,12 @@ mod tests {
         let unknown_model = apply_config_option(&mut session, CONFIG_ID_MODEL, "missing")
             .expect_err("unknown model must fail with INVALID_PARAMS");
         assert_eq!(unknown_model.code, INVALID_PARAMS);
+        let unknown_model_msg = &unknown_model.message;
         assert!(
-            unknown_model.message.contains("unknown model `missing`")
-                && unknown_model.message.contains("plain")
-                && unknown_model.message.contains("primary"),
-            "unexpected unknown model error: {}",
-            unknown_model.message
+            unknown_model_msg.contains("unknown model `missing`")
+                && unknown_model_msg.contains("plain")
+                && unknown_model_msg.contains("primary"),
+            "unexpected unknown model error: {unknown_model_msg}"
         );
 
         let switched = apply_config_option(&mut session, CONFIG_ID_MODEL, "plain")
@@ -769,18 +769,14 @@ mod tests {
         let unknown_cfg = apply_config_option(&mut session, "unknown_id", "value")
             .expect_err("unknown configId must fail");
         assert_eq!(unknown_cfg.code, INVALID_PARAMS);
+        let unknown_cfg_msg = &unknown_cfg.message;
         assert!(
-            unknown_cfg
-                .message
-                .contains("unknown config option `unknown_id`")
-                && unknown_cfg.message.contains(CONFIG_ID_MODE)
-                && unknown_cfg.message.contains(CONFIG_ID_MODEL)
-                && unknown_cfg.message.contains(CONFIG_ID_THOUGHT_LEVEL)
-                && unknown_cfg
-                    .message
-                    .contains(CONFIG_ID_MAX_PARALLEL_TOOL_CALLS),
-            "unexpected unknown config option error: {}",
-            unknown_cfg.message
+            unknown_cfg_msg.contains("unknown config option `unknown_id`")
+                && unknown_cfg_msg.contains(CONFIG_ID_MODE)
+                && unknown_cfg_msg.contains(CONFIG_ID_MODEL)
+                && unknown_cfg_msg.contains(CONFIG_ID_THOUGHT_LEVEL)
+                && unknown_cfg_msg.contains(CONFIG_ID_MAX_PARALLEL_TOOL_CALLS),
+            "unexpected unknown config option error: {unknown_cfg_msg}"
         );
     }
 

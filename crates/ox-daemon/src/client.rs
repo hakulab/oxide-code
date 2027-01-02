@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use ox_jsonrpc::{
@@ -18,20 +18,16 @@ use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use crate::protocol::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
     DAEMON_SHUTDOWN_METHOD, DAEMON_STATUS_METHOD, DaemonAttachMode, DaemonAttachParams,
     DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
-    DaemonShutdownParams, DaemonShutdownResult, DaemonStatusResult, SESSION_BTW_METHOD,
-    SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
-    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
-    SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
-    SessionBtwResult, SessionCloseParams, SessionCloseResult, SessionCompactParams,
-    SessionCompactResult, SessionContextMetadataParams, SessionContextMetadataResult,
-    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
-    SessionInjectContextParams, SessionInjectContextResult, SessionInvokePluginCommandParams,
-    SessionInvokePluginCommandResult, SessionRewindParams, SessionRewindResult,
+    DaemonShutdownParams, DaemonShutdownResult, DaemonStatusResult, SESSION_CLOSE_METHOD,
+    SESSION_CONTEXT_METADATA_METHOD, SESSION_FORK_METHOD, SessionCloseParams, SessionCloseResult,
+    SessionContextMetadataParams, SessionContextMetadataResult, SessionForkParams,
+    SessionForkResult,
 };
 use crate::socket::default_log_path;
 
@@ -135,11 +131,9 @@ impl DaemonClient {
                     ErrorKind::NotFound | ErrorKind::ConnectionRefused
                 ) => {}
             Err(err) => {
+                let socket_display = socket_path.display();
                 return Err(err).with_context(|| {
-                    format!(
-                        "failed to connect to ox daemon socket {}",
-                        socket_path.display()
-                    )
+                    format!("failed to connect to ox daemon socket {socket_display}")
                 });
             }
         }
@@ -201,11 +195,9 @@ impl DaemonClient {
             match frame {
                 DaemonFrame::Response(resp) if resp.id == req_id => {
                     if let Some(err) = resp.error {
-                        return Err(anyhow!(
-                            "daemon RPC `{method}` failed ({}): {}",
-                            err.code,
-                            err.message
-                        ));
+                        let code = err.code;
+                        let message = err.message;
+                        return Err(anyhow!("daemon RPC `{method}` failed ({code}): {message}"));
                     }
                     return Ok(resp.result.unwrap_or(Value::Null));
                 }
@@ -307,66 +299,6 @@ impl DaemonClient {
         Ok(())
     }
 
-    /// Rewinds a live session to `params.turn_index` via `_session/rewind`.
-    pub async fn session_rewind(
-        &mut self,
-        params: SessionRewindParams,
-    ) -> Result<SessionRewindResult> {
-        let value = serde_json::to_value(params)?;
-        self.call_typed(SESSION_REWIND_METHOD, value).await
-    }
-
-    /// Triggers manual compaction on a live session via `_session/compact`.
-    pub async fn session_compact(
-        &mut self,
-        session_id: impl Into<String>,
-        focus: Option<String>,
-    ) -> Result<SessionCompactResult> {
-        let params = serde_json::to_value(SessionCompactParams {
-            session_id: session_id.into(),
-            focus,
-        })?;
-        self.call_typed(SESSION_COMPACT_METHOD, params).await
-    }
-
-    /// Runs an ephemeral read-only fork (`/btw`) on a live session via `_session/btw`.
-    pub async fn session_btw(
-        &mut self,
-        session_id: impl Into<String>,
-        prompt: impl Into<String>,
-        btw_id: impl Into<String>,
-    ) -> Result<SessionBtwResult> {
-        let params = serde_json::to_value(SessionBtwParams {
-            session_id: session_id.into(),
-            prompt: prompt.into(),
-            btw_id: btw_id.into(),
-        })?;
-        self.call_typed(SESSION_BTW_METHOD, params).await
-    }
-
-    /// Requests foreground-to-background detachment on the active turn via `_session/detach_task`.
-    pub async fn session_detach_task(
-        &mut self,
-        session_id: impl Into<String>,
-    ) -> Result<SessionDetachTaskResult> {
-        let params = serde_json::to_value(SessionDetachTaskParams {
-            session_id: session_id.into(),
-        })?;
-        self.call_typed(SESSION_DETACH_TASK_METHOD, params).await
-    }
-
-    /// Sends `_session/detach_task` as a fire-and-forget JSON-RPC notification.
-    pub async fn notify_session_detach_task(
-        &mut self,
-        session_id: impl Into<String>,
-    ) -> Result<()> {
-        let params = serde_json::to_value(SessionDetachTaskParams {
-            session_id: session_id.into(),
-        })?;
-        self.send_notification(SESSION_DETACH_TASK_METHOD, params)
-            .await
-    }
-
     /// Queries static context metadata for `session_id` via `_session/context_metadata`.
     pub async fn session_context_metadata(
         &mut self,
@@ -376,29 +308,6 @@ impl DaemonClient {
             session_id: session_id.into(),
         })?;
         self.call_typed(SESSION_CONTEXT_METADATA_METHOD, params)
-            .await
-    }
-
-    /// Appends a user context message to an idle live session via `_session/inject_context`.
-    pub async fn session_inject_context(
-        &mut self,
-        session_id: impl Into<String>,
-        content: impl Into<String>,
-    ) -> Result<SessionInjectContextResult> {
-        let params = serde_json::to_value(SessionInjectContextParams {
-            session_id: session_id.into(),
-            content: content.into(),
-        })?;
-        self.call_typed(SESSION_INJECT_CONTEXT_METHOD, params).await
-    }
-
-    /// Invokes a plugin slash command on `params.session_id` via `_session/invoke_plugin_command`.
-    pub async fn session_invoke_plugin_command(
-        &mut self,
-        params: SessionInvokePluginCommandParams,
-    ) -> Result<SessionInvokePluginCommandResult> {
-        let value = serde_json::to_value(params)?;
-        self.call_typed(SESSION_INVOKE_PLUGIN_COMMAND_METHOD, value)
             .await
     }
 
@@ -473,9 +382,10 @@ pub fn spawn_detached_daemon(
         .process_group(0)
         .kill_on_drop(false);
 
+    let binary_display = binary.display();
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("failed to spawn detached daemon `{}`", binary.display()))?;
+        .with_context(|| format!("failed to spawn detached daemon `{binary_display}`"))?;
     handle.spawn(async move {
         _ = child.wait().await;
     });
@@ -499,11 +409,11 @@ pub async fn wait_for_daemon_stream(socket_path: &Path, timeout: Duration) -> Re
             {
                 let now = Instant::now();
                 if now >= deadline {
+                    let socket_display = socket_path.display();
+                    let timeout_ms = timeout.as_millis();
                     return Err(err).with_context(|| {
                         format!(
-                            "timed out waiting for ox daemon socket {} after {}ms",
-                            socket_path.display(),
-                            timeout.as_millis()
+                            "timed out waiting for ox daemon socket {socket_display} after {timeout_ms}ms"
                         )
                     });
                 }
@@ -512,11 +422,9 @@ pub async fn wait_for_daemon_stream(socket_path: &Path, timeout: Duration) -> Re
                 backoff = (backoff * 2).min(AUTOSTART_MAX_BACKOFF);
             }
             Err(err) => {
+                let socket_display = socket_path.display();
                 return Err(err).with_context(|| {
-                    format!(
-                        "failed to connect to ox daemon socket {}",
-                        socket_path.display()
-                    )
+                    format!("failed to connect to ox daemon socket {socket_display}")
                 });
             }
         }
@@ -545,9 +453,15 @@ fn open_daemon_log_stdio() -> Stdio {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::time::Duration;
 
-    use super::DaemonFrame;
+    use serde_json::json;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::UnixStream;
+    use tokio::time::Instant;
+
+    use super::{DaemonClient, DaemonFrame, wait_for_daemon_stream};
 
     #[test]
     fn parse_line_distinguishes_response_request_notification_and_malformed() {
@@ -572,5 +486,96 @@ mod tests {
         );
 
         assert!(DaemonFrame::parse_line("not valid json").is_err());
+    }
+
+    #[tokio::test]
+    async fn call_buffers_interleaved_frames_and_reports_clean_eof() {
+        let (client_stream, server_stream) = UnixStream::pair().expect("unix stream pair");
+        let mut client = DaemonClient::from_stream(client_stream);
+
+        let server = tokio::spawn(async move {
+            let (read_half, mut write_half) = server_stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+
+            _ = reader.read_line(&mut line).await.expect("read req 1");
+            let frames = [
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1"}}"#,
+                r#"{"jsonrpc":"2.0","id":"ox-perm-1","method":"session/request_permission","params":{}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#,
+            ]
+            .join("\n")
+                + "\n";
+            write_half
+                .write_all(frames.as_bytes())
+                .await
+                .expect("write interleaved frames");
+
+            line.clear();
+            _ = reader.read_line(&mut line).await.expect("read req 2");
+            drop(write_half);
+        });
+
+        let result = client
+            .call("daemon/status", json!({}))
+            .await
+            .expect("call 1");
+        assert_eq!(result, json!({ "ok": true }));
+
+        let first = client.next_frame().await.expect("frame 1").expect("some");
+        assert!(matches!(first, DaemonFrame::Notification(n) if n.method == "session/update"));
+
+        let second = client.next_frame().await.expect("frame 2").expect("some");
+        assert!(
+            matches!(second, DaemonFrame::Request(r) if r.method == "session/request_permission")
+        );
+
+        let err = client
+            .call("daemon/status", json!({}))
+            .await
+            .expect_err("eof must error");
+        assert!(
+            err.to_string()
+                .contains("daemon closed connection while awaiting response"),
+            "unexpected eof error: {err}"
+        );
+
+        server.await.expect("server join");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_daemon_stream_respects_timeout_and_fast_fails_non_transient_errors() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let missing = dir.path().join("missing.sock");
+        let start = Instant::now();
+        let timeout = Duration::from_millis(500);
+        let err = wait_for_daemon_stream(&missing, timeout)
+            .await
+            .expect_err("missing socket must time out");
+        assert!(
+            err.to_string()
+                .contains("timed out waiting for ox daemon socket"),
+            "unexpected timeout error: {err}"
+        );
+        assert_eq!(start.elapsed(), timeout);
+
+        let regular_file = dir.path().join("not-a-dir");
+        std::fs::write(&regular_file, b"plain").expect("write regular file");
+        let invalid_socket = regular_file.join("daemon.sock");
+        let fast_start = Instant::now();
+        let err = wait_for_daemon_stream(&invalid_socket, Duration::from_secs(10))
+            .await
+            .expect_err("non-directory socket path must fail immediately");
+        assert!(
+            err.to_string()
+                .contains("failed to connect to ox daemon socket"),
+            "unexpected fast-fail error: {err}"
+        );
+        let elapsed = fast_start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(10),
+            "non-transient error must not sleep for backoff, elapsed={elapsed:?}"
+        );
     }
 }

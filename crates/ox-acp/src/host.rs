@@ -127,8 +127,8 @@ pub struct SessionHostConfig {
     /// When `true` (standalone `ox acp`), shut down all sessions on connection EOF or
     /// shutdown and use blocking single-client delivery.
     pub single_connection_mode: bool,
-    /// Optional receiver of plugin lifecycle events used to refresh command catalogs across live
-    /// sessions after plugin restarts.
+    /// Optional receiver of plugin lifecycle events used to refresh plugin manifests and command
+    /// catalogs after restarts and notify live sessions when a plugin becomes unavailable.
     pub plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
 }
 
@@ -242,20 +242,20 @@ impl SessionDetachHandles {
     }
 }
 
-struct AttachPin {
+pub(super) struct AttachPin {
     pin: Option<Arc<()>>,
-    cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<SessionCommand>>,
+    cmd_tx: Option<mpsc::UnboundedSender<SessionCommand>>,
 }
 
 impl AttachPin {
-    fn new(pin: Arc<()>, cmd_tx: tokio::sync::mpsc::UnboundedSender<SessionCommand>) -> Self {
+    pub(super) fn new(pin: Arc<()>, cmd_tx: mpsc::UnboundedSender<SessionCommand>) -> Self {
         Self {
             pin: Some(pin),
             cmd_tx: Some(cmd_tx),
         }
     }
 
-    fn defuse(&mut self) {
+    pub(super) fn defuse(&mut self) {
         self.cmd_tx = None;
     }
 }
@@ -303,7 +303,7 @@ struct AttachClientArgs<'a> {
 }
 
 /// Multi-client ACP session host managing live `SessionWorker` tasks,
-/// per-session [`SessionEventBus`]es, `AttachedClientRouter`s, and [`CapabilityRouter`]s.
+/// per-session `SessionEventBus`es, `AttachedClientRouter`s, and [`CapabilityRouter`]s.
 pub struct SessionHost {
     config: SessionHostConfig,
     factory: Arc<dyn SessionFactory>,
@@ -373,7 +373,8 @@ impl SessionHost {
     }
 
     /// Returns the number of currently connected clients.
-    pub fn connected_client_count(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn connected_client_count(&self) -> usize {
         lock_unpoisoned(&self.state).client_attachments.len()
     }
 
@@ -440,7 +441,8 @@ impl SessionHost {
     }
 
     /// Triggers a command catalog refresh on all live sessions (used after plugin restarts).
-    pub fn refresh_all_commands(&self) {
+    #[cfg(test)]
+    pub(crate) fn refresh_all_commands(&self) {
         let guard = lock_unpoisoned(&self.state);
         for hosted in guard.sessions.values() {
             _ = hosted.handle.cmd_tx.send(SessionCommand::RefreshCommands);
@@ -562,14 +564,9 @@ impl SessionHost {
         }
     }
 
-    /// Gracefully shuts down all live sessions and awaits their completion.
-    pub async fn shutdown_all(&self) {
-        self.shutdown_all_with_force(false).await;
-    }
-
     /// Shuts down all live sessions. When `force` is `true`, active worker tasks are aborted
     /// immediately after signalling shutdown. Otherwise workers drain gracefully.
-    pub async fn shutdown_all_with_force(&self, force: bool) {
+    pub async fn shutdown_all(&self, force: bool) {
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
         {
             let mut guard = lock_unpoisoned(&self.state);
@@ -820,7 +817,7 @@ impl SessionHost {
     }
 
     /// Detaches `client_id` from `session_id` without closing the session.
-    pub fn detach_client(
+    pub(crate) fn detach_client(
         &self,
         client_id: ClientId,
         session_id: &str,
@@ -843,7 +840,7 @@ impl SessionHost {
     }
 
     /// Detaches `client_id` from all sessions it was attached to (called on client disconnect).
-    pub fn detach_client_all(&self, client_id: ClientId) {
+    pub(crate) fn detach_client_all(&self, client_id: ClientId) {
         let targets: Vec<SessionDetachHandles> = {
             let mut guard = lock_unpoisoned(&self.state);
             let session_ids = guard

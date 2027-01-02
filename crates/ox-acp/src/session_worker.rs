@@ -259,6 +259,7 @@ pub(crate) enum SessionCommand {
         config_id: String,
         value: String,
     },
+    #[cfg(test)]
     RefreshCommands,
     RefreshPluginManifest {
         plugin_name: String,
@@ -288,6 +289,11 @@ pub(crate) enum SessionCommand {
 /// Host callback invoked after a prompt completes to atomically claim idle-detached auto-close
 /// under host state. Returns a teardown completion callback when claimed.
 pub(crate) type AutoCloseClaimFn = Box<dyn Fn() -> Option<Box<dyn FnOnce() + Send>> + Send + Sync>;
+
+struct AutoCloseState {
+    try_claim: AutoCloseClaimFn,
+    check_pending: bool,
+}
 
 struct CallOnDrop(Option<Box<dyn FnOnce() + Send>>);
 
@@ -367,7 +373,10 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_store: init.session_store,
         session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
-        try_claim_auto_close: init.try_claim_auto_close,
+        auto_close: init.try_claim_auto_close.map(|try_claim| AutoCloseState {
+            try_claim,
+            check_pending: false,
+        }),
         last_published_user_steering: Vec::new(),
         citation_buffer: CitationBuffer::default(),
         cleaned_up: false,
@@ -404,7 +413,7 @@ struct SessionWorker {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
-    try_claim_auto_close: Option<AutoCloseClaimFn>,
+    auto_close: Option<AutoCloseState>,
     last_published_user_steering: Vec<(SteeringMessage, SteeringMode)>,
     citation_buffer: CitationBuffer,
     cleaned_up: bool,
@@ -441,11 +450,7 @@ impl SessionWorker {
         }
     }
 
-    pub(super) fn sync_runtime_usage(&self) {
-        self.sync_runtime_usage_with_window(self.session.agent().config().context_window);
-    }
-
-    pub(super) fn sync_runtime_usage_with_window(&self, context_window: Option<u64>) {
+    pub(super) fn sync_runtime_usage(&self, context_window: Option<u64>) {
         let mut meta = lock_unpoisoned(&self.runtime_meta);
         meta.latest_context_tokens = self.latest_context_tokens;
         meta.context_window = context_window;
@@ -494,6 +499,19 @@ impl SessionWorker {
             if self.enqueue_pending_mailbox_turn() {
                 continue;
             }
+            if self
+                .auto_close
+                .as_ref()
+                .is_some_and(|state| state.check_pending)
+            {
+                let before = self.session.agent().session_close_hook_count();
+                if self.maybe_auto_close_idle_detached(before).await {
+                    break;
+                }
+                if !self.prompt_queue.is_empty() {
+                    continue;
+                }
+            }
 
             let cmd = tokio::select! {
                 biased;
@@ -526,14 +544,6 @@ impl SessionWorker {
                     continue;
                 }
             };
-
-            if matches!(cmd, SessionCommand::CheckAutoClose) {
-                let before = self.session.agent().session_close_hook_count();
-                if self.maybe_auto_close_idle_detached(before).await {
-                    break;
-                }
-                continue;
-            }
 
             if self.handle_idle_command(cmd).await {
                 break;
@@ -583,8 +593,6 @@ impl SessionWorker {
     /// must exit.
     async fn handle_idle_command(&mut self, cmd: SessionCommand) -> bool {
         match cmd {
-            SessionCommand::Prompt(queued) => self.handle_prompt_submission_idle(queued).await,
-
             SessionCommand::EnqueuePrompt {
                 queued,
                 cancel,
@@ -673,7 +681,12 @@ impl SessionWorker {
                 true
             }
 
-            SessionCommand::CheckAutoClose => false,
+            SessionCommand::CheckAutoClose => {
+                if let Some(state) = &mut self.auto_close {
+                    state.check_pending = true;
+                }
+                false
+            }
 
             SessionCommand::Shutdown => {
                 self.session_cancel.cancel();
@@ -706,6 +719,8 @@ impl SessionWorker {
     /// Processes commands whose behavior is identical whether the worker is idle or in flight.
     async fn handle_shared_command(&mut self, cmd: SessionCommand) -> WriteStatus {
         match cmd {
+            SessionCommand::Prompt(queued) => self.handle_prompt_submission(queued).await,
+
             SessionCommand::Compact {
                 client_id,
                 id,
@@ -757,6 +772,7 @@ impl SessionWorker {
                     .await
             }
 
+            #[cfg(test)]
             SessionCommand::RefreshCommands => self.refresh_commands().await,
 
             SessionCommand::RefreshPluginManifest {
@@ -1190,11 +1206,6 @@ impl SessionWorker {
         detach: Option<&DetachHandle>,
     ) -> Option<WorkerControl> {
         match cmd {
-            SessionCommand::Prompt(queued) => {
-                (self.handle_prompt_submission_in_flight(queued).await == WriteStatus::Closed)
-                    .then_some(WorkerControl::OutputClosed)
-            }
-
             SessionCommand::EnqueuePrompt {
                 queued,
                 cancel,
@@ -1285,7 +1296,12 @@ impl SessionWorker {
 
             SessionCommand::Close { id, reply_to } => Some(WorkerControl::Close(id, reply_to)),
 
-            SessionCommand::CheckAutoClose => None,
+            SessionCommand::CheckAutoClose => {
+                if let Some(state) = &mut self.auto_close {
+                    state.check_pending = true;
+                }
+                None
+            }
 
             SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
 
@@ -1616,11 +1632,20 @@ impl SessionWorker {
         if self.drain_ready_commands().await {
             return true;
         }
+        if let Some(state) = &mut self.auto_close {
+            state.check_pending = false;
+        }
         _ = self.enqueue_pending_mailbox_turn();
-        if !self.prompt_queue.is_empty() || self.client_router.attached_client_count() > 0 {
+        if !self.prompt_queue.is_empty()
+            || !self.in_flight_commands.is_empty()
+            || self.client_router.attached_client_count() > 0
+        {
             return false;
         }
-        let Some(teardown_complete) = self.try_claim_auto_close.as_ref().and_then(|claim| claim())
+        let Some(teardown_complete) = self
+            .auto_close
+            .as_ref()
+            .and_then(|state| (state.try_claim)())
         else {
             return false;
         };
@@ -1649,13 +1674,15 @@ impl SessionWorker {
         let unknown_session_msg = format!("unknown session `{session_id}`");
         match cmd {
             SessionCommand::EnqueuePrompt { .. }
-            | SessionCommand::RefreshCommands
             | SessionCommand::RefreshPluginManifest { .. }
             | SessionCommand::PluginUnavailable { .. }
             | SessionCommand::PublishPluginNotice(_)
             | SessionCommand::CancelRequest { .. }
             | SessionCommand::CheckAutoClose
             | SessionCommand::Shutdown => {}
+
+            #[cfg(test)]
+            SessionCommand::RefreshCommands => {}
 
             SessionCommand::Steer { id, reply_to, .. } => {
                 let err = RpcError::invalid_request(unknown_session_msg);

@@ -16,10 +16,10 @@ pub type ClientId = u64;
 
 /// Default maximum number of serialized `session/update` frames retained in a session's ring
 /// buffer.
-pub const DEFAULT_EVENT_RING_MAX_FRAMES: usize = 2_048;
+pub(crate) const DEFAULT_EVENT_RING_MAX_FRAMES: usize = 2_048;
 
 /// Default maximum total serialized byte size retained in a session's ring buffer (4 MiB).
-pub const DEFAULT_EVENT_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const DEFAULT_EVENT_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 const BUFFERING_CHANNEL_CAPACITY: usize = 512;
 
@@ -36,17 +36,17 @@ pub enum ReplayMode {
 }
 
 /// Replay instructions returned atomically when a client subscribes to a [`SessionEventBus`].
-pub struct ReplayPlan {
+pub(crate) struct ReplayPlan {
     /// Latest sequence number published on the session at subscription time (`0` if none).
-    pub latest_seq: u64,
+    pub(crate) latest_seq: u64,
     /// Replay strategy to bring the client up to `latest_seq`.
-    pub strategy: ReplayStrategy,
+    pub(crate) strategy: ReplayStrategy,
     /// Live frame receiver buffering events emitted concurrently during replay.
-    pub live_rx: mpsc::Receiver<(u64, Arc<String>)>,
+    pub(crate) live_rx: mpsc::Receiver<(u64, Arc<String>)>,
 }
 
 /// Strategy selected by [`SessionEventBus::subscribe_and_plan_replay`].
-pub enum ReplayStrategy {
+pub(crate) enum ReplayStrategy {
     /// Ring buffer still covers `after_seq`, so send these frames directly in order.
     Delta {
         /// Ring frames with `seq > after_seq`, ordered monotonically.
@@ -85,7 +85,7 @@ struct EventBusState {
 }
 
 /// Per-session `session/update` sequencer, bounded ring buffer, and multi-subscriber fanout bus.
-pub struct SessionEventBus {
+pub(crate) struct SessionEventBus {
     emit_seq_meta: bool,
     fail_on_no_subscribers: bool,
     max_frames: usize,
@@ -280,7 +280,8 @@ impl SessionEventBus {
     }
 
     /// Returns the number of currently subscribed clients.
-    pub fn subscriber_count(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn subscriber_count(&self) -> usize {
         lock_unpoisoned(&self.state).subscribers.len()
     }
 

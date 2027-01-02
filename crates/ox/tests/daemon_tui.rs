@@ -158,7 +158,7 @@ fn spawn_test_daemon(
         },
         host,
     );
-    let join = tokio::spawn(server.run());
+    let join = tokio::spawn(async move { server.bind()?.run_with_cleanup(|| async {}).await });
     (socket_path, shutdown, join)
 }
 
