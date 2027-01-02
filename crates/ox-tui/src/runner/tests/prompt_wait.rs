@@ -783,6 +783,83 @@ async fn denying_queued_subagent_permission_never_stalls_sibling_prompts_or_exec
     }
 }
 
+#[test]
+fn prompt_wait_tracker_ignores_subagent_focus_switches_and_reports_root_session_id() {
+    let mut app = test_app()
+        .with_cwd("/workspace")
+        .with_session_id("root-session");
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-1".into(),
+        description: "audit".into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: Usage::default(),
+        lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("sub-session".into()),
+    }));
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-idle".into(),
+        description: "idle".into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: Usage::default(),
+        lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
+        state: TeammateState::Waiting,
+        turns: 0,
+        session_id: Some("idle-sub-session".into()),
+    }));
+
+    let recorded = Arc::new(Mutex::new(Vec::<HookInput>::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let mut host = TestHost::<TestBackend> {
+        on_prompt_wait: Box::new(move |input| {
+            recorded_cb.lock().expect("lock").push(input);
+        }),
+        ..TestHost::default()
+    };
+
+    // Constructing while focused on a busy subagent with an idle root must not fire IdlePrompt.
+    assert!(app.focus_subagent("worker-1"));
+    assert!(app.is_busy());
+    assert!(!app.root_is_busy());
+    let mut tracker = PromptWaitTracker::new(&app);
+    tracker.sync(&app, &mut host);
+
+    assert!(app.focus_session(SessionTarget::Root));
+    assert!(!app.is_busy());
+    tracker.sync(&app, &mut host);
+    assert!(
+        recorded.lock().expect("lock").is_empty(),
+        "constructing on a busy subagent and returning to idle root must not fire IdlePrompt"
+    );
+
+    // Constructing while root is busy and an idle subagent is focused must still seed was_busy.
+    _ = app.submit_user_message("hello".into(), Vec::new());
+    assert!(app.focus_subagent("worker-idle"));
+    assert!(!app.is_busy());
+    assert!(app.root_is_busy());
+    assert_eq!(app.session_id(), Some("idle-sub-session"));
+    let mut busy_tracker = PromptWaitTracker::new(&app);
+
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    busy_tracker.sync(&app, &mut host);
+
+    let hooks = recorded.lock().expect("lock");
+    assert_eq!(hooks.len(), 1, "root turn completion must fire IdlePrompt");
+    assert_eq!(hooks[0].wait_kind, Some(PromptWaitKind::IdlePrompt));
+    assert_eq!(hooks[0].session_id.as_deref(), Some("root-session"));
+}
+
 #[derive(Clone, Copy)]
 struct DenyCase {
     label: &'static str,
@@ -1238,83 +1315,6 @@ fn assert_sibling_permission_outcomes(
             "{case_label}: worker `{worker}` final snapshot state"
         );
     }
-}
-
-#[test]
-fn prompt_wait_tracker_ignores_subagent_focus_switches_and_reports_root_session_id() {
-    let mut app = test_app()
-        .with_cwd("/workspace")
-        .with_session_id("root-session");
-    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
-        name: "worker-1".into(),
-        description: "audit".into(),
-        profile: None,
-        model: TEST_MODEL.into(),
-        reasoning_effort: None,
-        context_window: None,
-        usage: Usage::default(),
-        lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
-        state: TeammateState::Running,
-        turns: 1,
-        session_id: Some("sub-session".into()),
-    }));
-    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
-        name: "worker-idle".into(),
-        description: "idle".into(),
-        profile: None,
-        model: TEST_MODEL.into(),
-        reasoning_effort: None,
-        context_window: None,
-        usage: Usage::default(),
-        lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
-        state: TeammateState::Waiting,
-        turns: 0,
-        session_id: Some("idle-sub-session".into()),
-    }));
-
-    let recorded = Arc::new(Mutex::new(Vec::<HookInput>::new()));
-    let recorded_cb = Arc::clone(&recorded);
-    let mut host = TestHost::<TestBackend> {
-        on_prompt_wait: Box::new(move |input| {
-            recorded_cb.lock().expect("lock").push(input);
-        }),
-        ..TestHost::default()
-    };
-
-    // Constructing while focused on a busy subagent with an idle root must not fire IdlePrompt.
-    assert!(app.focus_subagent("worker-1"));
-    assert!(app.is_busy());
-    assert!(!app.root_is_busy());
-    let mut tracker = PromptWaitTracker::new(&app);
-    tracker.sync(&app, &mut host);
-
-    assert!(app.focus_session(SessionTarget::Root));
-    assert!(!app.is_busy());
-    tracker.sync(&app, &mut host);
-    assert!(
-        recorded.lock().expect("lock").is_empty(),
-        "constructing on a busy subagent and returning to idle root must not fire IdlePrompt"
-    );
-
-    // Constructing while root is busy and an idle subagent is focused must still seed was_busy.
-    _ = app.submit_user_message("hello".into(), Vec::new());
-    assert!(app.focus_subagent("worker-idle"));
-    assert!(!app.is_busy());
-    assert!(app.root_is_busy());
-    assert_eq!(app.session_id(), Some("idle-sub-session"));
-    let mut busy_tracker = PromptWaitTracker::new(&app);
-
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: Vec::new(),
-    });
-    busy_tracker.sync(&app, &mut host);
-
-    let hooks = recorded.lock().expect("lock");
-    assert_eq!(hooks.len(), 1, "root turn completion must fire IdlePrompt");
-    assert_eq!(hooks[0].wait_kind, Some(PromptWaitKind::IdlePrompt));
-    assert_eq!(hooks[0].session_id.as_deref(), Some("root-session"));
 }
 
 fn assert_sibling_prompt_wait_hooks(fired: &[HookInput], case: DenyCase) {
