@@ -11,11 +11,11 @@ sidebar:
 
 Automatic routing is controlled by `[daemon].enabled` in [`config.toml`][configuration-daemon] and per-invocation flags:
 
-| `[daemon].enabled` | Default routing                                                                            | Override behavior                                                                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `"auto"` (default) | Routes local `ox` / `ox chat` and `ox run` through `ox daemon`, auto-starting it on demand | Falls back to standalone in CI, for `ox acp`, when incompatible CLI flags are passed, or when `OX_CONFIG` differs from a running daemon |
-| `true`             | Routes `ox` / `ox chat`, `ox run`, and `ox acp` through `ox daemon`, including in CI       | Rejects incompatible CLI flags and `OX_CONFIG` mismatches strictly unless `--no-daemon` or `OX_NO_DAEMON` is set                        |
-| `false`            | Runs standalone by default                                                                 | Routes through `ox daemon` only when `--daemon` or `ox run --detach` is passed                                                          |
+| `[daemon].enabled` | Default routing                                                                            | Override behavior                                                                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"auto"` (default) | Routes local `ox` / `ox chat` and `ox run` through `ox daemon`, auto-starting it on demand | Auto-restarts an idle mismatched daemon, and falls back to standalone in CI, for `ox acp`, on incompatible CLI flags, on `OX_CONFIG` mismatch, or on binary / version mismatch with active sessions     |
+| `true`             | Routes `ox` / `ox chat`, `ox run`, and `ox acp` through `ox daemon`, including in CI       | Auto-restarts an idle mismatched daemon, and rejects incompatible CLI flags, `OX_CONFIG` mismatches, and binary / version mismatches with active sessions unless `--no-daemon` or `OX_NO_DAEMON` is set |
+| `false`            | Runs standalone by default                                                                 | Routes through `ox daemon` only when `--daemon` or `ox run --detach` is passed                                                                                                                          |
 
 Additional routing rules:
 
@@ -23,6 +23,7 @@ Additional routing rules:
 - **Opting out**: Pass `--no-daemon` or set `OX_NO_DAEMON=1` (any non-empty value except `0`, `false`, `no`, or `off`) to run standalone under `"auto"` or `true`.
 - **Forcing daemon mode**: Passing `--daemon` overrides `[daemon].enabled = false` and `OX_NO_DAEMON`. Passing `ox run --detach` also forces daemon mode unless `OX_NO_DAEMON` is enabled without `--daemon`, in which case it returns an error.
 - **Inherited config**: `OX_CONFIG` is allowed in daemon client mode to load `[daemon]`, `[attachments]`, and TUI settings and is inherited when auto-starting the daemon. When a daemon is already running with a different effective config path, `"auto"` mode warns on stderr and falls back to standalone, while forced daemon mode (`--daemon`, `--detach`, or `[daemon].enabled = true`) returns an error directing you to `ox daemon restart --config <path>` or `--no-daemon`.
+- **Binary / version mismatch**: `daemon/status` records the running daemon's `version` and canonical `exePath`. When a client connects to a running daemon whose `version` or canonical executable path differs from the current `ox` binary (for example after a Nix or Homebrew upgrade), an idle daemon with zero live sessions is automatically stopped so the client starts a fresh daemon. When live sessions are active, `"auto"` mode warns on stderr and falls back to standalone, while forced daemon mode (`--daemon`, `--detach`, or `[daemon].enabled = true`) returns an error directing you to `ox daemon restart` or `--no-daemon`.
 
 ### Standalone-Only and Daemon-Startup-Only Flags
 

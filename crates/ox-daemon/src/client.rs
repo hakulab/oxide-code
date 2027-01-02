@@ -23,15 +23,15 @@ use crate::protocol::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
     DAEMON_SHUTDOWN_METHOD, DAEMON_STATUS_METHOD, DaemonAttachMode, DaemonAttachParams,
     DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
-    DaemonShutdownParams, DaemonStatusResult, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD,
-    SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD,
-    SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
-    SESSION_REWIND_METHOD, SessionBtwParams, SessionBtwResult, SessionCloseParams,
-    SessionCloseResult, SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
-    SessionContextMetadataResult, SessionDetachTaskParams, SessionDetachTaskResult,
-    SessionForkParams, SessionForkResult, SessionInjectContextParams, SessionInjectContextResult,
-    SessionInvokePluginCommandParams, SessionInvokePluginCommandResult, SessionRewindParams,
-    SessionRewindResult,
+    DaemonShutdownParams, DaemonShutdownResult, DaemonStatusResult, SESSION_BTW_METHOD,
+    SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
+    SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
+    SessionBtwResult, SessionCloseParams, SessionCloseResult, SessionCompactParams,
+    SessionCompactResult, SessionContextMetadataParams, SessionContextMetadataResult,
+    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
+    SessionInjectContextParams, SessionInjectContextResult, SessionInvokePluginCommandParams,
+    SessionInvokePluginCommandResult, SessionRewindParams, SessionRewindResult,
 };
 use crate::socket::default_log_path;
 
@@ -284,9 +284,21 @@ impl DaemonClient {
 
     /// Requests daemon shutdown (`daemon/shutdown`).
     pub async fn shutdown(&mut self, force: bool) -> Result<()> {
-        let params = serde_json::to_value(DaemonShutdownParams { force })?;
+        let params = serde_json::to_value(DaemonShutdownParams {
+            force,
+            only_if_idle: false,
+        })?;
         _ = self.call(DAEMON_SHUTDOWN_METHOD, params).await?;
         Ok(())
+    }
+
+    /// Requests graceful daemon shutdown only if no live sessions are hosted.
+    pub async fn shutdown_if_idle(&mut self) -> Result<DaemonShutdownResult> {
+        let params = serde_json::to_value(DaemonShutdownParams {
+            force: false,
+            only_if_idle: true,
+        })?;
+        self.call_typed(DAEMON_SHUTDOWN_METHOD, params).await
     }
 
     /// Sends standard ACP `shutdown` to close only this client connection cleanly.

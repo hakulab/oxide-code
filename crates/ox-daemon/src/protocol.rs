@@ -54,7 +54,11 @@ pub struct DaemonStatusResult {
     /// Operating system process ID of the daemon.
     pub pid: u32,
     /// `oxide-code` version string.
+    #[serde(default)]
     pub version: String,
+    /// Canonical UTF-8 path to the daemon executable, if resolved at startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe_path: Option<String>,
     /// Unix domain socket path bound by the daemon.
     pub socket_path: String,
     /// RFC 3339 startup timestamp.
@@ -170,4 +174,111 @@ pub struct DaemonShutdownParams {
     /// When `true`, abort active turns immediately instead of waiting for graceful teardown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
+    /// When `true`, refuse shutdown if any live sessions are currently hosted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_if_idle: bool,
+}
+
+/// Response payload for `daemon/shutdown`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonShutdownResult {
+    /// Whether shutdown was initiated (`true`) or refused because live sessions remain.
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    /// Number of live sessions that prevented an `onlyIfIdle` shutdown, if any.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub live_sessions: usize,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field references"
+)]
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{DaemonShutdownResult, DaemonStatusResult};
+
+    #[test]
+    fn daemon_status_roundtrips_exe_path() {
+        let status = DaemonStatusResult {
+            pid: 99,
+            version: "0.2.0".to_owned(),
+            exe_path: Some("/nix/store/aaa-oxide-code-0.2.0/bin/ox".to_owned()),
+            socket_path: "/tmp/ox/daemon.sock".to_owned(),
+            started_at: "2026-01-01T00:00:00Z".to_owned(),
+            uptime_secs: 5,
+            auto_started: false,
+            attached_clients: 1,
+            live_sessions: 2,
+            active_standing_hooks: 0,
+            config_path: None,
+        };
+
+        let encoded = serde_json::to_value(&status).expect("serialize status");
+        let decoded: DaemonStatusResult =
+            serde_json::from_value(encoded.clone()).expect("deserialize status");
+
+        assert_eq!(
+            encoded["exePath"],
+            json!("/nix/store/aaa-oxide-code-0.2.0/bin/ox")
+        );
+        assert_eq!(decoded, status);
+    }
+
+    #[test]
+    fn daemon_status_deserializes_legacy_payload_without_version_or_exe_path() {
+        let legacy = json!({
+            "pid": 4242,
+            "socketPath": "/tmp/ox/daemon.sock",
+            "startedAt": "2026-01-01T00:00:00Z",
+            "uptimeSecs": 12,
+            "autoStarted": true,
+            "attachedClients": 0,
+            "liveSessions": 0,
+            "activeStandingHooks": 0,
+        });
+
+        let status: DaemonStatusResult =
+            serde_json::from_value(legacy).expect("legacy status payload deserializes");
+
+        assert_eq!(status.pid, 4242);
+        assert_eq!(status.version, "");
+        assert_eq!(status.exe_path, None);
+        assert_eq!(status.config_path, None);
+    }
+
+    #[test]
+    fn daemon_shutdown_result_deserializes_legacy_and_refused_payloads() {
+        let legacy: DaemonShutdownResult =
+            serde_json::from_value(json!({ "ok": true })).expect("legacy shutdown result");
+        assert_eq!(
+            legacy,
+            DaemonShutdownResult {
+                ok: true,
+                live_sessions: 0,
+            }
+        );
+
+        let refused: DaemonShutdownResult =
+            serde_json::from_value(json!({ "ok": false, "liveSessions": 3 }))
+                .expect("refused shutdown result");
+        assert_eq!(
+            refused,
+            DaemonShutdownResult {
+                ok: false,
+                live_sessions: 3,
+            }
+        );
+    }
 }

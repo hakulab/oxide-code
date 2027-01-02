@@ -1703,6 +1703,9 @@ async fn daemon_status_attached_clients_excludes_unattached_status_probes() {
 
     let mut probe = connect_ready(&socket_path).await;
     let status_one = probe.status().await.expect("status while c1 attached to 1");
+    let expected_exe = ox_sys::fs::current_exe_canonical()
+        .and_then(|path| path.into_os_string().into_string().ok());
+    assert_eq!(status_one.exe_path, expected_exe);
     assert_eq!(status_one.live_sessions, 1);
     assert_eq!(status_one.attached_clients, 1);
 
@@ -1755,6 +1758,60 @@ async fn daemon_status_attached_clients_excludes_unattached_status_probes() {
     }
 
     probe.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("server exits")
+        .expect("join")
+        .expect("server ok");
+}
+
+#[tokio::test]
+async fn daemon_shutdown_only_if_idle_refuses_when_live_session_exists_and_succeeds_when_idle() {
+    let dir = TempDir::new().expect("tempdir");
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, workdir| {
+            let agent = AgentTestBuilder::new(&workdir)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("init c1");
+    let cwd = dir.path().display().to_string();
+    let created = c1
+        .call("session/new", json!({ "cwd": cwd }))
+        .await
+        .expect("session/new");
+    let sid = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let mut probe = connect_ready(&socket_path).await;
+    let refused = probe.shutdown_if_idle().await.expect("shutdown_if_idle");
+    assert!(
+        !refused.ok,
+        "shutdown_if_idle must refuse with live session"
+    );
+    assert_eq!(refused.live_sessions, 1);
+    assert_eq!(
+        probe
+            .status()
+            .await
+            .expect("daemon stays alive")
+            .live_sessions,
+        1
+    );
+
+    _ = c1.session_close(&sid, false).await.expect("close session");
+    let accepted = probe.shutdown_if_idle().await.expect("shutdown_if_idle");
+    assert!(accepted.ok, "shutdown_if_idle must accept once idle");
+    assert_eq!(accepted.live_sessions, 0);
+
     tokio::time::timeout(Duration::from_secs(3), server_task)
         .await
         .expect("server exits")
