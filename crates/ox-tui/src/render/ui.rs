@@ -307,16 +307,16 @@ fn render_main_layout(
     let hint = has_explicit_hints_slot
         .then(|| prepare_contextual_hint(app, ctx, config))
         .flatten();
-    let (slots, constraints, chrome_plan, task_strip_plan) = plan_main_layout(
+    let (slots, constraints, chrome_plan, task_strip_plan) = plan_main_layout(MainLayoutPlanCtx {
         app,
         config,
         root_area,
-        prepared_hint_height(hint.as_deref()),
-        activity_parts.as_ref(),
-        status_message.as_ref(),
-        pending_steering.len(),
+        hint_height: prepared_hint_height(hint.as_deref()),
+        activity: activity_parts.as_ref(),
+        status_message: status_message.as_ref(),
+        pending_steering_len: pending_steering.len(),
         suppress_task_strip,
-    );
+    });
     let areas = Layout::vertical(constraints).split(root_area);
     let (slots_out, show_jump_pill) = render_main_slots(
         MainSlotsCtx {
@@ -362,25 +362,36 @@ fn render_main_layout(
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "layout planner receives prepared slot heights and task-strip suppression flag"
-)]
-fn plan_main_layout<'a>(
-    app: &App,
-    config: &TuiConfig,
+#[derive(Clone, Copy)]
+struct MainLayoutPlanCtx<'a> {
+    app: &'a App,
+    config: &'a TuiConfig,
     root_area: Rect,
     hint_height: u16,
     activity: Option<&'a ActivityParts<'a>>,
     status_message: Option<&'a StatusMessageParts<'a>>,
     pending_steering_len: usize,
     suppress_task_strip: bool,
+}
+
+fn plan_main_layout(
+    ctx: MainLayoutPlanCtx<'_>,
 ) -> (
     Vec<ResolvedSlot>,
     Vec<Constraint>,
-    AboveInputChromePlan<'a>,
+    AboveInputChromePlan<'_>,
     Option<TaskStripPlan>,
 ) {
+    let MainLayoutPlanCtx {
+        app,
+        config,
+        root_area,
+        hint_height,
+        activity,
+        status_message,
+        pending_steering_len,
+        suppress_task_strip,
+    } = ctx;
     let show_root_perm_banner = *app.focused_target() == SessionTarget::Root
         && !config.layout.slots.contains(&LayoutSlot::Header)
         && app.unfocused_pending_permission_count() > 0;

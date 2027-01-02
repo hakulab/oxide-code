@@ -41,7 +41,7 @@ pub struct DockLayout {
     pub narrow_fullscreen: Option<DockSlot>,
     /// True when [`PaneKind::Agents`] is visibly docked in a non-empty slot rect.
     pub agents_docked_visible: bool,
-    /// True when `frame_area.width >= cfg.min_side_cols` and side-by-side splits fit.
+    /// True when `frame_area.width >= cfg.side_breakpoint` and side-by-side splits fit.
     pub is_wide: bool,
 }
 
@@ -56,10 +56,10 @@ impl DockLayout {
     }
 
     #[must_use]
-    pub const fn is_slot_visible(&self, slot: DockSlot) -> bool {
+    pub fn is_slot_visible(&self, slot: DockSlot) -> bool {
         self.slot_rect(slot).is_some()
-            || matches!(self.bottom_source, Some(src) if src as u8 == slot as u8)
-            || matches!(self.narrow_fullscreen, Some(fs) if fs as u8 == slot as u8)
+            || self.bottom_source == Some(slot)
+            || self.narrow_fullscreen == Some(slot)
     }
 }
 
@@ -83,10 +83,7 @@ pub fn compute_dock_layout(
         .min_primary_cols
         .saturating_add(MIN_SIDE_DOCK_COLS)
         .saturating_add(1);
-    let effective_breakpoint = cfg
-        .side_breakpoint
-        .max(cfg.min_side_cols)
-        .max(physical_min_width);
+    let effective_breakpoint = cfg.side_breakpoint.max(physical_min_width);
     let can_fit_side = frame_area.width >= effective_breakpoint;
 
     if !can_fit_side {
@@ -239,20 +236,6 @@ fn compute_narrow_layout(
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "scaled value is checked finite, positive, and bounded by u16 total"
-)]
-fn scale_u16(total: u16, ratio: f32, fallback: u16) -> u16 {
-    let px = (f32::from(total) * ratio).round();
-    if px.is_finite() && px > 0.0 {
-        (px as u16).min(total)
-    } else {
-        fallback
-    }
-}
-
 fn resolve_side_widths(
     total_w: u16,
     want_left: bool,
@@ -265,27 +248,16 @@ fn resolve_side_widths(
     let desired = |ratio: f32| -> u16 {
         scale_u16(total_w, ratio, MIN_SIDE_DOCK_COLS).max(MIN_SIDE_DOCK_COLS)
     };
+    let max_single = total_w.saturating_sub(min_primary_cols.saturating_add(1));
+    let fit_single = |ratio: f32| -> u16 {
+        let w = desired(ratio).min(max_single);
+        if w >= MIN_SIDE_DOCK_COLS { w } else { 0 }
+    };
 
     match (want_left, want_right) {
         (false, false) => (0, 0),
-        (true, false) => {
-            let max_side = total_w.saturating_sub(min_primary_cols.saturating_add(1));
-            let w = desired(left_ratio).min(max_side);
-            if w >= MIN_SIDE_DOCK_COLS {
-                (w, 0)
-            } else {
-                (0, 0)
-            }
-        }
-        (false, true) => {
-            let max_side = total_w.saturating_sub(min_primary_cols.saturating_add(1));
-            let w = desired(right_ratio).min(max_side);
-            if w >= MIN_SIDE_DOCK_COLS {
-                (0, w)
-            } else {
-                (0, 0)
-            }
-        }
+        (true, false) => (fit_single(left_ratio), 0),
+        (false, true) => (0, fit_single(right_ratio)),
         (true, true) => {
             let dl = desired(left_ratio);
             let dr = desired(right_ratio);
@@ -306,21 +278,10 @@ fn resolve_side_widths(
                     return (shrunk_l, shrunk_r);
                 }
             }
-            let max_single = total_w.saturating_sub(min_primary_cols.saturating_add(1));
             if focus == NormalFocus::Dock(DockSlot::Left) {
-                let w = dl.min(max_single);
-                if w >= MIN_SIDE_DOCK_COLS {
-                    (w, 0)
-                } else {
-                    (0, 0)
-                }
+                (fit_single(left_ratio), 0)
             } else {
-                let w = dr.min(max_single);
-                if w >= MIN_SIDE_DOCK_COLS {
-                    (0, w)
-                } else {
-                    (0, 0)
-                }
+                (0, fit_single(right_ratio))
             }
         }
     }
@@ -362,6 +323,20 @@ fn split_center_with_bottom(
         bottom_h,
     );
     (primary, Some(div), Some(bottom), Some(source))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "scaled value is checked finite, positive, and bounded by u16 total"
+)]
+fn scale_u16(total: u16, ratio: f32, fallback: u16) -> u16 {
+    let px = (f32::from(total) * ratio).round();
+    if px.is_finite() && px > 0.0 {
+        (px as u16).min(total)
+    } else {
+        fallback
+    }
 }
 
 fn is_agents_visible(
@@ -420,17 +395,17 @@ pub(super) fn render_docked_workspace(
     };
     let layout = compute_dock_layout(frame_area, app.dock(), focus, &config.layout);
     app.record_dock_layout(frame_area, layout);
-    if let Some(diff) = app.diff_pane() {
-        diff.record_layout_wide(layout.is_wide);
-    }
 
     if let Some(slot) = layout.narrow_fullscreen {
         render_narrow_fullscreen(app, slot, ctx, config, frame, frame_area, hits);
         return;
     }
 
-    let show_side_badge = !layout.is_wide
-        && (app.side_chat().is_some() || app.is_diff_pane_open() || app.is_agents_pane_open());
+    let hidden_side_chat =
+        app.side_chat().is_some() && !app.dock().is_pane_active(PaneKind::SideChat);
+    let show_side_badge = hidden_side_chat
+        || (!layout.is_wide
+            && (app.side_chat().is_some() || app.is_diff_pane_open() || app.is_agents_pane_open()));
     render_main_layout(
         app,
         config,
@@ -647,44 +622,27 @@ fn render_dock_frame<'a>(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    render_dock_top_bar(
-        slot,
-        app,
-        ctx,
-        border_style,
-        focused,
-        ascii,
-        frame,
-        area,
-        hits,
-    );
-
-    if inner.width == 0 || inner.height == 0 {
-        return None;
-    }
-    hits.push_selectable(inner);
-
-    Some(DockFrame {
+    let dock_frame = DockFrame {
         slot,
         inner,
         ctx,
         focused,
         border_style,
         ascii,
-    })
+    };
+    render_dock_top_bar(&dock_frame, app, frame, area, hits);
+
+    if inner.width == 0 || inner.height == 0 {
+        return None;
+    }
+    hits.push_selectable(inner);
+
+    Some(dock_frame)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "top bar needs slot, chrome styles, frame, area, and hit map"
-)]
 fn render_dock_top_bar(
-    slot: DockSlot,
+    dock: &DockFrame<'_>,
     app: &App,
-    ctx: RenderCtx<'_>,
-    border_style: Style,
-    focused: bool,
-    ascii: bool,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -692,6 +650,7 @@ fn render_dock_top_bar(
     if area.width < 6 {
         return;
     }
+    let slot = dock.slot;
     let slot_state = app.dock().slot(slot);
     if slot_state.tabs.is_empty() {
         return;
@@ -704,7 +663,7 @@ fn render_dock_top_bar(
         1,
     );
     let bar_w = usize::from(bar_area.width);
-    let close_glyph = if ascii { "x" } else { "×" };
+    let close_glyph = if dock.ascii { "x" } else { "×" };
     let close_label = format!(" {close_glyph} ");
     let close_w = close_label.width();
     let tabs_budget = bar_w.saturating_sub(close_w);
@@ -714,25 +673,26 @@ fn render_dock_top_bar(
 
     for (idx, &pane) in slot_state.tabs.iter().enumerate() {
         let is_active = slot_state.active == Some(pane);
-        let label = format!(" {} ", pane.label());
+        let pane_label = pane.label();
+        let label = format!(" {pane_label} ");
         let label_w = label.width();
         let sep_w = usize::from(idx > 0);
         if col + sep_w + label_w > tabs_budget {
             break;
         }
         if idx > 0 {
-            let sep = if ascii { "|" } else { "│" };
-            spans.push(Span::styled(sep, border_style));
+            let sep = if dock.ascii { "|" } else { "│" };
+            spans.push(Span::styled(sep, dock.border_style));
             col += 1;
         }
         let style = if is_active {
-            if focused {
-                ctx.theme.overlay.title.add_modifier(Modifier::BOLD)
+            if dock.focused {
+                dock.ctx.theme.overlay.title.add_modifier(Modifier::BOLD)
             } else {
-                ctx.theme.overlay.item.add_modifier(Modifier::BOLD)
+                dock.ctx.theme.overlay.item.add_modifier(Modifier::BOLD)
             }
         } else {
-            ctx.theme.chrome.muted
+            dock.ctx.theme.chrome.muted
         };
         hits.push_row_span(bar_area, 0, col, label_w, HitTarget::DockTab { slot, pane });
         spans.push(Span::styled(label, style));
@@ -741,13 +701,13 @@ fn render_dock_top_bar(
 
     let fill_w = bar_w.saturating_sub(col + close_w);
     if fill_w > 0 {
-        let fill = if ascii { "-" } else { "─" };
-        spans.push(Span::styled(fill.repeat(fill_w), border_style));
+        let fill = if dock.ascii { "-" } else { "─" };
+        spans.push(Span::styled(fill.repeat(fill_w), dock.border_style));
         col += fill_w;
     }
     if col + close_w <= bar_w {
         hits.push_row_span(bar_area, 0, col, close_w, HitTarget::DockClose(slot));
-        spans.push(Span::styled(close_label, ctx.theme.chrome.muted));
+        spans.push(Span::styled(close_label, dock.ctx.theme.chrome.muted));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), bar_area);
@@ -840,7 +800,7 @@ mod tests {
         assert!(wide.bottom.is_none());
         assert!(wide.agents_docked_visible);
 
-        let narrow_tall = Rect::new(0, 0, cfg.min_side_cols - 1, 30);
+        let narrow_tall = Rect::new(0, 0, cfg.side_breakpoint - 1, 30);
         let demoted = compute_dock_layout(narrow_tall, &state, NormalFocus::Primary, &cfg);
         assert!(!demoted.is_wide);
         assert!(demoted.left.is_none());
@@ -876,7 +836,7 @@ mod tests {
         state.open_pane(PaneKind::Agents, DockSlot::Left);
         state.open_pane(PaneKind::Diff, DockSlot::Right);
 
-        let area = Rect::new(0, 0, cfg.min_side_cols - 1, 12);
+        let area = Rect::new(0, 0, cfg.side_breakpoint - 1, 12);
         let layout = compute_dock_layout(area, &state, NormalFocus::Primary, &cfg);
 
         assert!(!layout.is_wide);
@@ -907,7 +867,6 @@ mod tests {
         assert!(shrunk.primary.width >= cfg.min_primary_cols);
 
         let tight_cfg = TuiLayoutConfig {
-            min_side_cols: 80,
             side_breakpoint: 80,
             min_primary_cols: 60,
             ..cfg
@@ -962,7 +921,6 @@ mod tests {
         assert!(monitor.bottom.is_none());
 
         let tiny_bp = TuiLayoutConfig {
-            min_side_cols: 20,
             side_breakpoint: 20,
             min_primary_cols: 52,
             ..TuiLayoutConfig::default()

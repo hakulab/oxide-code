@@ -488,7 +488,7 @@ impl LoopState {
 
         if !app.dock().has_persisted_override()
             && app.tui_config().layout.diff_pane
-            && initial_size.0 >= app.tui_config().layout.min_side_cols
+            && initial_size.0 >= app.tui_config().layout.side_breakpoint
             && !app.is_diff_pane_open()
         {
             app.show_diff_pane(false);

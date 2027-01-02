@@ -246,7 +246,6 @@ impl From<Vec<String>> for GlyphFrames {
     }
 }
 
-pub const DEFAULT_MIN_SIDE_COLS: u16 = 100;
 pub const DEFAULT_SIDE_BREAKPOINT: u16 = 100;
 pub const DEFAULT_MIN_PRIMARY_COLS: u16 = 52;
 pub const SIDE_DOCK_MIN_RATIO: f32 = 0.15;
@@ -429,10 +428,6 @@ impl Default for TuiPanePlacementConfig {
     }
 }
 
-const fn default_min_side_cols() -> u16 {
-    DEFAULT_MIN_SIDE_COLS
-}
-
 const fn default_side_breakpoint() -> u16 {
     DEFAULT_SIDE_BREAKPOINT
 }
@@ -449,8 +444,6 @@ pub struct TuiLayoutConfig {
     /// exists.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub diff_pane: bool,
-    #[serde(default = "default_min_side_cols")]
-    pub min_side_cols: u16,
     /// Terminal column breakpoint below which open side docks responsively demote to the bottom
     /// dock.
     #[serde(default = "default_side_breakpoint")]

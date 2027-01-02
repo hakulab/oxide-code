@@ -29,7 +29,7 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
     let (buf, cursor) = render_frame(&app, 130, 24);
     let rendered = crate::test_support::buffer_text(&buf);
     assert!(rendered.contains("main hello"));
-    assert!(rendered.contains("Side: Cache audit"));
+    assert!(rendered.contains("Cache audit"));
     assert!(rendered.contains("Alt+S switch · Esc main"));
     assert!(rendered.contains("Forked from main (2 messages)"));
     assert!(rendered.contains("side answer"));
@@ -80,7 +80,7 @@ fn wide_terminal_drops_side_chat_focus_border_and_title_while_overlay_is_open() 
         .find(|&x| focused_buf[(x, 0)].symbol() == "╭")
         .expect("side pane top-left border");
     let title_x = (split_x..120)
-        .find(|&x| focused_buf[(x, 1)].symbol() == "S" && focused_buf[(x + 1, 1)].symbol() == "i")
+        .find(|&x| focused_buf[(x, 1)].symbol() == "O" && focused_buf[(x + 1, 1)].symbol() == "v")
         .expect("side pane title cell");
 
     assert_eq!(
@@ -144,12 +144,12 @@ fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfo
 
     let tall = render_to_string(&app, 80, 24);
     assert!(tall.contains("main msg"));
-    assert!(tall.contains("Side: Quick check"));
+    assert!(tall.contains("Quick check"));
     assert!(tall.contains("Alt+S switch · Esc hide"));
     assert!(tall.contains("Forked from main (1 message)"));
 
     let short = render_to_string(&app, 80, 14);
-    assert!(short.contains("Side: Quick check"));
+    assert!(short.contains("Quick check"));
     assert!(
         !short.contains("main msg"),
         "short narrow terminal should give full body above statusline to side pane"
@@ -165,13 +165,13 @@ fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfo
 
     let full_text = crate::test_support::buffer_text(&unfocused_tall);
     assert!(
-        full_text.contains("Side: Quick check"),
+        full_text.contains("Quick check"),
         "tall narrow terminal responsively demotes side chat to bottom dock"
     );
 
     let unfocused_short = render_to_string(&app, 80, 14);
     assert!(
-        !unfocused_short.contains("Side: Quick check"),
+        !unfocused_short.contains("Quick check"),
         "short unfocused narrow terminal must hide the side drawer"
     );
 }
@@ -191,7 +191,7 @@ fn narrow_short_side_chat_renders_notice_bar() {
 
     let rendered = render_to_string(&app, 60, 14);
     assert!(
-        rendered.contains("Side: Quick check"),
+        rendered.contains("Quick check"),
         "narrow short side chat should render header:\n{rendered}"
     );
     assert!(
@@ -259,10 +259,10 @@ fn side_chat_renders_streaming_spinner_multiline_composer_and_compact_heights() 
     assert!(streaming_wide.contains("Working..."));
 
     let compact_mid = render_to_string(&app, 60, 6);
-    assert!(compact_mid.contains("Side: Stream"));
+    assert!(compact_mid.contains("Stream"));
 
     let compact_tiny = render_to_string(&app, 60, 4);
-    assert!(compact_tiny.contains("Side: Stream"));
+    assert!(compact_tiny.contains("Stream"));
 
     app.unfocus_side_chat();
     let unfocused = render_buffer(&app, 80, 24);
@@ -578,15 +578,19 @@ fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
 fn side_chat_header_normalizes_default_and_prefixed_titles() {
     for (raw_title, expected, forbidden) in [
         ("", "Side chat", Some("Side: ")),
-        ("Side chat", "Side chat", Some("Side: Side chat")),
-        ("side: Audit", "side: Audit", Some("Side: side:")),
-        ("Cache audit", "Side: Cache audit", None),
+        ("Side chat", "Side chat", Some("Side: ")),
+        ("side: Audit", "Audit", Some("side:")),
+        ("Cache audit", "Cache audit", Some("Side: ")),
         (
             concat!("\x1b[31m", "side:\x1b[0m\tAudit"),
-            "side:    Audit",
-            Some("Side: side:"),
+            "Audit",
+            Some("side:"),
         ),
-        ("Dirty\x1b]0;osc\x07\tTitle", "Side: Dirty    Title", None),
+        (
+            "Dirty\x1b]0;osc\x07\tTitle",
+            "Dirty    Title",
+            Some("Side: "),
+        ),
         ("\x1b[31m\x1b[0m", "Side chat", Some("Side: ")),
     ] {
         let mut app = test_app().with_messages(vec![Message::user("main hello")]);

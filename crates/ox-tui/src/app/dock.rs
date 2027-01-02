@@ -176,6 +176,7 @@ impl DockState {
                 target.tabs.clear();
                 for raw in &saved.tabs {
                     if let Some(pane) = PaneKind::parse(raw)
+                        && pane != PaneKind::SideChat
                         && seen.insert(pane)
                     {
                         target.tabs.push(pane);
@@ -385,17 +386,9 @@ impl DockState {
     /// Picks the default resize target when no dock slot is focused.
     #[must_use]
     pub fn preferred_resize_slot(&self) -> Option<DockSlot> {
-        let open: Vec<DockSlot> = DockSlot::ALL
+        [DockSlot::Right, DockSlot::Left, DockSlot::Bottom]
             .into_iter()
-            .filter(|&slot| self.slot(slot).is_renderable())
-            .collect();
-        match open.as_slice() {
-            [] => None,
-            [only] => Some(*only),
-            _ => [DockSlot::Right, DockSlot::Left, DockSlot::Bottom]
-                .into_iter()
-                .find(|&slot| self.slot(slot).is_renderable()),
-        }
+            .find(|&slot| self.slot(slot).is_renderable())
     }
 }
 
@@ -408,8 +401,11 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::{DockSlot, DockState, PaneKind};
-    use crate::app::{FocusTarget, NormalFocus, TranscriptEntry};
+    use crate::app::{
+        AppAction, FocusTarget, NormalFocus, SessionTarget, SessionViewState, TranscriptEntry,
+    };
     use crate::notices::NoticeSeverity;
+    use crate::render::hit_map::HitTarget;
     use crate::render::ui::render;
     use crate::style::config::{
         BOTTOM_DOCK_MAX_RATIO, SIDE_DOCK_MAX_RATIO, SIDE_DOCK_MIN_RATIO, TuiLayoutConfig,
@@ -453,10 +449,10 @@ mod tests {
         assert_eq!(state.left.tabs, vec![PaneKind::Agents, PaneKind::Diff]);
         assert_eq!(state.left.active, Some(PaneKind::Agents));
 
-        assert!(state.right.open);
+        assert!(!state.right.open);
         assert!((state.right.ratio - SIDE_DOCK_MIN_RATIO).abs() < 1e-5);
-        assert_eq!(state.right.tabs, vec![PaneKind::SideChat]);
-        assert_eq!(state.right.active, Some(PaneKind::SideChat));
+        assert_eq!(state.right.tabs, []);
+        assert_eq!(state.right.active, None);
 
         assert!(!state.bottom.open);
         assert!((state.bottom.ratio - BOTTOM_DOCK_MAX_RATIO).abs() < 1e-5);
@@ -634,5 +630,161 @@ mod tests {
         assert!(
             (app.dock().bottom.ratio - app.tui_config().layout.docks.bottom.ratio).abs() < 1e-4
         );
+    }
+
+    #[test]
+    fn right_and_bottom_divider_drag_clamp_and_keyboard_resize() {
+        let mut app = test_app().with_ui_state_store(UiStateStore::in_memory());
+        _ = app.open_diff_pane(true);
+        app.dock.move_pane(PaneKind::Agents, DockSlot::Bottom);
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("term");
+        terminal.draw(|frame| render(&app, frame)).expect("render");
+        let layout = app.last_dock_layout.get().expect("layout");
+        let right_div = layout.right_divider.expect("right divider");
+        let bottom_div = layout.bottom_divider.expect("bottom divider");
+
+        let t0 = Instant::now();
+        for (slot, start, end) in [
+            (
+                DockSlot::Right,
+                (right_div.x, right_div.y + 3),
+                (right_div.x - 40, right_div.y + 3),
+            ),
+            (
+                DockSlot::Bottom,
+                (bottom_div.x + 2, bottom_div.y),
+                (bottom_div.x + 2, bottom_div.y - 20),
+            ),
+        ] {
+            let down = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: start.0,
+                row: start.1,
+                modifiers: KeyModifiers::NONE,
+            };
+            let drag = MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: end.0,
+                row: end.1,
+                modifiers: KeyModifiers::NONE,
+            };
+            let up = MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: end.0,
+                row: end.1,
+                modifiers: KeyModifiers::NONE,
+            };
+            assert_eq!(app.handle_mouse_at(down, t0), None);
+            assert_eq!(
+                app.handle_mouse_at(drag, t0 + Duration::from_millis(10)),
+                None
+            );
+            assert_eq!(
+                app.handle_mouse_at(up, t0 + Duration::from_millis(20)),
+                None
+            );
+            assert!(app.dock().slot(slot).ratio <= slot.max_ratio() + 1e-4);
+        }
+
+        let before = app.dock().right.ratio;
+        assert!(app.resize_active_dock(-0.04));
+        assert!(app.dock().right.ratio < before);
+    }
+
+    #[test]
+    fn dock_tab_and_close_clicks_switch_emit_actions_and_close_slot() {
+        let mut app = test_app().with_ui_state_store(UiStateStore::in_memory());
+        app.dock.move_pane(PaneKind::Agents, DockSlot::Right);
+        app.dock.move_pane(PaneKind::Diff, DockSlot::Right);
+        app.dock.activate_tab(DockSlot::Right, PaneKind::Agents);
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("term");
+        terminal.draw(|frame| render(&app, frame)).expect("render");
+        let find_target = |app: &crate::app::App, target: HitTarget| {
+            let hits = app.hit_map().borrow();
+            (0..24)
+                .find_map(|y| {
+                    (0..120).find_map(|x| {
+                        (hits.hit_test(x, y) == Some(target.clone())).then_some((x, y))
+                    })
+                })
+                .expect("target hit")
+        };
+        let click = |app: &mut crate::app::App, x: u16, y: u16| {
+            let down = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            };
+            let up = MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            };
+            _ = app.handle_mouse(down);
+            app.handle_mouse(up)
+        };
+
+        let (tab_x, tab_y) = find_target(
+            &app,
+            HitTarget::DockTab {
+                slot: DockSlot::Right,
+                pane: PaneKind::Diff,
+            },
+        );
+        assert!(matches!(
+            click(&mut app, tab_x, tab_y),
+            Some(AppAction::RefreshDiff { manual: false, .. })
+        ));
+        assert_eq!(app.dock().right.active, Some(PaneKind::Diff));
+
+        terminal
+            .draw(|frame| render(&app, frame))
+            .expect("re-render");
+        let (close_x, close_y) = find_target(&app, HitTarget::DockClose(DockSlot::Right));
+        assert_eq!(click(&mut app, close_x, close_y), None);
+        assert!(!app.dock().right.open);
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Primary)
+        );
+    }
+
+    #[test]
+    fn layout_command_validates_args_emits_actions_and_guards_subagents() {
+        let mut app = test_app();
+        for bad in [
+            "/layout unknown",
+            "/layout dock bogus left",
+            "/layout dock diff middle",
+            "/layout toggle bogus",
+            "/layout size left 0",
+            "/layout size left 100",
+            "/layout size left abc",
+        ] {
+            let before = app.entries().len();
+            type_text(&mut app, bad);
+            assert_eq!(app.handle_key(key(KeyCode::Enter)), None, "{bad}");
+            assert!(app.entries().len() > before, "{bad} must emit error");
+        }
+
+        type_text(&mut app, "/layout dock chat left");
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::OpenSideChat { .. })
+        ));
+        app.focus_composer();
+
+        _ = app.insert_session(
+            SessionTarget::Subagent("w1".into()),
+            SessionViewState::new("test-model"),
+        );
+        assert!(app.focus_session(SessionTarget::Subagent("w1".into())));
+        type_text(&mut app, "/layout dock diff right");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(!app.is_diff_pane_open());
     }
 }

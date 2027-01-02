@@ -76,14 +76,14 @@ pub use self::tasks::{
 };
 use self::theme_picker::TuiOverrideLayers;
 use self::types::{
-    ActiveOverlay, CopiedCodeBlock, DividerAxis, LastClick, MouseGesture, OverlayKind,
-    PendingChord, PendingQuit, QuitConfirmKey, ThemeRestore,
+    ActiveOverlay, CopiedCodeBlock, LastClick, MouseGesture, OverlayKind, PendingChord,
+    PendingQuit, QuitConfirmKey, ThemeRestore,
 };
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
     LocalNotice, NormalFocus, PendingPluginUiRequest, PendingSubmit, PluginRestartStatus,
-    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId,
+    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, TaskId,
     TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart,
 };
 #[cfg(test)]
@@ -114,7 +114,7 @@ use crate::render::statusline::{
     RenderedStatusline, StatusLineConfig, StatusLineInput, StatuslineHitRegion,
 };
 use crate::render::transcript_cache::TranscriptRenderCache;
-use crate::render::ui::DockLayout;
+use crate::render::ui::{DockLayout, compute_dock_layout};
 use crate::runner::AuthLoginExecutor;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
@@ -865,14 +865,13 @@ impl App {
             UiStateLoadOutcome::Loaded(persisted) => {
                 self.dock =
                     DockState::from_config_and_persisted(&self.tui_config.layout, &persisted);
-                self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
             }
             UiStateLoadOutcome::Fallback { reason } => {
                 self.dock = DockState::from_layout_config(&self.tui_config.layout);
                 self.push_notice(
                     "ui_state.fallback",
                     NoticeSeverity::Warn,
-                    format!("Ignoring invalid ui-state.toml ({reason}); using layout defaults."),
+                    format!("Ignoring invalid ui-state.toml ({reason}). Using layout defaults."),
                 );
             }
         }
@@ -1374,28 +1373,21 @@ impl App {
     }
 
     #[must_use]
-    pub fn active_side_pane(&self) -> Option<SidePane> {
-        if self.dock.is_pane_active(PaneKind::Diff) {
-            Some(SidePane::Diff)
-        } else if self.dock.is_pane_active(PaneKind::SideChat) && self.side_chat.is_some() {
-            Some(SidePane::Chat)
-        } else {
-            None
-        }
-    }
-
-    #[must_use]
     pub fn focus_target(&self) -> FocusTarget {
         if self.fullscreen.is_some() {
             FocusTarget::Fullscreen
         } else if self.overlay.is_some() {
             FocusTarget::Overlay
         } else {
+            let agents_docked = self
+                .last_dock_layout
+                .get()
+                .is_some_and(|l| l.agents_docked_visible);
             let normal = match self.normal_focus {
                 NormalFocus::Dock(slot) if self.is_dock_slot_focusable(slot) => {
                     NormalFocus::Dock(slot)
                 }
-                NormalFocus::TaskStrip if !self.tasks.records().is_empty() => {
+                NormalFocus::TaskStrip if !agents_docked && !self.tasks.records().is_empty() => {
                     NormalFocus::TaskStrip
                 }
                 NormalFocus::Primary | NormalFocus::Dock(_) | NormalFocus::TaskStrip => {
@@ -1410,6 +1402,18 @@ impl App {
         let s = self.dock.slot(slot);
         if !s.is_renderable() {
             return false;
+        }
+        let frame_area = self.last_frame_area.get();
+        if frame_area.width > 0 && frame_area.height > 0 {
+            let layout = compute_dock_layout(
+                frame_area,
+                &self.dock,
+                NormalFocus::Dock(slot),
+                &self.tui_config.layout,
+            );
+            if !layout.is_slot_visible(slot) {
+                return false;
+            }
         }
         match s.active {
             Some(PaneKind::SideChat) => self.side_chat.is_some(),
@@ -1489,10 +1493,6 @@ impl App {
     pub fn reset_dock_layout(&mut self) {
         let cfg = self.tui_config.layout.clone();
         self.dock.reset_to_config(&cfg);
-        self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
-        if let Some(side) = self.side_chat.as_mut() {
-            side.visible = self.dock.is_pane_active(PaneKind::SideChat);
-        }
         if matches!(self.normal_focus, NormalFocus::Dock(slot) if !self.is_dock_slot_focusable(slot))
         {
             self.set_normal_focus(NormalFocus::Primary);
@@ -1966,7 +1966,7 @@ impl App {
                 .side_chat
                 .as_ref()
                 .is_some_and(SideChatState::is_streaming)
-            || (self.diff_pane.visible && self.diff_pane.loading)
+            || (self.is_diff_pane_open() && self.diff_pane.loading)
     }
 
     pub fn turn_started_at(&self) -> Option<Instant> {

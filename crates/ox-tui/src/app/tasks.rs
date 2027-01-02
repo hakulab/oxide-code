@@ -64,6 +64,14 @@ impl App {
     }
 
     pub fn focus_task_strip(&mut self) -> bool {
+        if self
+            .last_dock_layout
+            .get()
+            .is_some_and(|l| l.agents_docked_visible)
+        {
+            self.unfocus_task_strip();
+            return false;
+        }
         if self.tasks.select_strip_at(0) {
             self.normal_focus = NormalFocus::TaskStrip;
             true

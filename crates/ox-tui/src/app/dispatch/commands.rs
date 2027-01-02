@@ -487,7 +487,7 @@ impl App {
                 None
             }
             DiffPaneCmd::Refresh => {
-                if self.diff_pane.visible {
+                if self.is_diff_pane_open() {
                     Some(self.request_diff_refresh(true))
                 } else {
                     Some(self.open_diff_pane(true))
@@ -510,18 +510,21 @@ impl App {
                         s.tabs
                             .iter()
                             .map(|&pane| {
+                                let name = pane.as_str();
                                 if s.active == Some(pane) {
-                                    format!("[{}]", pane.as_str())
+                                    format!("[{name}]")
                                 } else {
-                                    pane.as_str().to_owned()
+                                    name.to_owned()
                                 }
                             })
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
-                    lines.push(format!("{}: {state} ({pct}%, tabs: {tabs})", slot.as_str()));
+                    let slot_name = slot.as_str();
+                    lines.push(format!("{slot_name}: {state} ({pct}%, tabs: {tabs})"));
                 }
-                self.push_system_message(format!("Layout: {}", lines.join(" | ")));
+                let summary = lines.join(" | ");
+                self.push_system_message(format!("Layout: {summary}"));
                 None
             }
             LayoutCmd::Reset => {
@@ -531,10 +534,6 @@ impl App {
             }
             LayoutCmd::Dock { pane, slot } => {
                 self.dock.move_pane(pane, slot);
-                self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
-                if let Some(side) = self.side_chat.as_mut() {
-                    side.visible = self.dock.is_pane_active(PaneKind::SideChat);
-                }
                 self.set_normal_focus(NormalFocus::Dock(slot));
                 self.flush_ui_state();
                 match pane {
@@ -555,19 +554,23 @@ impl App {
                     .into_iter()
                     .find(|pane| pane.default_slot(&self.tui_config.layout) == slot);
                 let opened = self.dock.toggle_slot(slot, fallback);
-                self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
-                if let Some(side) = self.side_chat.as_mut() {
-                    side.visible = self.dock.is_pane_active(PaneKind::SideChat);
-                }
                 if !opened && self.normal_focus == NormalFocus::Dock(slot) {
                     self.set_normal_focus(NormalFocus::Primary);
                 }
                 self.flush_ui_state();
-                if opened
-                    && self.dock.slot(slot).active == Some(PaneKind::Diff)
-                    && self.diff_pane.snapshot.is_none()
-                {
-                    Some(self.request_diff_refresh(false))
+                if opened {
+                    match self.dock.slot(slot).active {
+                        Some(PaneKind::Diff) if self.diff_pane.snapshot.is_none() => {
+                            Some(self.request_diff_refresh(false))
+                        }
+                        Some(PaneKind::SideChat) if self.side_chat.is_none() => {
+                            Some(AppAction::OpenSideChat {
+                                topic: None,
+                                session_id: None,
+                            })
+                        }
+                        _ => None,
+                    }
                 } else {
                     None
                 }
@@ -584,11 +587,12 @@ impl App {
                 let target_ratio = f32::from(percent) / 100.0;
                 _ = self.dock.set_ratio(slot, target_ratio);
                 let effective_pct = self.dock.slot(slot).ratio_percent();
+                let slot_label = slot.label();
                 self.flush_ui_state();
                 self.push_notice(
                     "layout",
                     NoticeSeverity::Info,
-                    format!("{} dock resized to {effective_pct}%.", slot.label()),
+                    format!("{slot_label} dock resized to {effective_pct}%."),
                 );
                 None
             }
@@ -976,10 +980,18 @@ fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
                 | LocalEffect::OpenOverlay(_)
                 | LocalEffect::SystemMessage(_)
         ),
+        CommandEffect::Layout(cmd) => !matches!(
+            cmd,
+            LayoutCmd::Dock {
+                pane: PaneKind::SideChat | PaneKind::Diff,
+                ..
+            } | LayoutCmd::Toggle(LayoutToggleTarget::Pane(
+                PaneKind::SideChat | PaneKind::Diff
+            ))
+        ),
         CommandEffect::Quit
         | CommandEffect::ClearScreen(_)
         | CommandEffect::ListPeers
-        | CommandEffect::Layout(_)
         | CommandEffect::MouseCapture(_)
         | CommandEffect::Theme(_)
         | CommandEffect::CopyToClipboard(_)

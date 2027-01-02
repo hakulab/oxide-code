@@ -1,20 +1,16 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use ox_core::message::Message;
-use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{render_buffer, render_to_string, row_text, test_app};
-use crate::app::{App, AppAction, DockSlot, DockState, NormalFocus, PaneKind, SidePane};
+use crate::app::{App, AppAction};
 use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
-use crate::render::ui::compute_dock_layout;
-use crate::style::config::{
-    LayoutSlot, TuiConfig, TuiLayoutConfig, load_builtin_tui_preset, resolve_tui_config,
-};
+use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::test_support::{key, type_text};
 
 #[test]
@@ -23,7 +19,7 @@ fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles(
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
 
-    assert_eq!(app.active_side_pane(), Some(SidePane::Diff));
+    assert!(app.is_diff_pane_open());
 
     for (term_w, min_side, max_side) in [(100u16, 35u16, 37u16), (120, 42, 44), (240, 85, 87)] {
         let buf = render_buffer(&app, term_w, 24);
@@ -763,23 +759,6 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
 
 #[test]
 fn wide_side_pane_split_leaves_one_column_divider_for_diff_and_chat() {
-    let cfg = TuiLayoutConfig::default();
-    for pane in [PaneKind::Diff, PaneKind::SideChat] {
-        let mut state = DockState::default();
-        state.open_pane(pane, DockSlot::Right);
-        let layout =
-            compute_dock_layout(Rect::new(0, 0, 120, 24), &state, NormalFocus::Primary, &cfg);
-        let side_area = layout.right.expect("right dock");
-        let div_area = layout.right_divider.expect("right divider");
-        assert_eq!(div_area.x, layout.primary.right());
-        assert_eq!(
-            side_area.x,
-            layout.primary.right() + 1,
-            "{pane:?}: expected 1-column divider between primary ({:?}) and right ({side_area:?})",
-            layout.primary
-        );
-    }
-
     let mut app = test_app().with_messages(vec![Message::user("hello")]);
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));

@@ -606,12 +606,6 @@ pub(super) struct LastClick {
     pub(super) at: Instant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DividerAxis {
-    Horizontal,
-    Vertical,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) enum MouseGesture {
     #[default]
@@ -628,7 +622,6 @@ pub(super) enum MouseGesture {
     },
     DraggingDivider {
         slot: DockSlot,
-        axis: DividerAxis,
         container: Rect,
         start_pos: u16,
         initial_ratio: f32,
@@ -749,12 +742,6 @@ pub struct PluginViewState {
     /// Zero-based index into `view.tabs`.
     pub active_tab: usize,
     pub scroll: TopScrollState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SidePane {
-    Chat,
-    Diff,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

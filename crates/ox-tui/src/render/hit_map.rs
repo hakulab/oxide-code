@@ -275,6 +275,14 @@ impl HitMap {
             .find(|region| region.area.contains(pos) && predicate(&region.target))
             .map(|region| region.target.clone())
     }
+
+    pub(crate) fn dock_slot_at(&self, col: u16, row: u16) -> Option<DockSlot> {
+        self.hit_test_matching(col, row, |t| matches!(t, HitTarget::DockPane(_)))
+            .and_then(|t| match t {
+                HitTarget::DockPane(slot) => Some(slot),
+                _ => None,
+            })
+    }
 }
 
 fn clipped_row_span(

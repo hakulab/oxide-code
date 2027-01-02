@@ -1,5 +1,7 @@
-//! Unified `Agents` sidebar pane state, row projection, and key/mouse interactions for [`App`].
+//! Unified `Agents` sidebar pane state, row projection, and key and mouse interactions for
+//! [`App`].
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -61,6 +63,7 @@ pub struct AgentsPaneState {
     pub selected: usize,
     pub finished_expanded: bool,
     pub scroll: TopScrollState,
+    pub(crate) needs_scroll_to_selected: Cell<bool>,
 }
 
 impl AgentsPaneState {
@@ -79,6 +82,7 @@ impl AgentsPaneState {
         }
         self.clamp_selection(row_count);
         self.selected = self.selected.saturating_sub(1);
+        self.needs_scroll_to_selected.set(true);
     }
 
     pub fn select_next(&mut self, row_count: usize) {
@@ -87,6 +91,7 @@ impl AgentsPaneState {
             return;
         }
         self.selected = (self.selected + 1).min(row_count - 1);
+        self.needs_scroll_to_selected.set(true);
     }
 
     pub const fn toggle_finished(&mut self) {
@@ -139,8 +144,8 @@ impl App {
     }
 
     /// Projects active sessions and background tasks into ordered rows for the `Agents` sidebar:
-    /// Root -> Attached sessions -> Active/Waiting subagents -> Active plugin tasks -> collapsible
-    /// `Finished` group.
+    /// Root -> Attached sessions -> Active / Waiting subagents -> Active plugin tasks ->
+    /// collapsible `Finished` group.
     #[must_use]
     pub fn agents_pane_rows(&self) -> Vec<AgentsRow> {
         let now = self.task_clock_now();
@@ -345,8 +350,7 @@ impl App {
                 self.agents_pane.select_prev(rows.len());
                 None
             }
-            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE)
-            | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
+            (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
                 self.agents_pane.select_next(rows.len());
                 None
             }
@@ -419,7 +423,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyCode;
+    use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ox_core::agent::AgentEvent;
     use ox_core::client::Usage;
     use ox_core::plugin::PluginTaskEvent;
@@ -432,8 +436,9 @@ mod tests {
     use crate::app::{
         AppAction, DockSlot, FocusTarget, NormalFocus, SessionTarget, SessionViewState, TaskId,
     };
+    use crate::render::hit_map::HitTarget;
     use crate::render::ui::render;
-    use crate::test_support::{alt, key, test_app};
+    use crate::test_support::{alt, buffer_text, key, test_app};
 
     fn spawn_subagent(name: &str, state: TeammateState) -> TeamEvent {
         TeamEvent::Spawned(TeammateSnapshot {
@@ -527,8 +532,14 @@ mod tests {
             Some(AppAction::CancelTask(TaskId::Subagent("alpha".into())))
         );
 
-        assert_eq!(app.handle_key(key(KeyCode::Char('j'))), None);
+        assert_eq!(app.handle_key(key(KeyCode::Down)), None);
         assert_eq!(app.agents_pane().selected, 2);
+        assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+        assert!(app.agents_pane().finished_expanded);
+        assert_eq!(app.agents_pane_rows().len(), 4);
+        assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+        assert!(!app.agents_pane().finished_expanded);
+
         assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
         assert_eq!(app.agents_pane_rows().len(), 2);
 
@@ -543,7 +554,21 @@ mod tests {
             FocusTarget::Normal(NormalFocus::Dock(DockSlot::Left))
         );
 
-        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+        assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+        assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            *app.focused_target(),
+            SessionTarget::Subagent("alpha".into())
+        );
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Primary)
+        );
+
+        assert_eq!(app.handle_key(alt('[')), None);
+        assert_eq!(app.handle_key(key(KeyCode::Char('q'))), None);
+        assert!(!app.is_agents_pane_open());
         assert_eq!(
             app.focus_target(),
             FocusTarget::Normal(NormalFocus::Primary)
@@ -557,31 +582,87 @@ mod tests {
         app.toggle_agents_pane();
         app.focus_composer();
 
+        let has_task_chip = |app: &crate::app::App, w: u16, h: u16| {
+            let hits = app.hit_map().borrow();
+            (0..h).any(|y| (0..w).any(|x| hits.hit_test(x, y) == Some(HitTarget::TaskChip(0))))
+        };
+
         let mut wide = Terminal::new(TestBackend::new(120, 30)).expect("wide");
         wide.draw(|frame| render(&app, frame)).expect("draw wide");
-        let wide_layout = app.last_dock_layout.get().expect("wide layout");
-        assert!(wide_layout.agents_docked_visible);
-        assert!(wide_layout.left.is_some());
+        assert!(!has_task_chip(&app, 120, 30));
+        assert!(!app.focus_task_strip());
 
         let mut narrow_tall = Terminal::new(TestBackend::new(80, 30)).expect("narrow tall");
         narrow_tall
             .draw(|frame| render(&app, frame))
             .expect("draw narrow tall");
-        let demoted_layout = app.last_dock_layout.get().expect("demoted layout");
-        assert!(demoted_layout.agents_docked_visible);
-        assert!(demoted_layout.left.is_none());
-        assert_eq!(demoted_layout.bottom_source, Some(DockSlot::Left));
+        assert!(!has_task_chip(&app, 80, 30));
 
         let mut narrow_short = Terminal::new(TestBackend::new(80, 12)).expect("narrow short");
         narrow_short
             .draw(|frame| render(&app, frame))
             .expect("draw narrow short");
-        assert!(
-            !app.last_dock_layout
-                .get()
-                .expect("narrow short layout")
-                .agents_docked_visible
-        );
+        assert!(has_task_chip(&app, 80, 12));
+        assert!(app.focus_task_strip());
         assert!(app.dock().left.open);
+    }
+
+    #[test]
+    fn agents_pane_renders_rows_handles_clicks_and_preserves_mouse_scroll() {
+        let mut app = test_app();
+        for idx in 0..8 {
+            app.apply_team_event(spawn_subagent(&format!("w{idx}"), TeammateState::Running));
+        }
+        app.toggle_agents_pane();
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 10)).expect("term");
+        terminal.draw(|frame| render(&app, frame)).expect("render");
+        let rendered = buffer_text(terminal.backend().buffer());
+        assert!(rendered.contains("Root") && rendered.contains("w0"));
+
+        let (row_x, row_y) = {
+            let hits = app.hit_map().borrow();
+            (0..10)
+                .find_map(|y| {
+                    (0..120).find_map(|x| {
+                        (hits.hit_test(x, y) == Some(HitTarget::AgentRow(1))).then_some((x, y))
+                    })
+                })
+                .expect("AgentRow(1) hit")
+        };
+
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: row_x,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(app.handle_mouse(wheel), None);
+        let scrolled_offset = app.agents_pane().scroll.offset();
+        assert!(scrolled_offset > 0);
+        terminal
+            .draw(|frame| render(&app, frame))
+            .expect("re-render after wheel");
+        assert_eq!(
+            app.agents_pane().scroll.offset(),
+            scrolled_offset,
+            "render must not snap wheel scroll back to selected row"
+        );
+
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: row_x,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let up = MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: row_x,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(app.handle_mouse(down), None);
+        assert_eq!(app.handle_mouse(up), None);
+        assert!(matches!(app.focused_target(), SessionTarget::Subagent(_)));
     }
 }

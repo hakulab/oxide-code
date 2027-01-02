@@ -79,18 +79,19 @@ fn render_agents_list(
     }
 
     let total = rows.len();
-    let selected = view.app.agents_pane().selected.min(total - 1);
+    let agents_pane = view.app.agents_pane();
+    let selected = agents_pane.selected.min(total - 1);
     let max_scroll = u16::try_from(total.saturating_sub(visible_rows)).unwrap_or(u16::MAX);
-    let mut start = usize::from(
-        view.app
-            .agents_pane()
+    let mut start = usize::from(agents_pane.scroll.record_viewport(area.height, max_scroll));
+    if agents_pane.needs_scroll_to_selected.replace(false) {
+        if selected < start {
+            start = selected;
+        } else if selected >= start.saturating_add(visible_rows) {
+            start = selected.saturating_add(1).saturating_sub(visible_rows);
+        }
+        agents_pane
             .scroll
-            .record_viewport(area.height, max_scroll),
-    );
-    if selected < start {
-        start = selected;
-    } else if selected >= start.saturating_add(visible_rows) {
-        start = selected.saturating_add(1).saturating_sub(visible_rows);
+            .set_offset(u16::try_from(start).unwrap_or(max_scroll));
     }
     let end = start.saturating_add(visible_rows).min(total);
 
@@ -269,14 +270,19 @@ fn build_finished_group_spans(
         spans.push(Span::styled(text, style));
     };
 
-    if counts.completed > 0 {
-        push_part(format!("{} ok", counts.completed), muted);
+    let FinishedTaskCounts {
+        completed,
+        failed,
+        cancelled,
+    } = counts;
+    if completed > 0 {
+        push_part(format!("{completed} ok"), muted);
     }
-    if counts.failed > 0 {
-        push_part(format!("{} err", counts.failed), ctx.theme.tool.error);
+    if failed > 0 {
+        push_part(format!("{failed} err"), ctx.theme.tool.error);
     }
-    if counts.cancelled > 0 {
-        push_part(format!("{} stop", counts.cancelled), muted);
+    if cancelled > 0 {
+        push_part(format!("{cancelled} stop"), muted);
     }
     spans.push(Span::styled(")", muted));
     spans

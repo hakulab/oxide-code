@@ -40,7 +40,6 @@ struct DiffPaneChrome {
 
 pub(super) fn render_diff_pane(view: DiffPaneRenderCtx<'_>, frame: &mut Frame, hits: &mut HitMap) {
     let diff = view.diff;
-    diff.record_layout_wide(view.wide);
 
     let pane = view.pane;
     let ctx = pane.ctx;

@@ -40,7 +40,6 @@ pub struct SideChatState {
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     pub(crate) render_cache: RefCell<TranscriptRenderCache>,
     turn_started_at: Option<Instant>,
-    pub visible: bool,
 }
 
 impl SideChatState {
@@ -73,7 +72,6 @@ impl SideChatState {
             markdown_caches: RefCell::new(Vec::new()),
             render_cache: RefCell::new(TranscriptRenderCache::new()),
             turn_started_at: None,
-            visible: true,
         }
     }
 
@@ -267,6 +265,11 @@ impl App {
     }
 
     #[must_use]
+    pub fn is_side_chat_open(&self) -> bool {
+        self.dock.is_pane_active(PaneKind::SideChat) && self.side_chat.is_some()
+    }
+
+    #[must_use]
     pub fn is_side_chat_focused(&self) -> bool {
         matches!(
             self.focus_target(),
@@ -295,7 +298,6 @@ impl App {
     pub(crate) fn show_side_chat(&mut self, side: SideChatState) {
         let default_slot = self.tui_config.layout.panes.side_chat;
         let slot = self.dock.open_pane(PaneKind::SideChat, default_slot);
-        self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
         self.side_chat = Some(side);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
         self.set_normal_focus(NormalFocus::Dock(slot));
@@ -308,10 +310,6 @@ impl App {
         }
         let default_slot = self.tui_config.layout.panes.side_chat;
         let slot = self.dock.open_pane(PaneKind::SideChat, default_slot);
-        self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
-        if let Some(side) = self.side_chat.as_mut() {
-            side.visible = true;
-        }
         self.set_normal_focus(NormalFocus::Dock(slot));
         self.flush_ui_state();
         true
@@ -512,7 +510,6 @@ impl App {
             side.input.clear();
             None
         } else {
-            side.visible = false;
             _ = self.dock.hide_pane_slot(PaneKind::SideChat);
             self.normal_focus = NormalFocus::Primary;
             self.flush_ui_state();

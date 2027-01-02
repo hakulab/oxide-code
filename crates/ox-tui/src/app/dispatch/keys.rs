@@ -362,37 +362,16 @@ impl App {
     ) -> Option<AppAction> {
         let active_pane = self.dock.slot(slot).active;
         match self.resolve_chord_step(key, now) {
-            ChordStep::Exact(CommandId::FocusPrevPane) => {
-                self.cycle_focus(false);
-                return None;
-            }
-            ChordStep::Exact(CommandId::FocusNextPane) => {
-                self.cycle_focus(true);
-                return None;
-            }
-            ChordStep::Exact(CommandId::ToggleAgentsPane) => {
-                self.toggle_agents_pane();
-                return None;
-            }
-            ChordStep::Exact(CommandId::ToggleDiffPane) => {
-                return self.toggle_diff_pane();
-            }
-            ChordStep::Exact(CommandId::ToggleSideChat) => {
-                return self.toggle_side_chat();
-            }
-            ChordStep::Exact(CommandId::ResizeDockShrink) => {
-                _ = self.resize_active_dock(-DOCK_RESIZE_STEP);
-                return None;
-            }
-            ChordStep::Exact(CommandId::ResizeDockGrow) => {
-                _ = self.resize_active_dock(DOCK_RESIZE_STEP);
-                return None;
-            }
-            ChordStep::Exact(CommandId::DetachTask) => {
-                return self
-                    .can_detach_running_task()
-                    .then_some(AppAction::DetachRunningTask);
-            }
+            ChordStep::Exact(
+                cmd @ (CommandId::FocusPrevPane
+                | CommandId::FocusNextPane
+                | CommandId::ToggleAgentsPane
+                | CommandId::ToggleDiffPane
+                | CommandId::ToggleSideChat
+                | CommandId::ResizeDockShrink
+                | CommandId::ResizeDockGrow
+                | CommandId::DetachTask),
+            ) => return self.execute_command_id(cmd, None, now),
             ChordStep::Prefix | ChordStep::Cancelled => return None,
             ChordStep::Exact(_) | ChordStep::ExactAndPrefix { .. } | ChordStep::None { .. } => {}
         }

@@ -15,7 +15,7 @@ pub fn default_ui_state_path() -> Option<PathBuf> {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PersistedDockSlot {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
     pub ratio: Option<f32>,
     #[serde(default)]
@@ -129,10 +129,10 @@ impl UiStateStore {
         };
 
         if parsed.schema_version != UI_STATE_SCHEMA_VERSION {
+            let version = parsed.schema_version;
             return UiStateLoadOutcome::Fallback {
                 reason: format!(
-                    "unsupported {UI_STATE_FILENAME} schema_version {} (expected {UI_STATE_SCHEMA_VERSION})",
-                    parsed.schema_version
+                    "unsupported {UI_STATE_FILENAME} schema_version {version} (expected {UI_STATE_SCHEMA_VERSION})"
                 ),
             };
         }
@@ -196,7 +196,7 @@ mod tests {
         let mut store = UiStateStore::open(&path);
         assert_eq!(store.load(), UiStateLoadOutcome::Absent);
 
-        let state = PersistedUiState {
+        let persisted = PersistedUiState {
             schema_version: UI_STATE_SCHEMA_VERSION,
             docks: PersistedDocks {
                 left: Some(PersistedDockSlot {
@@ -205,13 +205,44 @@ mod tests {
                     tabs: vec!["agents".into()],
                     active: Some("agents".into()),
                 }),
-                right: None,
+                right: Some(PersistedDockSlot {
+                    open: true,
+                    ratio: Some(0.36),
+                    tabs: vec!["side_chat".into()],
+                    active: Some("side_chat".into()),
+                }),
                 bottom: None,
             },
         };
-        store.save(&state);
+        store.save(&persisted);
         assert!(path.exists());
-        assert_eq!(store.load(), UiStateLoadOutcome::Loaded(state));
+        assert_eq!(store.load(), UiStateLoadOutcome::Loaded(persisted));
+
+        let restored =
+            crate::test_support::test_app().with_ui_state_store(UiStateStore::open(&path));
+        assert!(restored.is_agents_pane_open());
+        assert!(
+            !restored.dock().right.open,
+            "ephemeral side_chat must not restore on launch"
+        );
+    }
+
+    #[test]
+    fn file_store_preserves_corrupt_file_until_explicit_reset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ui-state.toml");
+        std::fs::write(&path, "not valid = = =").expect("write corrupt");
+
+        let mut app =
+            crate::test_support::test_app().with_ui_state_store(UiStateStore::open(&path));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "not valid = = ="
+        );
+
+        app.reset_dock_layout();
+        let after = std::fs::read_to_string(&path).expect("read after reset");
+        assert!(after.contains("schema_version = 1"));
     }
 
     #[test]

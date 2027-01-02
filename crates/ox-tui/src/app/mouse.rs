@@ -10,8 +10,8 @@ use super::diff_pane::DIFF_HSCROLL_STEP;
 use super::dock::{DockSlot, PaneKind};
 use super::resume::ResumeOutcome;
 use super::{
-    App, AppAction, DividerAxis, EntryViewerSource, FullscreenMode, LastClick, MouseGesture,
-    NormalFocus, SessionTarget, TranscriptEntry,
+    App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, NormalFocus,
+    SessionTarget, TranscriptEntry,
 };
 use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
@@ -93,19 +93,14 @@ impl App {
             None
         };
         if let Some(slot) = divider_hit {
-            let axis = if slot.is_horizontal_split() {
-                DividerAxis::Horizontal
-            } else {
-                DividerAxis::Vertical
-            };
             let container = self.last_frame_area.get();
-            let start_pos = match axis {
-                DividerAxis::Horizontal => mouse.column,
-                DividerAxis::Vertical => mouse.row,
+            let start_pos = if slot.is_horizontal_split() {
+                mouse.column
+            } else {
+                mouse.row
             };
             self.mouse_gesture = MouseGesture::DraggingDivider {
                 slot,
-                axis,
                 container,
                 start_pos,
                 initial_ratio: self.dock.slot(slot).ratio,
@@ -130,34 +125,26 @@ impl App {
         match self.mouse_gesture {
             MouseGesture::DraggingDivider {
                 slot,
-                axis,
                 container,
                 start_pos,
                 initial_ratio,
                 moved,
             } => {
-                let cur_pos = match axis {
-                    DividerAxis::Horizontal => mouse.column,
-                    DividerAxis::Vertical => mouse.row,
+                let cur_pos = if slot.is_horizontal_split() {
+                    mouse.column
+                } else {
+                    mouse.row
                 };
                 let now_moved = moved || cur_pos != start_pos;
                 self.mouse_gesture = MouseGesture::DraggingDivider {
                     slot,
-                    axis,
                     container,
                     start_pos,
                     initial_ratio,
                     moved: now_moved,
                 };
                 if now_moved {
-                    self.apply_divider_drag(
-                        slot,
-                        axis,
-                        container,
-                        start_pos,
-                        cur_pos,
-                        initial_ratio,
-                    );
+                    self.apply_divider_drag(slot, container, start_pos, cur_pos, initial_ratio);
                 }
             }
             MouseGesture::PendingClick { anchor, region, .. } if pos != anchor => {
@@ -180,6 +167,60 @@ impl App {
             }
             MouseGesture::Idle | MouseGesture::PendingClick { .. } => {}
         }
+    }
+
+    fn apply_divider_drag(
+        &mut self,
+        slot: DockSlot,
+        container: ratatui::layout::Rect,
+        start_pos: u16,
+        cur_pos: u16,
+        initial_ratio: f32,
+    ) {
+        let span = if slot.is_horizontal_split() {
+            container.width
+        } else {
+            container.height
+        };
+        if span == 0 {
+            return;
+        }
+        let span_f = f32::from(span);
+        let delta = f32::from(cur_pos) - f32::from(start_pos);
+        let raw_ratio = match slot {
+            DockSlot::Left => initial_ratio + delta / span_f,
+            DockSlot::Right | DockSlot::Bottom => initial_ratio - delta / span_f,
+        };
+        let max_by_primary = match slot {
+            DockSlot::Left | DockSlot::Right => {
+                let other_slot = if slot == DockSlot::Left {
+                    DockSlot::Right
+                } else {
+                    DockSlot::Left
+                };
+                let other_cols = self
+                    .last_dock_layout
+                    .get()
+                    .and_then(|l| l.slot_rect(other_slot))
+                    .map_or(0, |r| r.width.saturating_add(1));
+                let max_cols = container.width.saturating_sub(
+                    self.tui_config
+                        .layout
+                        .min_primary_cols
+                        .saturating_add(1)
+                        .saturating_add(other_cols),
+                );
+                (f32::from(max_cols) / span_f).max(slot.min_ratio())
+            }
+            DockSlot::Bottom => {
+                let max_rows = container
+                    .height
+                    .saturating_sub(MIN_PRIMARY_ROWS.saturating_add(1));
+                (f32::from(max_rows) / span_f).max(slot.min_ratio())
+            }
+        };
+        let clamped = slot.clamp_ratio(raw_ratio).min(max_by_primary);
+        _ = self.dock.set_ratio(slot, clamped);
     }
 
     fn handle_left_button_up(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
@@ -829,13 +870,7 @@ impl App {
                 let dock_slot = self
                     .hit_map()
                     .borrow()
-                    .hit_test_matching(mouse.column, mouse.row, |t| {
-                        matches!(t, HitTarget::DockPane(_))
-                    })
-                    .and_then(|t| match t {
-                        HitTarget::DockPane(slot) => Some(slot),
-                        _ => None,
-                    });
+                    .dock_slot_at(mouse.column, mouse.row);
                 match dock_slot.and_then(|slot| self.dock.slot(slot).active) {
                     Some(PaneKind::SideChat) => self.scroll_side_chat(step, up),
                     Some(PaneKind::Diff) => self.scroll_diff_pane(step, up),
@@ -850,15 +885,8 @@ impl App {
                 let over_diff = self
                     .hit_map()
                     .borrow()
-                    .hit_test_matching(mouse.column, mouse.row, |t| {
-                        matches!(t, HitTarget::DockPane(_))
-                    })
-                    .is_some_and(|t| match t {
-                        HitTarget::DockPane(slot) => {
-                            self.dock.slot(slot).active == Some(PaneKind::Diff)
-                        }
-                        _ => false,
-                    });
+                    .dock_slot_at(mouse.column, mouse.row)
+                    .is_some_and(|slot| self.dock.slot(slot).active == Some(PaneKind::Diff));
                 if over_diff {
                     self.diff_pane.scroll_x_by(DIFF_HSCROLL_STEP, left);
                 }
@@ -873,60 +901,6 @@ impl App {
         }
     }
 
-    fn apply_divider_drag(
-        &mut self,
-        slot: DockSlot,
-        axis: DividerAxis,
-        container: ratatui::layout::Rect,
-        start_pos: u16,
-        cur_pos: u16,
-        initial_ratio: f32,
-    ) {
-        let span = match axis {
-            DividerAxis::Horizontal => container.width,
-            DividerAxis::Vertical => container.height,
-        };
-        if span == 0 {
-            return;
-        }
-        let span_f = f32::from(span);
-        let delta = f32::from(cur_pos) - f32::from(start_pos);
-        let raw_ratio = match slot {
-            DockSlot::Left => initial_ratio + delta / span_f,
-            DockSlot::Right | DockSlot::Bottom => initial_ratio - delta / span_f,
-        };
-        let max_by_primary = match slot {
-            DockSlot::Left | DockSlot::Right => {
-                let other_slot = if slot == DockSlot::Left {
-                    DockSlot::Right
-                } else {
-                    DockSlot::Left
-                };
-                let other_cols = self
-                    .last_dock_layout
-                    .get()
-                    .and_then(|l| l.slot_rect(other_slot))
-                    .map_or(0, |r| r.width.saturating_add(1));
-                let max_cols = container.width.saturating_sub(
-                    self.tui_config
-                        .layout
-                        .min_primary_cols
-                        .saturating_add(1)
-                        .saturating_add(other_cols),
-                );
-                (f32::from(max_cols) / span_f).max(slot.min_ratio())
-            }
-            DockSlot::Bottom => {
-                let max_rows = container
-                    .height
-                    .saturating_sub(MIN_PRIMARY_ROWS.saturating_add(1));
-                (f32::from(max_rows) / span_f).max(slot.min_ratio())
-            }
-        };
-        let clamped = slot.clamp_ratio(raw_ratio).min(max_by_primary);
-        _ = self.dock.set_ratio(slot, clamped);
-    }
-
     fn handle_main_click(
         &mut self,
         col: u16,
@@ -937,13 +911,7 @@ impl App {
         self.last_click = None;
         let (hit, dock_slot) = {
             let hits = self.hit_map().borrow();
-            let slot = hits
-                .hit_test_matching(col, row, |t| matches!(t, HitTarget::DockPane(_)))
-                .and_then(|t| match t {
-                    HitTarget::DockPane(slot) => Some(slot),
-                    _ => None,
-                });
-            (hits.hit_test(col, row), slot)
+            (hits.hit_test(col, row), hits.dock_slot_at(col, row))
         };
 
         if let DockClickOutcome::Handled(action) = self.handle_dock_click(hit.as_ref(), dock_slot) {
@@ -1021,21 +989,26 @@ impl App {
     ) -> DockClickOutcome {
         if let Some(&HitTarget::DockTab { slot, pane }) = hit {
             if self.dock.activate_tab(slot, pane) {
-                self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
-                if let Some(side) = self.side_chat.as_mut() {
-                    side.visible = self.dock.is_pane_active(PaneKind::SideChat);
-                }
                 self.set_normal_focus(NormalFocus::Dock(slot));
                 self.flush_ui_state();
+                let action = match pane {
+                    PaneKind::SideChat if self.side_chat.is_none() => {
+                        Some(AppAction::OpenSideChat {
+                            topic: None,
+                            session_id: None,
+                        })
+                    }
+                    PaneKind::Diff if self.diff_pane.snapshot.is_none() => {
+                        Some(self.request_diff_refresh(false))
+                    }
+                    PaneKind::Agents | PaneKind::SideChat | PaneKind::Diff => None,
+                };
+                return DockClickOutcome::Handled(action);
             }
             return DockClickOutcome::Handled(None);
         }
         if let Some(&HitTarget::DockClose(slot)) = hit {
             if self.dock.close_slot(slot) {
-                self.diff_pane.visible = self.dock.is_pane_active(PaneKind::Diff);
-                if let Some(side) = self.side_chat.as_mut() {
-                    side.visible = self.dock.is_pane_active(PaneKind::SideChat);
-                }
                 if self.normal_focus == NormalFocus::Dock(slot) {
                     self.set_normal_focus(NormalFocus::Primary);
                 }

@@ -5,7 +5,6 @@ show_welcome = true
 [layout]
 slots = ["transcript", "input", "statusline"]
 diff_pane = false
-min_side_cols = 100
 side_breakpoint = 100
 min_primary_cols = 52
 

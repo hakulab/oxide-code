@@ -1,4 +1,4 @@
-//! Right-hand `/diff` side pane state, navigation, and key handling for [`App`].
+//! Dockable `/diff` pane state, navigation, and key handling for [`App`].
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -24,10 +24,8 @@ pub struct DiffPaneState {
     pub scroll: TopScrollState,
     scroll_x: Cell<u16>,
     max_scroll_x: Cell<u16>,
-    pub(crate) last_render_wide: Cell<bool>,
     /// Monotonic generation incremented on each refresh to drop stale results.
     pub generation: u64,
-    pub visible: bool,
 }
 
 impl DiffPaneState {
@@ -102,10 +100,6 @@ impl DiffPaneState {
         let clamped = self.scroll_x.get().min(max_scroll_x);
         self.scroll_x.set(clamped);
         clamped
-    }
-
-    pub(crate) fn record_layout_wide(&self, wide: bool) {
-        self.last_render_wide.set(wide);
     }
 
     pub(crate) fn begin_refresh(&mut self) -> u64 {
@@ -185,10 +179,6 @@ impl App {
     pub(crate) fn show_diff_pane(&mut self, focus: bool) {
         let default_slot = self.tui_config.layout.panes.diff;
         let slot = self.dock.open_pane(PaneKind::Diff, default_slot);
-        self.diff_pane.visible = true;
-        if let Some(side) = self.side_chat.as_mut() {
-            side.visible = self.dock.is_pane_active(PaneKind::SideChat);
-        }
         if focus {
             self.set_normal_focus(NormalFocus::Dock(slot));
         } else if matches!(self.normal_focus, NormalFocus::Dock(focused_slot) if focused_slot == slot)
@@ -223,7 +213,6 @@ impl App {
     pub fn close_diff_pane(&mut self) {
         let was_focused = self.is_diff_pane_focused();
         _ = self.dock.close_pane(PaneKind::Diff);
-        self.diff_pane.visible = false;
         self.diff_pane.loading = false;
         if was_focused {
             self.normal_focus = NormalFocus::Primary;
@@ -235,7 +224,8 @@ impl App {
     /// refreshes it before a subsequent toggle closes it.
     pub fn toggle_diff_pane(&mut self) -> Option<AppAction> {
         if self.is_diff_pane_open() {
-            if !self.diff_pane.last_render_wide.get() && !self.is_diff_pane_focused() {
+            let is_wide = self.last_dock_layout.get().is_some_and(|l| l.is_wide);
+            if !is_wide && !self.is_diff_pane_focused() {
                 _ = self.focus_diff_pane();
                 return Some(self.request_diff_refresh(false));
             }
@@ -360,7 +350,7 @@ mod tests {
     use crossterm::event::KeyCode;
     use ox_core::message::Message;
 
-    use crate::app::{AppAction, SidePane};
+    use crate::app::AppAction;
     use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
     use crate::style::config::resolve_tui_config;
     use crate::test_support::{alt, ctrl, key, shift, test_app, type_text};
@@ -396,7 +386,6 @@ mod tests {
         ));
         assert!(app.is_diff_pane_open());
         assert!(app.is_diff_pane_focused());
-        assert_eq!(app.active_side_pane(), Some(SidePane::Diff));
 
         assert_eq!(app.handle_key(ctrl('x')), None);
         assert_eq!(app.handle_key(ctrl('d')), None);
@@ -477,14 +466,15 @@ mod tests {
     fn switching_between_diff_pane_and_side_chat_preserves_side_chat_state() {
         let mut app = test_app().with_messages(vec![Message::user("hello")]);
         app.open_side_chat(None, "Review".into(), app.messages().to_vec(), 1);
-        assert_eq!(app.active_side_pane(), Some(SidePane::Chat));
+        assert!(app.is_side_chat_open());
 
         _ = app.open_diff_pane(true);
-        assert_eq!(app.active_side_pane(), Some(SidePane::Diff));
+        assert!(app.is_diff_pane_open());
+        assert!(!app.is_side_chat_open());
         assert!(app.side_chat().is_some());
 
         assert_eq!(app.handle_key(alt('s')), None);
-        assert_eq!(app.active_side_pane(), Some(SidePane::Chat));
+        assert!(app.is_side_chat_open());
         assert!(!app.is_diff_pane_open());
         assert!(app.is_side_chat_focused());
     }
