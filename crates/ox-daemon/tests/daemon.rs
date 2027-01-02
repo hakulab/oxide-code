@@ -5,7 +5,7 @@
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -585,8 +585,10 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
 
 #[tokio::test]
 async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
+    ensure_global_tracing_enabled();
     let events = Arc::new(Mutex::new(Vec::new()));
-    let _subscriber = tracing::subscriber::set_default(RecordingSubscriber(Arc::clone(&events)));
+    let _subscriber =
+        tracing::subscriber::set_default(RecordingSubscriber(Some(Arc::clone(&events))));
 
     let dir = TempDir::new().expect("tempdir");
     let socket_path = dir.path().join("already-bound.sock");
@@ -641,7 +643,16 @@ async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
     );
 }
 
-struct RecordingSubscriber(Arc<Mutex<Vec<String>>>);
+// Install a global no-op subscriber so tracing-core's `has_just_one` callsite cache never caches
+// `INTEREST_NEVER` from a parallel test's `&NONE` dispatcher while a scoped subscriber is active.
+fn ensure_global_tracing_enabled() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        _ = tracing::subscriber::set_global_default(RecordingSubscriber(None));
+    });
+}
+
+struct RecordingSubscriber(Option<Arc<Mutex<Vec<String>>>>);
 
 impl tracing::Subscriber for RecordingSubscriber {
     fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
@@ -665,10 +676,13 @@ impl tracing::Subscriber for RecordingSubscriber {
                 }
             }
         }
+        let Some(events) = &self.0 else {
+            return;
+        };
         let mut visitor = MessageVisitor(String::new());
         event.record(&mut visitor);
         if !visitor.0.is_empty() {
-            self.0.lock().expect("lock events").push(visitor.0);
+            events.lock().expect("lock events").push(visitor.0);
         }
     }
 

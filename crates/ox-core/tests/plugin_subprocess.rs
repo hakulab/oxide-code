@@ -1,7 +1,7 @@
 //! Offline integration tests for `PluginClient::spawn` over real OS subprocesses.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError, ToolCallOptions};
 use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
@@ -86,8 +86,9 @@ async fn tool_calls_report_plugin_crashes_and_timeouts() {
         matches!(timeout_err, PluginError::Timeout(1_000)),
         "unexpected error variant: {timeout_err:?}"
     );
+    ensure_global_tracing_enabled();
     let events = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = RecordingSubscriber(Arc::clone(&events));
+    let subscriber = RecordingSubscriber(Some(Arc::clone(&events)));
     let shutdown_err = hang_client
         .shutdown()
         .with_subscriber(subscriber)
@@ -260,7 +261,16 @@ fn slow_init_command() -> Vec<String> {
     ]
 }
 
-struct RecordingSubscriber(Arc<Mutex<Vec<String>>>);
+// Install a global no-op subscriber so tracing-core's `has_just_one` callsite cache never caches
+// `INTEREST_NEVER` from a parallel test's `&NONE` dispatcher while a scoped subscriber is active.
+fn ensure_global_tracing_enabled() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        _ = tracing::subscriber::set_global_default(RecordingSubscriber(None));
+    });
+}
+
+struct RecordingSubscriber(Option<Arc<Mutex<Vec<String>>>>);
 
 impl tracing::Subscriber for RecordingSubscriber {
     fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
@@ -284,10 +294,13 @@ impl tracing::Subscriber for RecordingSubscriber {
                 }
             }
         }
+        let Some(events) = &self.0 else {
+            return;
+        };
         let mut visitor = MessageVisitor(String::new());
         event.record(&mut visitor);
         if !visitor.0.is_empty() {
-            self.0.lock().expect("lock events").push(visitor.0);
+            events.lock().expect("lock events").push(visitor.0);
         }
     }
 
