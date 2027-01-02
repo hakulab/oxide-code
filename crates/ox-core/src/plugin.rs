@@ -593,7 +593,7 @@ impl PluginClient {
         match self.prompt_sections(params).await {
             Ok(sections) => Some(sections),
             Err(err) => {
-                let plugin = self.manifest().name.clone();
+                let plugin = self.name();
                 tracing::warn!(
                     plugin = %plugin,
                     error = %err,

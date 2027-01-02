@@ -740,10 +740,13 @@ async fn refresh_dynamic_prompt_sections_skips_rpc_when_capability_disabled() {
 
 #[tokio::test]
 async fn refresh_dynamic_prompt_sections_returns_none_on_rpc_error() {
+    let rpc_count = Arc::new(AtomicU64::new(0));
+    let rpc_count_ref = Arc::clone(&rpc_count);
     let mut manifest = test_manifest("err-refresh");
     manifest.capabilities.dynamic_prompt_sections = true;
     let client = ScriptedPlugin::new(manifest)
-        .on_request("prompt/sections", |_| {
+        .on_request("prompt/sections", move |_| {
+            rpc_count_ref.fetch_add(1, Ordering::Relaxed);
             ScriptedReply::Error(RpcError::new(-32603, "internal error"))
         })
         .connect()
@@ -755,6 +758,7 @@ async fn refresh_dynamic_prompt_sections_returns_none_on_rpc_error() {
         .await;
 
     assert_eq!(sections, None);
+    assert_eq!(rpc_count.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
