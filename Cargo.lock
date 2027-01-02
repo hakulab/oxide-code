@@ -64,7 +64,7 @@ dependencies = [
  "ratatui-core",
  "simdutf8",
  "smallvec",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -119,9 +119,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.106"
+version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5b13bfb3f64e9155c470b8d0b16e1dd2d18bb800d6733af3e0eb9815c32edc2"
+checksum = "12af172ee5656e51f33162e634a41a7db8a55e48108da58621a9ae7d6cba28d2"
 
 [[package]]
 name = "approx"
@@ -1573,7 +1573,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "windows-link 0.100.0",
 ]
 
@@ -1639,7 +1639,7 @@ checksum = "fd8ae6a725ed66ecc523fcafd0d3502c686869b65634a5c7e00eb25464ae1d4a"
 dependencies = [
  "hashbrown",
  "portable-atomic",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -1656,7 +1656,7 @@ checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
 dependencies = [
  "enumflags2",
  "libc",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -1990,9 +1990,9 @@ dependencies = [
 
 [[package]]
 name = "ordered-float"
-version = "5.5.1"
+version = "5.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
+checksum = "2764fb26b9d51f50e7918118c5741995fb3700c6138b44bad8b5166d38ac9aa5"
 dependencies = [
  "num-traits",
 ]
@@ -2051,7 +2051,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tokio-util",
  "toml",
@@ -2083,7 +2083,7 @@ dependencies = [
  "sha2 0.11.3",
  "sse-stream 0.3.0",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tokio-util",
  "toml",
@@ -2121,7 +2121,7 @@ version = "0.5.0"
 dependencies = [
  "indoc",
  "saphyr",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2147,7 +2147,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tiny_http",
  "tokio",
  "tokio-util",
@@ -2169,7 +2169,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tokio-util",
  "wiremock",
@@ -2250,7 +2250,7 @@ dependencies = [
  "serde_json",
  "sse-stream 0.2.6",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tokio-util",
  "toml",
@@ -2292,7 +2292,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tracing",
 ]
@@ -2316,7 +2316,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "unicode-width",
 ]
@@ -2360,7 +2360,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tokio-util",
 ]
@@ -2423,7 +2423,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "textwrap",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "toml",
  "tracing",
@@ -2781,7 +2781,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tracing",
  "web-time",
@@ -2804,7 +2804,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tinyvec",
  "tracing",
  "web-time",
@@ -2918,7 +2918,7 @@ dependencies = [
  "palette",
  "serde",
  "strum",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "unicode-segmentation",
  "unicode-truncate",
  "unicode-width",
@@ -3120,7 +3120,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sse-stream 0.2.6",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -3135,7 +3135,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -3283,9 +3283,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35b405fdd7a612cc06aa2bf9821016662d94f952f18498dcc3f616595f56fd44"
 dependencies = [
  "hashlink",
- "ordered-float 5.5.1",
+ "ordered-float 5.6.0",
  "saphyr-parser",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -3295,7 +3295,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27fbff2b37a9ac0b496eff9046f702203a77d64c5364f7ada7191ed0d02d9b07"
 dependencies = [
  "arraydeque",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -3658,7 +3658,7 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "simdutf8",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -3786,7 +3786,7 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_derive",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "walkdir 2.5.1",
 ]
 
@@ -3900,11 +3900,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.31"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57fbff919f794f6ba95147b59dae8081ef492bc1074df2c8b37ce353e448a76c"
+checksum = "9e8694ddce8283bcba300341399ee0ec1700ca7765170f9b03f85e5ec829a35c"
 dependencies = [
- "thiserror-impl 2.0.31",
+ "thiserror-impl 2.0.32",
 ]
 
 [[package]]
@@ -3920,9 +3920,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.31"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "297f3dfdf5dc109245ee931890ac18b1c6f7402c64f9d30f011c9130f85afe1e"
+checksum = "dfb610aeb9fc84e5366be6490386efb0ea1525a3a194ddb143c6b2bfe6478a79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3962,9 +3962,9 @@ checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
 
 [[package]]
 name = "tiny_http"
-version = "0.12.2"
+version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22826deb6e42ee87fd85d2a0a786edcfe5038beadc483f9ad4b5c51dba37e215"
+checksum = "43984401e1b794837b9259a01c421ab24dfc3b82dddd90f12909c64773e2bdef"
 dependencies = [
  "ascii",
  "chunked_transfer",
