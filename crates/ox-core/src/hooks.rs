@@ -220,21 +220,6 @@ impl HookRunner {
         &self.hooks
     }
 
-    /// Returns the attached plugin clients whose manifests may subscribe to hooks.
-    #[must_use]
-    pub fn plugin_clients(&self) -> &[Arc<PluginClient>] {
-        &self.plugins
-    }
-
-    /// Returns `true` when neither command hooks nor plugin hook subscriptions are configured.
-    pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty()
-            && self
-                .plugins
-                .iter()
-                .all(|plugin| plugin.manifest().hooks.is_empty())
-    }
-
     /// Returns `true` when at least one command hook or plugin subscription handles `event`.
     pub fn has_hooks_for(&self, event: HookEvent) -> bool {
         self.hooks.iter().any(|hook| hook.event == event)

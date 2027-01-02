@@ -639,9 +639,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
     ) -> PersistMessagesFuture<'a> {
         Box::pin(async move {
             self.spawner()
-                .persist_spawn_messages_with_compaction_async(
-                    session_id, messages, prefix_len, compacted,
-                )
+                .persist_spawn_messages_with_compaction(session_id, messages, prefix_len, compacted)
                 .await
                 .map_err(|err| err.to_string())
         })
@@ -703,10 +701,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             else {
                 return Err(anyhow!("nothing to fork yet, send a message first"));
             };
-            let forked = self
-                .spawner()
-                .fork_session_async(&source_id, at, title)
-                .await?;
+            let forked = self.spawner().fork_session(&source_id, at, title).await?;
             Ok(Some(forked))
         })
     }

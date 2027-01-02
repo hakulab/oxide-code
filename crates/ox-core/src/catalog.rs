@@ -57,7 +57,10 @@ pub enum CatalogError {
 
 fn format_toml_error(path: Option<&Path>, source: &toml::de::Error) -> String {
     match path {
-        Some(path) => format!("failed to parse model catalog {}: {source}", path.display()),
+        Some(path) => {
+            let path = path.display();
+            format!("failed to parse model catalog {path}: {source}")
+        }
         None => format!("failed to parse model catalog: {source}"),
     }
 }
@@ -297,13 +300,6 @@ impl CatalogModel {
         levels.dedup();
         levels
     }
-
-    /// Estimates the cost in micro-dollars for `usage` using [`Self::pricing`], returning `None`
-    /// when pricing is unset or invalid.
-    #[must_use]
-    pub fn estimate_cost_micros(&self, usage: &Usage) -> Option<i64> {
-        self.pricing?.estimate_cost_micros(usage)
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -421,7 +417,7 @@ impl ModelCatalog {
                 });
         }
 
-        if let Some(existing) = self.get(&overlay.id) {
+        if let Some(existing) = self.models.get(&overlay.id) {
             return Ok(existing.clone());
         }
 
@@ -483,22 +479,6 @@ impl ModelCatalog {
             }
         }
         Ok(catalog)
-    }
-
-    /// Loads the built-in catalog merged with explicit optional user and project override files.
-    ///
-    /// Missing files are ignored. Project entries take precedence over user entries, which take
-    /// precedence over built-in entries. Entries may omit unchanged fields when patching an
-    /// existing model or declaring `extends`.
-    pub fn load_from(
-        user_path: Option<&Path>,
-        project_path: Option<&Path>,
-    ) -> Result<Self, CatalogError> {
-        Self::load_layers(&CatalogSources {
-            cache_path: None,
-            user_path: user_path.map(Path::to_path_buf),
-            project_path: project_path.map(Path::to_path_buf),
-        })
     }
 
     /// Validates that every explicit `extends` target declared in `[models.<key>]` resolves in
@@ -577,38 +557,6 @@ impl ModelCatalog {
         ModelOptionDescription {
             display_name,
             description,
-        }
-    }
-
-    /// Merges another catalog into `self`, overriding entries with matching IDs.
-    pub fn merge(&mut self, other: Self) {
-        self.models.extend(other.models);
-    }
-
-    /// Clamps an optional [`ReasoningEffort`] against the catalog entry for `model_id`.
-    ///
-    /// Unknown models pass `requested` through unchanged.
-    #[must_use]
-    pub fn clamp_reasoning_effort(
-        &self,
-        model_id: &str,
-        requested: Option<ReasoningEffort>,
-    ) -> Option<ReasoningEffort> {
-        let requested = requested?;
-        match self.get(model_id) {
-            Some(model) => model.clamp_reasoning_effort(requested),
-            None => Some(requested),
-        }
-    }
-
-    /// Returns the supported [`ReasoningEffort`] levels for `model_id` in ascending order.
-    ///
-    /// Unknown models return all [`ReasoningEffort::ALL`] levels.
-    #[must_use]
-    pub fn supported_efforts(&self, model_id: &str) -> Vec<ReasoningEffort> {
-        match self.get(model_id) {
-            Some(model) => model.effective_supported_efforts(),
-            None => ReasoningEffort::ALL.to_vec(),
         }
     }
 
@@ -747,43 +695,38 @@ mod tests {
         let mut prev_id: Option<&str> = None;
 
         for model in &models {
-            assert!(!model.id.is_empty(), "model id must be non-empty");
+            let id = &model.id;
+            let max_output_tokens = model.max_output_tokens;
+            let context_window = model.context_window;
+            assert!(!id.is_empty(), "model id must be non-empty");
             assert!(
                 !model.display_name().is_empty(),
-                "model `{}` display name must be non-empty",
-                model.id
+                "model `{id}` display name must be non-empty"
             );
             assert!(
-                model.context_window > 0,
-                "model `{}` context_window must be positive",
-                model.id
+                context_window > 0,
+                "model `{id}` context_window must be positive"
             );
             assert!(
-                model.max_output_tokens > 0 && model.max_output_tokens <= model.context_window,
-                "model `{}` max_output_tokens ({}) must be in 1..={}",
-                model.id,
-                model.max_output_tokens,
-                model.context_window
+                max_output_tokens > 0 && max_output_tokens <= context_window,
+                "model `{id}` max_output_tokens ({max_output_tokens}) must be in 1..={context_window}"
             );
             assert!(
                 !model.input_modalities.is_empty() && model.supports_media_type("text/plain"),
-                "model `{}` must accept text/plain",
-                model.id
+                "model `{id}` must accept text/plain"
             );
             assert_eq!(
-                catalog.get(&model.id),
+                catalog.get(id),
                 Some(*model),
-                "lookup round-trip failed for `{}`",
-                model.id
+                "lookup round-trip failed for `{id}`"
             );
             if let Some(prev) = prev_id {
                 assert!(
-                    prev < model.id.as_str(),
-                    "models() must be strictly sorted by id: `{prev}` >= `{}`",
-                    model.id
+                    prev < id.as_str(),
+                    "models() must be strictly sorted by id: `{prev}` >= `{id}`"
                 );
             }
-            prev_id = Some(model.id.as_str());
+            prev_id = Some(id.as_str());
         }
 
         for wire in [
@@ -841,37 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_overrides_existing_entries_and_adds_new_ones() {
-        let mut catalog = ModelCatalog::builtin();
-        let existing_id = catalog.models().next().unwrap().id.clone();
-        let overlay_toml = formatdoc! {r#"
-            [[models]]
-            id = "{existing_id}"
-            provider_wire = "google"
-            context_window = 2097152
-            max_output_tokens = 131072
-            supports_reasoning = true
-
-            [[models]]
-            id = "local-standard"
-            provider_wire = "openai"
-            context_window = 131072
-            max_output_tokens = 16384
-            supports_reasoning = true
-        "#};
-        let overlay = ModelCatalog::from_toml(&overlay_toml).unwrap();
-
-        catalog.merge(overlay);
-
-        assert_eq!(catalog.get(&existing_id).unwrap().context_window, 2_097_152);
-        assert_eq!(
-            catalog.get("local-standard").unwrap().wire,
-            ProviderWire::OpenAi
-        );
-    }
-
-    #[test]
-    fn load_from_merges_user_and_project_layers_with_precedence() {
+    fn load_layers_merges_user_and_project_layers_with_precedence() {
         let dir = TempDir::new().unwrap();
         let user_path = dir.path().join("user-models.toml");
         let project_path = dir.path().join("project-models.toml");
@@ -920,7 +833,12 @@ mod tests {
         )
         .unwrap();
 
-        let catalog = ModelCatalog::load_from(Some(&user_path), Some(&project_path)).unwrap();
+        let catalog = ModelCatalog::load_layers(&CatalogSources {
+            user_path: Some(user_path),
+            project_path: Some(project_path),
+            ..CatalogSources::default()
+        })
+        .unwrap();
 
         let overridden = catalog.get(&existing_id).unwrap();
         assert_eq!(overridden.context_window, 3_000_000);
@@ -940,13 +858,21 @@ mod tests {
     }
 
     #[test]
-    fn load_from_ignores_missing_files_and_propagates_errors() {
+    fn load_layers_ignores_missing_files_and_propagates_errors() {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("missing.toml");
-        let catalog = ModelCatalog::load_from(Some(&missing), None).unwrap();
+        let catalog = ModelCatalog::load_layers(&CatalogSources {
+            user_path: Some(missing),
+            ..CatalogSources::default()
+        })
+        .unwrap();
         assert_eq!(catalog, ModelCatalog::builtin());
 
-        let io_err = ModelCatalog::load_from(Some(dir.path()), None).unwrap_err();
+        let io_err = ModelCatalog::load_layers(&CatalogSources {
+            user_path: Some(dir.path().to_path_buf()),
+            ..CatalogSources::default()
+        })
+        .unwrap_err();
         assert!(matches!(io_err, CatalogError::Io { .. }));
 
         let bad_toml = dir.path().join("bad.toml");
@@ -958,7 +884,11 @@ mod tests {
             "},
         )
         .unwrap();
-        let toml_err = ModelCatalog::load_from(None, Some(&bad_toml)).unwrap_err();
+        let toml_err = ModelCatalog::load_layers(&CatalogSources {
+            project_path: Some(bad_toml.clone()),
+            ..CatalogSources::default()
+        })
+        .unwrap_err();
         assert!(matches!(
             &toml_err,
             CatalogError::Toml { path: Some(p), .. } if p == &bad_toml
@@ -971,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn load_from_applies_partial_overlays_and_extends_in_precedence_order() {
+    fn load_layers_applies_partial_overlays_and_extends_in_precedence_order() {
         let dir = TempDir::new().unwrap();
         let user_path = dir.path().join("user-models.toml");
         let project_path = dir.path().join("project-models.toml");
@@ -988,6 +918,7 @@ mod tests {
 
                 [[models]]
                 id = "gateway/{base_id}"
+                extends = "{base_id}"
                 pricing = {{ input = 2.0, output = 8.0 }}
 
                 [[models]]
@@ -1009,7 +940,12 @@ mod tests {
         )
         .unwrap();
 
-        let catalog = ModelCatalog::load_from(Some(&user_path), Some(&project_path)).unwrap();
+        let catalog = ModelCatalog::load_layers(&CatalogSources {
+            user_path: Some(user_path),
+            project_path: Some(project_path),
+            ..CatalogSources::default()
+        })
+        .unwrap();
 
         let patched_builtin = catalog.get(base_id).unwrap();
         assert_eq!(patched_builtin.wire, base.wire);
@@ -1039,7 +975,62 @@ mod tests {
     }
 
     #[test]
-    fn load_from_rejects_unknown_base_and_incomplete_standalone_models() {
+    fn resolve_overlay_base_does_not_inherit_across_slash_suffix_without_extends() {
+        let partial_err = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "base-model"
+            name = "Base Model"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "high"]
+            pricing = { input = 3.0, output = 15.0 }
+
+            [[models]]
+            id = "gateway/base-model"
+            pricing = { input = 1.0, output = 5.0 }
+        "#})
+        .unwrap_err();
+        assert!(matches!(
+            partial_err,
+            CatalogError::IncompleteModel { ref id, ref missing, .. }
+                if id == "gateway/base-model"
+                    && missing == &["provider_wire", "context_window", "max_output_tokens"]
+        ));
+
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "base-model"
+            name = "Base Model"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "high"]
+            pricing = { input = 3.0, output = 15.0 }
+
+            [[models]]
+            id = "gateway/base-model"
+            provider_wire = "openai"
+            context_window = 64000
+            max_output_tokens = 8192
+        "#})
+        .unwrap();
+
+        let standalone = catalog.get("gateway/base-model").unwrap();
+        assert_eq!(standalone.id, "gateway/base-model");
+        assert_eq!(standalone.name, None);
+        assert_eq!(standalone.wire, ProviderWire::OpenAi);
+        assert_eq!(standalone.context_window, 64_000);
+        assert_eq!(standalone.max_output_tokens, 8_192);
+        assert!(!standalone.supports_reasoning);
+        assert_eq!(standalone.supported_efforts, Vec::<ReasoningEffort>::new());
+        assert_eq!(standalone.pricing, None);
+    }
+
+    #[test]
+    fn load_layers_rejects_unknown_base_and_incomplete_standalone_models() {
         let dir = TempDir::new().unwrap();
         let unknown_base_path = dir.path().join("unknown-base.toml");
         let incomplete_path = dir.path().join("incomplete.toml");
@@ -1054,7 +1045,11 @@ mod tests {
         )
         .unwrap();
 
-        let unknown_err = ModelCatalog::load_from(Some(&unknown_base_path), None).unwrap_err();
+        let unknown_err = ModelCatalog::load_layers(&CatalogSources {
+            user_path: Some(unknown_base_path.clone()),
+            ..CatalogSources::default()
+        })
+        .unwrap_err();
         assert!(matches!(
             &unknown_err,
             CatalogError::UnknownBaseModel {
@@ -1074,7 +1069,11 @@ mod tests {
         )
         .unwrap();
 
-        let incomplete_err = ModelCatalog::load_from(None, Some(&incomplete_path)).unwrap_err();
+        let incomplete_err = ModelCatalog::load_layers(&CatalogSources {
+            project_path: Some(incomplete_path.clone()),
+            ..CatalogSources::default()
+        })
+        .unwrap_err();
         assert!(matches!(
             &incomplete_err,
             CatalogError::IncompleteModel {
@@ -1457,7 +1456,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_clamp_reasoning_effort_passes_through_unknown_and_none() {
+    fn resolve_metadata_for_id_clamps_known_and_passes_through_unknown() {
         let catalog = ModelCatalog::from_toml(indoc! {r#"
             [[models]]
             id = "my-local-model"
@@ -1468,19 +1467,28 @@ mod tests {
         "#})
         .unwrap();
 
-        assert_eq!(catalog.clamp_reasoning_effort("my-local-model", None), None);
         assert_eq!(
-            catalog.clamp_reasoning_effort("my-local-model", Some(ReasoningEffort::High)),
+            catalog
+                .resolve_metadata_for_id("my-local-model", None)
+                .reasoning_effort,
             None
         );
         assert_eq!(
-            catalog.clamp_reasoning_effort("unknown-model", Some(ReasoningEffort::Xhigh)),
+            catalog
+                .resolve_metadata_for_id("my-local-model", Some(ReasoningEffort::High))
+                .reasoning_effort,
+            None
+        );
+        assert_eq!(
+            catalog
+                .resolve_metadata_for_id("unknown-model", Some(ReasoningEffort::Xhigh))
+                .reasoning_effort,
             Some(ReasoningEffort::Xhigh)
         );
     }
 
     #[test]
-    fn supported_efforts_handles_non_reasoning_unconstrained_bounded_and_unknown() {
+    fn effective_supported_efforts_handles_non_reasoning_unconstrained_and_bounded() {
         let catalog = ModelCatalog::from_toml(indoc! {r#"
             [[models]]
             id = "plain-model"
@@ -1507,24 +1515,29 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            catalog.supported_efforts("plain-model"),
+            catalog
+                .get("plain-model")
+                .unwrap()
+                .effective_supported_efforts(),
             Vec::<ReasoningEffort>::new()
         );
         assert_eq!(
-            catalog.supported_efforts("open-reasoning"),
+            catalog
+                .get("open-reasoning")
+                .unwrap()
+                .effective_supported_efforts(),
             ReasoningEffort::ALL
         );
         assert_eq!(
-            catalog.supported_efforts("bounded-reasoning"),
+            catalog
+                .get("bounded-reasoning")
+                .unwrap()
+                .effective_supported_efforts(),
             vec![
                 ReasoningEffort::Low,
                 ReasoningEffort::Medium,
                 ReasoningEffort::High,
             ]
-        );
-        assert_eq!(
-            catalog.supported_efforts("unknown-model"),
-            ReasoningEffort::ALL
         );
     }
 
@@ -1699,11 +1712,6 @@ mod tests {
         };
         assert!(!invalid_pricing.is_valid());
         assert_eq!(invalid_pricing.estimate_cost_micros(&usage), None);
-
-        let mut model = crate::test_support::test_catalog_model(vec![InputModality::Text], None);
-        assert_eq!(model.estimate_cost_micros(&usage), None);
-        model.pricing = Some(pricing);
-        assert_eq!(model.estimate_cost_micros(&usage), Some(12_075));
     }
 
     #[test]

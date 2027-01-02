@@ -212,7 +212,7 @@ async fn spawn_verified_auth_plugin_with_callback(
     plugin_name: &str,
     callback: Arc<dyn HostCallback>,
 ) -> Result<Arc<PluginClient>> {
-    let client = PluginClient::spawn(plugin_cfg, callback)
+    let client = PluginClient::spawn(plugin_cfg, None, callback, None)
         .await
         .with_context(|| format!("failed to start auth plugin `{plugin_name}`"))?;
     if !client.negotiated_protocol().capabilities.provider_auth {
@@ -1212,7 +1212,9 @@ mod tests {
         let running_client = Arc::new(
             PluginClient::spawn(
                 &mock_auth_plugin_config(&["--log", &log_arg]),
+                None,
                 Arc::new(NoopHostCallback),
+                None,
             )
             .await
             .expect("spawn running auth plugin"),
@@ -1262,7 +1264,9 @@ mod tests {
         let non_cap_client = Arc::new(
             PluginClient::spawn(
                 &mock_auth_plugin_config(&["--mode", "no-cap"]),
+                None,
                 Arc::new(NoopHostCallback),
+                None,
             )
             .await
             .expect("spawn no-cap plugin"),

@@ -751,7 +751,9 @@ async fn spawn_mock_guard_plugin(
                 env: BTreeMap::new(),
                 config: Value::Null,
             },
+            None,
             Arc::new(NoopHostCallback),
+            None,
         )
         .await
         .expect("spawn mock guard plugin")

@@ -26,7 +26,7 @@ async fn spawn_tool_call_and_shutdown() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-echo plugin");
     assert_eq!(client.manifest().name, "sh-echo");
@@ -55,7 +55,7 @@ async fn tool_calls_report_plugin_crashes_and_timeouts() {
         config: Value::Null,
     };
 
-    let crash_client = PluginClient::spawn(&crash_config, Arc::new(NoopHostCallback))
+    let crash_client = PluginClient::spawn(&crash_config, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-crash plugin");
     let crash_err = crash_client
@@ -77,7 +77,7 @@ async fn tool_calls_report_plugin_crashes_and_timeouts() {
         config: Value::Null,
     };
 
-    let hang_client = PluginClient::spawn(&hang_config, Arc::new(NoopHostCallback))
+    let hang_client = PluginClient::spawn(&hang_config, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-hang plugin");
     let timeout_err = hang_client
@@ -125,7 +125,7 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-cancel plugin");
 
@@ -176,7 +176,7 @@ async fn dropping_plugin_client_kills_grandchildren() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-drop-gc plugin");
     let grandchild = wait_for_pid_file(&pid_file).await;
@@ -196,7 +196,7 @@ async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
         env: BTreeMap::new(),
         config: Value::Null,
     };
-    let client = PluginClient::spawn(&within_budget, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&within_budget, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("initialize should succeed within startup_timeout_ms");
     client.shutdown().await.expect("shutdown");
@@ -210,7 +210,7 @@ async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
         env: BTreeMap::new(),
         config: Value::Null,
     };
-    let err = PluginClient::spawn(&exceeds_budget, Arc::new(NoopHostCallback))
+    let err = PluginClient::spawn(&exceeds_budget, None, Arc::new(NoopHostCallback), None)
         .await
         .expect_err("initialize should time out when exceeding startup_timeout_ms");
     assert!(
@@ -229,7 +229,7 @@ async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
         env: BTreeMap::new(),
         config: Value::Null,
     };
-    let client = PluginClient::spawn(&unbounded_init, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&unbounded_init, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("startup_timeout_ms = 0 should allow slow initialize");
     let shutdown_err = client

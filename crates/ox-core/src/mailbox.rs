@@ -1,7 +1,7 @@
 //! Peer-to-peer agent mailbox and messaging tools for coordinated teammates and sessions.
 
-pub mod ipc;
-pub mod tools;
+mod ipc;
+mod tools;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -26,7 +26,7 @@ pub use self::tools::{
 };
 
 /// Prefix identifying cross-process `ox` session peers (`session:<session_id>`).
-pub const SESSION_PEER_PREFIX: &str = "session:";
+pub(crate) const SESSION_PEER_PREFIX: &str = "session:";
 
 /// Peer identifier used by the root agent within a process mailbox.
 pub const ROOT_PEER_ID: &str = "root";
@@ -65,11 +65,13 @@ impl PeerMessage {
     /// Formats this message as a user prompt or mid-stream steering entry for the recipient agent.
     #[must_use]
     pub fn format_for_agent(&self) -> String {
+        let from = &self.from;
+        let body = &self.body;
         if let Some(meta) = &self.sender_meta {
             let details = format_peer_details(meta.repo_name(), &meta.cwd, meta.pid, None);
-            format!("[Message from {} ({details})]: {}", self.from, self.body)
+            format!("[Message from {from} ({details})]: {body}")
         } else {
-            format!("[Message from {}]: {}", self.from, self.body)
+            format!("[Message from {from}]: {body}")
         }
     }
 
@@ -125,7 +127,8 @@ pub(crate) fn format_peer_details(
     if let Some(name) = repo_name {
         details.push(format!("repo: {name}"));
     }
-    details.push(format!("cwd: {}", cwd.display()));
+    let cwd = cwd.display();
+    details.push(format!("cwd: {cwd}"));
     details.push(format!("pid: {pid}"));
     if let Some(title) = title {
         details.push(format!("title: {title}"));
@@ -354,7 +357,8 @@ impl AgentMailbox {
             return Err(MailboxError::EmptyBody);
         }
 
-        let from = format!("{SESSION_PEER_PREFIX}{}", sender.session_id);
+        let session_id = &sender.session_id;
+        let from = format!("{SESSION_PEER_PREFIX}{session_id}");
         let mut inner = lock_unpoisoned(&self.inner);
         let MailboxInner { next_id, peers, .. } = &mut *inner;
         let Some(slot) = peers.get_mut(&to) else {

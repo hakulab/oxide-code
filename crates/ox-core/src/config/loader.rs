@@ -8,10 +8,8 @@ use ox_sys::xdg;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    AgentProfile, Config, ConfigError, deep_merge_table, format_toml_parse_error,
-    parse_profile_file,
-};
+use super::profile::load_profiles_in_dir;
+use super::{Config, ConfigError, deep_merge_table, format_toml_parse_error};
 use crate::prompt::AGENTS_FILENAME;
 
 /// Manifest filename searched inside each package root directory.
@@ -168,18 +166,6 @@ impl LoadedConfig {
             self.package_roots
                 .iter()
                 .filter_map(|pkg| pkg.skills_dir.clone()),
-        )
-    }
-
-    /// Returns all discovered `skills/` directories from package roots and the config root in
-    /// lowest-to-highest precedence order, deduplicated by canonical path.
-    #[must_use]
-    pub fn skill_dirs(&self) -> Vec<PathBuf> {
-        dedup_canonical_paths(
-            self.package_roots
-                .iter()
-                .filter_map(|pkg| pkg.skills_dir.clone())
-                .chain(self.skills_dir.clone()),
         )
     }
 
@@ -601,17 +587,7 @@ fn load_root_fragments(
         sources.push(path);
     }
 
-    let profiles_dir = root_dir.join("profiles");
-    for (stem, path) in list_named_toml_files(&profiles_dir)? {
-        let profile: AgentProfile = read_toml_file(&path)?;
-        let value = toml::Value::try_from(&profile)
-            .expect("AgentProfile serializes cleanly to a TOML value");
-        insert_named_entry(target, "profiles", stem, value);
-        sources.push(path);
-    }
-
-    for path in list_files_with_ext(&profiles_dir, "md")? {
-        let (name, profile) = parse_profile_file(&path)?;
+    for (name, profile, path) in load_profiles_in_dir(&root_dir.join("profiles"), Err)? {
         let value = toml::Value::try_from(&profile)
             .expect("AgentProfile serializes cleanly to a TOML value");
         insert_named_entry(target, "profiles", name, value);
@@ -779,7 +755,9 @@ fn reject_package_scalars(
     Ok(())
 }
 
-fn read_toml_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ConfigError> {
+pub(super) fn read_toml_file<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<T, ConfigError> {
     let raw = crate::read_regular_to_string(path).map_err(|source| ConfigError::ReadFile {
         path: path.to_path_buf(),
         source,
@@ -791,13 +769,9 @@ fn read_toml_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Conf
 }
 
 fn list_toml_files(dir: &Path) -> Result<Vec<PathBuf>, ConfigError> {
-    list_files_with_ext(dir, "toml")
-}
-
-fn list_files_with_ext(dir: &Path, expected_ext: &str) -> Result<Vec<PathBuf>, ConfigError> {
     list_regular_files_with_extensions(
         dir,
-        &[expected_ext],
+        &["toml"],
         |path, source| {
             Err(ConfigError::ReadDir {
                 path: path.to_path_buf(),

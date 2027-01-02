@@ -312,7 +312,7 @@ async fn run_conformance_suite(
     };
     let isolated_cfg = with_isolated_xdg_env(plugin_cfg, isolation_dir.path());
 
-    let client = match PluginClient::spawn(&isolated_cfg, callback).await {
+    let client = match PluginClient::spawn(&isolated_cfg, None, callback, None).await {
         Ok(client) => {
             let manifest = client.manifest();
             let negotiated = client.negotiated_protocol();

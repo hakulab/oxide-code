@@ -99,7 +99,8 @@ impl PeerSessionRecord {
     /// Returns the addressable mailbox peer identifier (`session:<id>`) for this session.
     #[must_use]
     pub fn peer_id(&self) -> String {
-        format!("{SESSION_PEER_PREFIX}{}", self.session_id)
+        let session_id = &self.session_id;
+        format!("{SESSION_PEER_PREFIX}{session_id}")
     }
 
     /// Returns the basename of [`Self::repo_root`] as UTF-8, if detected.
@@ -363,12 +364,6 @@ impl PeerBridge {
             registry,
             local_sender,
         }
-    }
-
-    /// Returns the underlying [`PeerRegistry`].
-    #[must_use]
-    pub const fn registry(&self) -> &PeerRegistry {
-        &self.registry
     }
 
     /// Returns metadata describing the local sending session.

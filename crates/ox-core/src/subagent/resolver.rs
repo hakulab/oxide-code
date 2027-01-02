@@ -236,17 +236,8 @@ impl ConfigModelResolver {
         self
     }
 
-    /// Updates the inherited default target used when callers omit both `profile` and `model`.
-    pub fn set_default_target(&self, target: ResolvedModelTarget) {
-        self.set_default_target_with_key(target, None);
-    }
-
     /// Updates the inherited default target along with its optional `[models.<key>]` config key.
-    pub fn set_default_target_with_key(
-        &self,
-        target: ResolvedModelTarget,
-        model_key: Option<String>,
-    ) {
+    pub fn set_default_target(&self, target: ResolvedModelTarget, model_key: Option<String>) {
         let mut guard = write_unpoisoned(&self.default_target);
         let provider_alias = match &target.resolution {
             ModelResolution::ConfiguredKey { provider_alias, .. } => Some(provider_alias.clone()),
@@ -743,7 +734,7 @@ mod tests {
             "anthropic",
             ModelResolution::Inherited,
         );
-        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
+        resolver.set_default_target(switched_target, Some("alt".to_owned()));
 
         let raw = resolver
             .resolve(None, Some("raw-custom-model"), None)
@@ -752,7 +743,7 @@ mod tests {
         assert_eq!(raw.provider.as_deref(), Some("anthropic"));
         assert!(Arc::ptr_eq(&raw.wire, &switched_wire));
 
-        resolver.set_default_target(raw);
+        resolver.set_default_target(raw, None);
         assert_eq!(
             resolver.default_model_summary(),
             Some(DefaultModelSummary {
@@ -1138,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn set_default_target_with_key_updates_and_preserves_session_provider_alias() {
+    fn set_default_target_updates_and_preserves_session_provider_alias() {
         let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
         let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
         let resolver = ConfigModelResolver::new(
@@ -1165,7 +1156,7 @@ mod tests {
                 provider_alias: "secondary".to_owned(),
             },
         );
-        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
+        resolver.set_default_target(switched_target, Some("alt".to_owned()));
 
         let inherited_after = resolver
             .resolve(None, None, None)
@@ -1187,12 +1178,15 @@ mod tests {
 
         // Updating the default target on the same switched wire with Inherited resolution
         // preserves the current session provider alias.
-        resolver.set_default_target(test_target(
-            &switched_wire,
-            "switched-raw-2",
-            "anthropic",
-            ModelResolution::Inherited,
-        ));
+        resolver.set_default_target(
+            test_target(
+                &switched_wire,
+                "switched-raw-2",
+                "anthropic",
+                ModelResolution::Inherited,
+            ),
+            None,
+        );
         let raw_preserved = resolver
             .resolve(None, Some("unlisted-wire"), None)
             .expect("raw resolves after same-wire inherited update");

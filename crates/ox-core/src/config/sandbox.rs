@@ -96,7 +96,7 @@ impl SandboxConfig {
 
     /// Resolves this configuration against `workdir` using a caller-supplied environment lookup
     /// function for deterministic testing.
-    pub fn resolve_with_env(
+    fn resolve_with_env(
         &self,
         workdir: &Path,
         env_lookup: impl Fn(&str) -> Option<String>,

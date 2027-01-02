@@ -100,18 +100,22 @@ impl Tool for SendMessageTool {
                         "No other peers registered to receive broadcast.",
                     ));
                 }
-                let recipients: Vec<&str> = sent.iter().map(|msg| msg.to.as_str()).collect();
+                let count = sent.len();
+                let recipients = sent
+                    .iter()
+                    .map(|msg| msg.to.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 Ok(ToolOutput::ok(format!(
-                    "Broadcast message to {} peer(s): {}",
-                    sent.len(),
-                    recipients.join(", ")
+                    "Broadcast message to {count} peer(s): {recipients}"
                 )))
             }
             Ok(sent) => {
                 let msg = &sent[0];
+                let id = msg.id;
+                let recipient = &msg.to;
                 Ok(ToolOutput::ok(format!(
-                    "Sent message #{} to `{}`.",
-                    msg.id, msg.to
+                    "Sent message #{id} to `{recipient}`."
                 )))
             }
             Err(err) => Ok(ToolOutput::error(err.to_string())),
@@ -175,7 +179,8 @@ impl Tool for ListPeersTool {
                 session.pid,
                 session.title.as_deref(),
             );
-            lines.push(format!("{} ({details})", session.peer_id()));
+            let peer_id = session.peer_id();
+            lines.push(format!("{peer_id} ({details})"));
         }
         Ok(ToolOutput::ok(lines.join("\n")))
     }

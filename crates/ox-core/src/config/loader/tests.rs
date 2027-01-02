@@ -85,7 +85,7 @@ fn load_layered_config_with_drop_ins_and_per_kind_files() {
     fs::create_dir_all(root.join("themes")).unwrap();
     fs::write(root.join("themes/solarized.toml"), "# theme").unwrap();
 
-    let loaded = Config::load_from_file(&root.join("config.toml")).unwrap();
+    let loaded = Config::load_from_file(&root.join("config.toml"), &[]).unwrap();
     assert_eq!(loaded.config.default_model.as_deref(), Some("fast"));
     assert_eq!(loaded.config.theme.as_deref(), Some("solarized"));
     assert_eq!(loaded.config.providers["corp"].wire, ProviderWire::OpenAi);
@@ -115,7 +115,7 @@ fn load_from_dir_works_without_config_toml() {
     fs::create_dir_all(root.join("providers")).unwrap();
     fs::write(root.join("providers/google.toml"), r#"wire = "google""#).unwrap();
 
-    let loaded = Config::load_from_dir(root).unwrap();
+    let loaded = Config::load_from_dir(root, &[]).unwrap();
     assert_eq!(loaded.config.providers["google"].wire, ProviderWire::Google);
     assert_eq!(loaded.sources, vec![root.join("providers/google.toml")]);
 }
@@ -155,7 +155,7 @@ fn load_drop_ins_respect_lexicographical_order_and_skip_non_files() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(root).unwrap();
+    let loaded = Config::load_from_dir(root, &[]).unwrap();
     assert_eq!(loaded.config.default_model.as_deref(), Some("second"));
     assert_eq!(
         loaded.sources,
@@ -177,13 +177,13 @@ fn load_drop_ins_reports_broken_symlink_and_non_dir_errors() {
 
     let broken = root.join("config.d/03-broken.toml");
     std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
-    let err = Config::load_from_dir(root).unwrap_err();
+    let err = Config::load_from_dir(root, &[]).unwrap_err();
     assert!(matches!(err, ConfigError::ReadFile { .. }));
     assert!(err.to_string().contains("03-broken.toml"));
     fs::remove_file(&broken).unwrap();
 
     fs::write(root.join("providers"), "not a dir").unwrap();
-    let err = Config::load_from_dir(root).unwrap_err();
+    let err = Config::load_from_dir(root, &[]).unwrap_err();
     assert!(matches!(err, ConfigError::ReadDir { .. }));
     assert!(err.to_string().contains("providers"));
 }
@@ -204,7 +204,7 @@ fn load_from_read_only_directory_and_symlinked_config() {
     std::os::unix::fs::symlink(&store_cfg, &linked_cfg).unwrap();
     fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o555)).unwrap();
 
-    let loaded = Config::load_from_file(&linked_cfg).unwrap();
+    let loaded = Config::load_from_file(&linked_cfg, &[]).unwrap();
     assert_eq!(loaded.config.default_model.as_deref(), Some("ro-model"));
 
     // Restore write bit so tempdir cleanup succeeds.
@@ -239,7 +239,7 @@ fn merge_preserves_non_empty_scalars_across_layers() {
 
     fs::write(root.join("config.d/20-empty.toml"), r#"session_mode = """#).unwrap();
 
-    let loaded = Config::load_from_dir_with_bundled(root, &[]).unwrap();
+    let loaded = Config::load_from_dir(root, &[]).unwrap();
     assert_eq!(
         loaded.config.session_mode,
         Some(crate::permissions::SessionMode::Manual)
@@ -293,7 +293,7 @@ fn statusline_and_tui_tables_deep_merge_across_layers() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(root).unwrap();
+    let loaded = Config::load_from_dir(root, &[]).unwrap();
     assert_eq!(
         loaded.config.statusline.get("enabled"),
         Some(&toml::Value::Boolean(false))
@@ -361,7 +361,7 @@ fn user_explicit_default_compaction_overrides_package_disable() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(&user_root).unwrap();
+    let loaded = Config::load_from_dir(&user_root, &[]).unwrap();
     assert!(loaded.config.compaction.enabled);
     assert_eq!(loaded.config.compaction.auto_compact_pct, 95);
 }
@@ -414,7 +414,7 @@ fn load_package_roots_precedence_resources_and_dedup() {
     "#};
     fs::write(user_root.join("config.toml"), packages_toml).unwrap();
 
-    let loaded = Config::load_from_dir(&user_root).unwrap();
+    let loaded = Config::load_from_dir(&user_root, &[]).unwrap();
     assert_eq!(loaded.package_roots.len(), 2);
     assert_eq!(loaded.package_roots[0].name, "alpha");
     assert_eq!(loaded.package_roots[1].name, "pkg-b");
@@ -428,7 +428,7 @@ fn load_package_roots_precedence_resources_and_dedup() {
         loaded.resolve_theme("custom"),
         Some(pkg_b.join("themes/custom.toml").as_path())
     );
-    assert_eq!(loaded.skill_dirs(), vec![pkg_a.join("skills")]);
+    assert_eq!(loaded.package_skill_dirs(), vec![pkg_a.join("skills")]);
     assert_eq!(loaded.prompt_dirs(), vec![pkg_a.join("prompts")]);
     assert_eq!(loaded.instruction_files(), vec![pkg_a.join("AGENTS.md")]);
 }
@@ -460,13 +460,13 @@ fn load_user_root_resources_append_after_package_roots_and_deduplicate_symlinks(
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(&user_root).unwrap();
+    let loaded = Config::load_from_dir(&user_root, &[]).unwrap();
     assert_eq!(loaded.skills_dir, Some(user_root.join("skills")));
     assert_eq!(loaded.prompts_dir, Some(user_root.join("prompts")));
     assert_eq!(loaded.instructions_file, Some(user_root.join("AGENTS.md")));
 
     assert_eq!(
-        loaded.skill_dirs(),
+        loaded.package_skill_dirs(),
         vec![pkg_a.join("skills"), pkg_b.join("skills")]
     );
     assert_eq!(
@@ -516,7 +516,7 @@ fn load_package_roots_supports_relative_paths_and_valid_config_toml() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(&user_root).unwrap();
+    let loaded = Config::load_from_dir(&user_root, &[]).unwrap();
     assert_eq!(loaded.package_roots.len(), 1);
     assert_eq!(loaded.config.providers["rel"].wire, ProviderWire::OpenAi);
     assert_eq!(
@@ -633,7 +633,7 @@ fn package_root_rejects_scalar_overrides() {
     for (expected_field, rel_path, content) in cases {
         let target = pkg.join(rel_path);
         fs::write(&target, content).unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
+        let err = Config::load_from_dir(&user_root, &[]).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -678,7 +678,7 @@ fn load_preserves_default_profile_on_blank_overlay_and_merges_model_roles_fragme
     )
     .unwrap();
 
-    let loaded = Config::load_from_file(&root.join("config.toml")).unwrap();
+    let loaded = Config::load_from_file(&root.join("config.toml"), &[]).unwrap();
     assert_eq!(loaded.config.default_profile.as_deref(), Some("coding"));
     assert_eq!(
         loaded.config.model_roles,
@@ -703,7 +703,7 @@ fn load_package_roots_reports_broken_and_cyclic_symlinks() {
         format!(r#"package_roots = ["{}"]"#, broken.display()),
     )
     .unwrap();
-    let err = Config::load_from_dir(&user_root).unwrap_err();
+    let err = Config::load_from_dir(&user_root, &[]).unwrap_err();
     assert!(matches!(err, ConfigError::ReadDir { .. }));
     assert!(err.to_string().contains(&broken.display().to_string()));
 
@@ -716,7 +716,7 @@ fn load_package_roots_reports_broken_and_cyclic_symlinks() {
         format!(r#"package_roots = ["{}"]"#, loop_a.display()),
     )
     .unwrap();
-    let err = Config::load_from_dir(&user_root).unwrap_err();
+    let err = Config::load_from_dir(&user_root, &[]).unwrap_err();
     assert!(matches!(err, ConfigError::ReadDir { .. }));
 }
 
@@ -757,7 +757,7 @@ fn load_plugins_parses_opaque_config_and_defaults_omitted_to_null() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(root).unwrap();
+    let loaded = Config::load_from_dir(root, &[]).unwrap();
 
     assert_eq!(loaded.config.plugins.len(), 3);
     assert_eq!(loaded.config.plugins[0].name, "inline-configured");
@@ -807,7 +807,7 @@ fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(&user_root).unwrap();
+    let loaded = Config::load_from_dir(&user_root, &[]).unwrap();
 
     let expected = [
         ("only-a", Some(pkg_a.join("tui/only-a.toml"))),
@@ -829,7 +829,7 @@ fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
 fn load_reports_missing_and_malformed_files() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing.toml");
-    let err = Config::load_from_file(&missing).unwrap_err();
+    let err = Config::load_from_file(&missing, &[]).unwrap_err();
     assert!(matches!(err, ConfigError::ReadFile { .. }));
     assert!(err.to_string().contains(&missing.display().to_string()));
 
@@ -844,7 +844,7 @@ fn load_reports_missing_and_malformed_files() {
         "#},
     )
     .unwrap();
-    let err = Config::load_from_file(&bad).unwrap_err();
+    let err = Config::load_from_file(&bad, &[]).unwrap_err();
     let rendered = err.to_string();
     assert!(matches!(err, ConfigError::ParseFile { .. }));
     assert!(rendered.contains(&bad.display().to_string()));
@@ -874,12 +874,12 @@ fn load_reports_missing_and_malformed_files() {
         "#},
     )
     .unwrap();
-    let schema_err = Config::load_from_file(&schema_cfg).unwrap_err();
+    let schema_err = Config::load_from_file(&schema_cfg, &[]).unwrap_err();
     let schema_rendered = schema_err.to_string();
     assert!(matches!(schema_err, ConfigError::Toml(_)));
     assert!(
         schema_rendered.contains("in `providers.broken.auth_command`")
-            && schema_rendered.contains("string \"<redacted>\"")
+            && schema_rendered.contains(r#"string "<redacted>""#)
             && schema_rendered.contains("expected a sequence"),
         "expected key path and redacted schema error: {schema_rendered}"
     );
@@ -960,7 +960,7 @@ fn load_merges_toml_and_markdown_profiles_with_whole_key_replacement() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(&user_root).unwrap();
+    let loaded = Config::load_from_dir(&user_root, &[]).unwrap();
 
     // User shorthand replaces pkg_a's full profile as a whole key without leaking old fields.
     let shared = loaded.config.profile("shared").expect("shared profile");
@@ -986,7 +986,7 @@ fn load_merges_toml_and_markdown_profiles_with_whole_key_replacement() {
     assert_eq!(local.system_prompt.as_deref(), Some("Local system prompt."));
 
     // Within pkg_a alone, profiles/*.md overrides profiles/*.toml for the same key.
-    let pkg_a_only = Config::load_from_dir(&pkg_a).unwrap();
+    let pkg_a_only = Config::load_from_dir(&pkg_a, &[]).unwrap();
     let pkg_a_shared = pkg_a_only.config.profile("shared").expect("pkg_a shared");
     assert_eq!(pkg_a_shared.model.as_deref(), Some("pkg-a-md-model"));
     assert_eq!(pkg_a_shared.description.as_deref(), Some("from pkg_a md"));
@@ -1044,7 +1044,7 @@ fn load_layered_config_merges_attachments_and_compaction_tables() {
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(root).unwrap();
+    let loaded = Config::load_from_dir(root, &[]).unwrap();
     assert_eq!(
         loaded.config.attachments.policy,
         crate::config::AttachmentPolicy::PluginFirst
@@ -1289,8 +1289,7 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
         &format!(r#"package_roots = ["{}"]"#, explicit_pkg.display()),
     );
 
-    let loaded =
-        Config::load_from_dir_with_bundled(&user_root, std::slice::from_ref(&bundled_pkg)).unwrap();
+    let loaded = Config::load_from_dir(&user_root, std::slice::from_ref(&bundled_pkg)).unwrap();
     assert!(loaded.has_user_config);
     assert_eq!(loaded.package_roots.len(), 2);
     assert_eq!(loaded.package_roots[0].name, "default");
@@ -1318,8 +1317,7 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
     let empty_user = dir.path().join("empty-user");
     fs::create_dir_all(&empty_user).unwrap();
     let empty_loaded =
-        Config::load_from_dir_with_bundled(&empty_user, std::slice::from_ref(&bundled_pkg))
-            .unwrap();
+        Config::load_from_dir(&empty_user, std::slice::from_ref(&bundled_pkg)).unwrap();
     assert!(!empty_loaded.has_user_config);
     assert_eq!(empty_loaded.package_roots.len(), 1);
     assert_eq!(
@@ -1386,7 +1384,7 @@ fn explicit_package_root_aliasing_bundled_package_elevates_precedence_and_origin
 
     // Bundled order is [bundled_a, bundled_b], so bundled_b would normally beat bundled_a.
     // Explicitly declaring linked-a must elevate bundled_a above bundled_b as Explicit.
-    let loaded = Config::load_from_dir_with_bundled(&user_root, &[bundled_a, bundled_b]).unwrap();
+    let loaded = Config::load_from_dir(&user_root, &[bundled_a, bundled_b]).unwrap();
     assert_eq!(loaded.package_roots.len(), 2);
     assert_eq!(loaded.package_roots[0].name, "pkg-b");
     assert_eq!(loaded.package_roots[0].origin, PackageOrigin::Bundled);
@@ -1421,7 +1419,8 @@ fn load_from_dir_validates_layered_provider_proxy_config() {
     );
 
     // Named map layers replace whole provider entries, so overriding no_proxy with proxy_url works.
-    let loaded = Config::load_from_dir(dir.path()).expect("provider replacement should succeed");
+    let loaded =
+        Config::load_from_dir(dir.path(), &[]).expect("provider replacement should succeed");
     assert!(!loaded.config.providers["corp"].no_proxy);
     assert_eq!(
         loaded.config.providers["corp"].proxy_url.as_deref(),
@@ -1438,7 +1437,7 @@ fn load_from_dir_validates_layered_provider_proxy_config() {
             proxy_url = "http://proxy.example.invalid:8080"
         "#},
     );
-    let err = Config::load_from_dir(dir.path())
+    let err = Config::load_from_dir(dir.path(), &[])
         .expect_err("conflicting no_proxy + proxy_url in provider drop-in must fail");
     assert!(
         matches!(

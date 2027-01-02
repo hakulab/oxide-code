@@ -919,11 +919,9 @@ mod tests {
         let (subscriber, events, _notify) = CaptureSubscriber::new();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let oversized = format!(
-            "ERROR {}{}\nafter\n",
-            "a".repeat(MAX_STDERR_LINE_BYTES - 6),
-            "b".repeat(128)
-        );
+        let prefix = "a".repeat(MAX_STDERR_LINE_BYTES - 6);
+        let suffix = "b".repeat(128);
+        let oversized = format!("ERROR {prefix}{suffix}\nafter\n");
         let (mut writer, reader) = tokio::io::duplex(MAX_STDERR_LINE_BYTES * 2);
         let write_task = tokio::spawn(async move {
             writer
@@ -1057,7 +1055,7 @@ mod tests {
             config: Value::Null,
         };
 
-        let err = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+        let err = PluginClient::spawn(&config, None, Arc::new(NoopHostCallback), None)
             .await
             .expect_err("crashing plugin should fail initialize");
         assert!(matches!(err, PluginError::Closed | PluginError::Io(_)));
@@ -1157,9 +1155,9 @@ mod tests {
         };
 
         let client =
-            PluginClient::spawn_in_dir(&config, Some(dir.path()), Arc::new(NoopHostCallback))
+            PluginClient::spawn(&config, Some(dir.path()), Arc::new(NoopHostCallback), None)
                 .await
-                .expect("spawn_in_dir");
+                .expect("spawn with workdir");
         client.reload().await.expect("reload preserves workdir");
         client.shutdown().await.expect("shutdown");
 
@@ -1183,13 +1181,14 @@ mod tests {
             ..config
         };
         let missing_dir = dir.path().join("does-not-exist");
-        let fallback_client = PluginClient::spawn_in_dir(
+        let fallback_client = PluginClient::spawn(
             &fallback_cfg,
             Some(&missing_dir),
             Arc::new(NoopHostCallback),
+            None,
         )
         .await
-        .expect("spawn_in_dir falls back when dir is missing");
+        .expect("spawn falls back when dir is missing");
         fallback_client.shutdown().await.expect("shutdown fallback");
 
         let host_cwd = std::fs::canonicalize(std::env::current_dir().expect("host cwd"))
