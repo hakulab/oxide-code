@@ -1654,7 +1654,8 @@ mod tests {
             session_id: None,
         };
 
-        // Closed `ui_tx` returns `unsupported` for `host/select` and empty for `host/list_commands`.
+        // Closed `ui_tx` returns `unsupported` for `host/select` and empty for
+        // `host/list_commands`.
         let (closed_tx, closed_rx) = mpsc::unbounded_channel();
         drop(closed_rx);
         let closed_select = standalone_host_select_handler(closed_tx.clone());
